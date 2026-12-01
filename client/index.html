@@ -12,42 +12,52 @@
       content="Minecraft clone made with Three.js + TypeScript, play minecraft in your own browser!"
     />
     <title>Minecraft - Three.js</title>
+    <!-- Boxity SDK: must load before the game's own code (same script on prod / stage / local) -->
+    <script src="https://sdk.bloxity.io/legion-sdk.min.js"></script>
   </head>
   <body>
     <script type="module" src="./src/main.ts"></script>
     <div class="menu start">
+      <div id="player-badge" class="player-badge hidden">
+        <img id="player-pfp" class="player-pfp" alt="" />
+        <span id="player-name"></span>
+        <span id="player-gems" class="player-gems hidden"></span>
+      </div>
       <button id="play" class="button">Play</button>
       <button id="multiplayer" class="button">Multiplayer</button>
       <button id="save" class="button">Load Game</button>
       <button id="setting" class="button">Setting</button>
       <button id="feature" class="button">Guide</button>
+      <!-- shown only when the game runs OUTSIDE Boxity (Boxity's toolbar signs players in) -->
+      <button id="login" class="button hidden">Log in</button>
+      <button id="logout" class="button hidden">Log out</button>
       <button id="exit" class="button">Exit</button>
     </div>
 
     <div class="features hidden">
       <p>
-        <b> Left-Click: </b> destroy block <br />
-        <b> Right-Click:</b> place block <br />
-        <b> Wheel / Number Key: </b>change block <br />
-        <b> WASD: </b>move <br />
-        <b> Space: </b>jump / fly up<br />
-        <b> Q:</b> toggle normal / dev mode <br />
-        <b> Shift:</b> sneaking / fly down <br />
-        <b> F: </b>full screen <br />
-        <b> E: </b>menu <br />
-        <b> Multiplayer: </b>run the server, then click Multiplayer <br />
+        <b> Hold Left-Click: </b> mine / hit <br />
+        <b> Right-Click:</b> place, eat, open table / furnace <br />
+        <b> Wheel / 1-9: </b>select hotbar slot <br />
+        <b> E: </b>inventory and 2x2 crafting <br />
+        <b> WASD: </b>move, <b>Ctrl / double-tap W:</b> sprint <br />
+        <b> Space: </b>jump / swim / fly up<br />
+        <b> Shift:</b> sneak (no falling off edges) <br />
+        <b> Q:</b> toggle dev flying <br />
+        <b> F: </b>full screen, <b>Esc:</b> menu <br />
+        <b> Multiplayer: </b>play the shared world with other players <br />
       </p>
       <button id="back" class="button">Back</button>
     </div>
 
     <div class="settings hidden">
-      <p id="distance">Render Distance: 3</p>
+      <p id="distance">Render Distance: 4 chunks</p>
       <input
         type="range"
         id="distance-input"
-        min="1"
+        min="2"
         max="8"
-        value="3"
+        value="4"
         step="1"
       />
 
@@ -61,8 +71,8 @@
         step="1"
       />
 
-      <p id="music">Music: On</p>
-      <input type="range" id="music-input" min="0" max="1" value="1" step="1" />
+      <p id="music">Music: 80</p>
+      <input type="range" id="music-input" min="0" max="100" value="80" step="1" />
 
       <br />
       <br />

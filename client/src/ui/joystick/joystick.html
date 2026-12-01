@@ -8,6 +8,7 @@
   <button id="action-down" class="joystick-button down hidden" role="div">
     🔽
   </button>
+  <button id="action-inventory" class="joystick-button inventory" role="div">🎒</button>
 </div>
 
 <style>
@@ -45,6 +46,11 @@
   .back {
     grid-column: 2 / 3;
     grid-row: 3;
+  }
+  .inventory {
+    position: fixed;
+    right: 10px;
+    top: 10px;
   }
   .mode {
     grid-column: 2 / 3;

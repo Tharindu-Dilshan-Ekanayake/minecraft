@@ -30,6 +30,8 @@ export default class Joystick {
   clickTimeout?: ReturnType<typeof setTimeout>
   clickInterval?: ReturnType<typeof setInterval>
   hold = false
+  /** mobile inventory button */
+  onInventory: (() => void) | null = null
 
   // emit keyboard event
   private emitKeyboardEvent = (key: string) => {
@@ -91,6 +93,10 @@ export default class Joystick {
     this.initButton({ actionKey: ActionKey.MODE, key: 'q' })
     this.initButton({ actionKey: ActionKey.UP, key: ' ' })
     this.initButton({ actionKey: ActionKey.DOWN, key: 'Shift' })
+    document.querySelector('#action-inventory')?.addEventListener('pointerdown', e => {
+      e.stopPropagation()
+      this.onInventory?.()
+    })
 
     // camera control
     document.addEventListener('pointermove', e => {
@@ -114,12 +120,10 @@ export default class Joystick {
       this.clickX = e.pageX
       this.clickY = e.pageY
 
+      // hold = mine (kept pressed until pointerup, like holding the mouse)
       this.clickTimeout = setTimeout(() => {
         if (e.pageX === this.clickX && e.pageY === this.clickY) {
           this.control.mousedownHandler(this.emitClickEvent(0))
-          this.clickInterval = setInterval(() => {
-            this.control.mousedownHandler(this.emitClickEvent(0))
-          }, 333)
           this.hold = true
         }
       }, 500)
@@ -128,6 +132,7 @@ export default class Joystick {
     document.addEventListener('pointerup', e => {
       this.clickTimeout && clearTimeout(this.clickTimeout)
       this.clickInterval && clearInterval(this.clickInterval)
+      this.control.mouseupHandler()
 
       if (!this.hold && e.pageX === this.clickX && e.pageY === this.clickY) {
         this.control.mousedownHandler(this.emitClickEvent(2))

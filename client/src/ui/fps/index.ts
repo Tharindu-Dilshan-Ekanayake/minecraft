@@ -1,30 +1,44 @@
+import * as THREE from 'three'
+import { quality } from '../../bloxity/quality'
+
 /**
- * Display current FPS
+ * Display current FPS (and draw calls / triangles in dev builds).
+ * Hidden unless Boxity's show_fps setting is on; always feeds the quality
+ * store so it can drop a preset on sustained low frame rates.
  */
 export default class FPS {
-  constructor() {
-    this.fps.className = 'fps'
+  constructor(renderer?: THREE.WebGLRenderer) {
+    this.renderer = renderer ?? null
+    this.fps.className = 'fps hidden'
     this.fps.innerHTML = `FPS: 60`
 
     document.body.appendChild(this.fps)
   }
 
-  p1 = performance.now()
-  p2 = performance.now()
+  renderer: THREE.WebGLRenderer | null
   gap = performance.now()
   fps = document.createElement('div')
   count = 0
+  visible = false
+
+  setVisible(v: boolean) {
+    this.visible = v
+    this.fps.classList.toggle('hidden', !v)
+  }
 
   update = () => {
-    this.p1 = performance.now()
     this.count++
-
-    if (performance.now() - this.gap > 1000) {
-      this.fps.innerHTML = `FPS: ${this.count}`
-      this.gap = performance.now()
+    const now = performance.now()
+    if (now - this.gap > 1000) {
+      quality.reportFps(this.count, now)
+      if (this.visible) {
+        const info = this.renderer?.info.render
+        this.fps.innerHTML = info
+          ? `FPS: ${this.count} | calls ${info.calls} | tris ${info.triangles} | ${quality.get().name}`
+          : `FPS: ${this.count}`
+      }
+      this.gap = now
       this.count = 0
     }
-
-    this.p2 = this.p1
   }
 }

@@ -1,0 +1,159 @@
+# Boxity deploy: one build, two platforms.
+#
+#   main -> production channel, dev -> playtest (dev) channel.
+#   Every push goes to prod; stage too once LEGION_DEPLOY_TOKEN_STAGE exists.
+#   Manual runs (workflow_dispatch) pick ONE target.
+#
+# Secrets (repository settings > Secrets > Actions):
+#   LEGION_DEPLOY_TOKEN        from hosting.bloxity.io         (required)
+#   LEGION_DEPLOY_TOKEN_STAGE  from hosting.stage.bloxity.io   (optional: enables stage)
+#
+# The client build never receives an environment, API URL or domain: the
+# platform tells the running game which environment it is in.
+# Reference: docs.bloxity.io > Environments > Release flow.
+name: Deploy to Boxity
+
+on:
+  push:
+    branches: [main, dev]
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Platform to deploy to
+        type: choice
+        options: [staging, prod]
+        default: staging
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # id from the Boxity hosting dashboard (<id>.host.bloxity.io)
+  GAME_ID: ${{ vars.BLOXITY_GAME_ID }}
+
+jobs:
+  targets:
+    name: Pick targets
+    runs-on: ubuntu-latest
+    outputs:
+      list: ${{ steps.pick.outputs.list }}
+    steps:
+      - id: pick
+        env:
+          HAS_STAGE: ${{ secrets.LEGION_DEPLOY_TOKEN_STAGE != '' }}
+          MANUAL_TARGET: ${{ github.event.inputs.target }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "list=[\"$MANUAL_TARGET\"]" >> "$GITHUB_OUTPUT"
+          elif [ "$HAS_STAGE" = "true" ]; then
+            echo 'list=["prod","staging"]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'list=["prod"]' >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: Build (one bundle for every platform)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm --prefix client ci
+      - run: npm --prefix server ci
+      - run: npm --prefix client run build
+      - run: npm --prefix server run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: client-dist
+          path: client/dist
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-build
+          path: |
+            server/build
+            server/package.json
+            server/package-lock.json
+          retention-days: 3
+
+  deploy:
+    name: Deploy ${{ matrix.target }}
+    needs: [targets, build]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJson(needs.targets.outputs.list) }}
+    env:
+      # channel from the branch: main = production, anything else = dev (playtest)
+      CHANNEL: ${{ github.ref_name == 'main' && 'production' || 'dev' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve platform
+        id: platform
+        env:
+          TARGET: ${{ matrix.target }}
+          TOKEN_PROD: ${{ secrets.LEGION_DEPLOY_TOKEN }}
+          TOKEN_STAGE: ${{ secrets.LEGION_DEPLOY_TOKEN_STAGE }}
+        run: |
+          set -euo pipefail
+          if [ "$TARGET" = "staging" ]; then
+            # a staging job never reads or falls back to the prod token
+            if [ -z "$TOKEN_STAGE" ]; then
+              echo "::error::LEGION_DEPLOY_TOKEN_STAGE is not set; cannot deploy to stage" >&2
+              exit 1
+            fi
+            echo "api-url=https://api.stage.bloxity.io" >> "$GITHUB_OUTPUT"
+            echo "legion-url=https://legion.stage.bloxity.io" >> "$GITHUB_OUTPUT"
+            echo "image-tag=stage-${CHANNEL}-${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+            echo "DEPLOY_TOKEN=$TOKEN_STAGE" >> "$GITHUB_ENV"
+          else
+            if [ -z "$TOKEN_PROD" ]; then
+              echo "::error::LEGION_DEPLOY_TOKEN is not set; cannot deploy to prod" >&2
+              exit 1
+            fi
+            echo "api-url=https://api.bloxity.io" >> "$GITHUB_OUTPUT"
+            echo "legion-url=https://legion.bloxity.io" >> "$GITHUB_OUTPUT"
+            echo "image-tag=${CHANNEL}-${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+            echo "DEPLOY_TOKEN=$TOKEN_PROD" >> "$GITHUB_ENV"
+          fi
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: client-dist
+          path: client/dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: server-build
+          path: server
+
+      # Preferred: the Boxity deploy action (add .github/actions/bloxity-deploy
+      # from docs.bloxity.io > Environments > Release flow). Until it is in the
+      # repo, the two curl steps below do the same with this target's token.
+      - name: Deploy server (Legion)
+        env:
+          LEGION_URL: ${{ steps.platform.outputs.legion-url }}
+          IMAGE_TAG: ${{ steps.platform.outputs.image-tag }}
+        run: |
+          set -euo pipefail
+          tar -czf server.tgz -C server build package.json package-lock.json
+          curl --fail-with-body -sS -X POST "$LEGION_URL/v1/apps/$GAME_ID/deploy" \
+            -H "Authorization: Bearer $DEPLOY_TOKEN" \
+            -F "channel=$CHANNEL" \
+            -F "tag=$IMAGE_TAG" \
+            -F "roomSize=25" \
+            -F "bundle=@server.tgz"
+
+      - name: Deploy frontend (hosting)
+        env:
+          API_URL: ${{ steps.platform.outputs.api-url }}
+        run: |
+          set -euo pipefail
+          (cd client/dist && zip -qr ../../frontend.zip .)
+          curl --fail-with-body -sS -X POST "$API_URL/v1/hosting/games/$GAME_ID/frontend" \
+            -H "Authorization: Bearer $DEPLOY_TOKEN" \
+            -F "channel=$CHANNEL" \
+            -F "bundle=@frontend.zip"

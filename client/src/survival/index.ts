@@ -1,0 +1,137 @@
+/**
+ * Survival stats: health, hunger, saturation and exhaustion with Java
+ * Edition's rules (normal difficulty), fall damage and death.
+ */
+export const MAX_HEALTH = 20
+export const MAX_HUNGER = 20
+
+export type SurvivalSnapshot = { health: number; hunger: number; saturation: number }
+
+export default class Survival {
+  health = MAX_HEALTH
+  hunger = MAX_HUNGER
+  saturation = 5
+  exhaustion = 0
+  dead = false
+
+  private regenTimer = 0
+  private starveTimer = 0
+  private hurtTimer = 0
+  private listeners = new Set<() => void>()
+  onDeath: (() => void) | null = null
+  onHurt: ((amount: number) => void) | null = null
+
+  onChange(cb: () => void) {
+    this.listeners.add(cb)
+    return () => {
+      this.listeners.delete(cb)
+    }
+  }
+  private changed() {
+    for (const cb of this.listeners) cb()
+  }
+
+  /** Java exhaustion costs */
+  exhaust(amount: number) {
+    this.exhaustion += amount
+  }
+
+  damage(amount: number) {
+    if (this.dead || amount <= 0) return
+    // brief invulnerability like Java's hurt cooldown (0.5 s)
+    if (this.hurtTimer > 0) return
+    this.hurtTimer = 0.5
+    this.health = Math.max(0, this.health - amount)
+    this.onHurt?.(amount)
+    this.changed()
+    if (this.health <= 0) {
+      this.dead = true
+      this.onDeath?.()
+    }
+  }
+
+  heal(amount: number) {
+    if (this.dead) return
+    this.health = Math.min(MAX_HEALTH, this.health + amount)
+    this.changed()
+  }
+
+  /** Eat: returns false when full. */
+  eat(food: { hunger: number; saturation: number }) {
+    if (this.dead || this.hunger >= MAX_HUNGER) return false
+    this.hunger = Math.min(MAX_HUNGER, this.hunger + food.hunger)
+    this.saturation = Math.min(this.hunger, this.saturation + food.saturation)
+    this.changed()
+    return true
+  }
+
+  /** Landing after a fall: damage = blocks fallen - 3 (Java). */
+  fall(distance: number) {
+    const dmg = Math.floor(distance - 3)
+    if (dmg > 0) this.damage(dmg)
+  }
+
+  respawn() {
+    this.health = MAX_HEALTH
+    this.hunger = MAX_HUNGER
+    this.saturation = 5
+    this.exhaustion = 0
+    this.dead = false
+    this.regenTimer = this.starveTimer = this.hurtTimer = 0
+    this.changed()
+  }
+
+  tick(delta: number) {
+    if (this.dead) return
+    if (this.hurtTimer > 0) this.hurtTimer -= delta
+
+    // exhaustion -> saturation -> hunger
+    while (this.exhaustion >= 4) {
+      this.exhaustion -= 4
+      if (this.saturation > 0) this.saturation = Math.max(0, this.saturation - 1)
+      else this.hunger = Math.max(0, this.hunger - 1)
+      this.changed()
+    }
+
+    // natural regeneration: hunger >= 18, 1 health per 4 s, costs exhaustion
+    if (this.hunger >= 18 && this.health < MAX_HEALTH) {
+      this.regenTimer += delta
+      if (this.regenTimer >= 4) {
+        this.regenTimer = 0
+        this.health = Math.min(MAX_HEALTH, this.health + 1)
+        this.exhaust(6)
+        this.changed()
+      }
+    } else {
+      this.regenTimer = 0
+    }
+
+    // starvation: hunger 0 -> 1 damage per 4 s, down to half a heart (normal)
+    if (this.hunger <= 0) {
+      this.starveTimer += delta
+      if (this.starveTimer >= 4) {
+        this.starveTimer = 0
+        if (this.health > 1) {
+          this.hurtTimer = 0
+          this.damage(1)
+        }
+      }
+    } else {
+      this.starveTimer = 0
+    }
+  }
+
+  toJSON(): SurvivalSnapshot {
+    return { health: this.health, hunger: this.hunger, saturation: this.saturation }
+  }
+
+  load(data: unknown) {
+    const d = data as Partial<SurvivalSnapshot> | null
+    if (!d) return
+    if (typeof d.health === 'number') this.health = Math.min(MAX_HEALTH, Math.max(1, d.health))
+    if (typeof d.hunger === 'number') this.hunger = Math.min(MAX_HUNGER, Math.max(0, d.hunger))
+    if (typeof d.saturation === 'number') this.saturation = Math.max(0, d.saturation)
+    this.dead = false
+    this.changed()
+  }
+}
