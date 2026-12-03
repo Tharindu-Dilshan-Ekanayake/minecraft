@@ -65,7 +65,11 @@ const BASE_BLOCKS: BlockData[] = [
   ...furnaceBlocks(),
   ...chestBlocks(),
   { id: B.water, name: 'water', faces: cube('water'), render: RENDER_LIQUID, opaque: false, solid: false, cullSame: true, tint: TINT_WATER, lightOpacity: 2, hardness: -1, loot: null, liquid: 1, replaceable: true, item: false, sound: 'sand' },
+  // flowing water (sim/water.ts): levels 1..7, then falling water; never an item, nothing to mine
+  ...Array.from({ length: 8 }, (_, i) => ({ id: B.water_flow + i, name: 'flowing_water', faces: cube('water'), render: RENDER_LIQUID, opaque: false, solid: false, cullSame: true, tint: TINT_WATER, lightOpacity: 2, hardness: -1, loot: null, liquid: 1, replaceable: true, item: false, sound: 'sand' }) as BlockData),
   { id: B.lava, name: 'lava', faces: cube('lava'), render: RENDER_LIQUID, opaque: false, solid: false, cullSame: true, light: 15, lightOpacity: 0, hardness: -1, loot: null, liquid: 2, replaceable: true, item: false, sound: 'stone' },
+  // flowing lava (sim/water.ts): levels 1..7, then falling lava; never an item
+  ...Array.from({ length: 8 }, (_, i) => ({ id: B.lava_flow + i, name: 'flowing_lava', faces: cube('lava'), render: RENDER_LIQUID, opaque: false, solid: false, cullSame: true, light: 15, lightOpacity: 0, hardness: -1, loot: null, liquid: 2, replaceable: true, item: false, sound: 'stone' }) as BlockData),
   { id: B.snow_block, name: 'snow_block', faces: cube('snow'), hardness: 0.2, tool: 'shovel', sound: 'sand' },
   { id: B.snowy_grass, name: 'snowy_grass', faces: snowySides, hardness: 0.6, tool: 'shovel', loot: 'drop/dirt', item: false, sound: 'grass' },
   // cactus: on sand, a planted one grows to 3 blocks

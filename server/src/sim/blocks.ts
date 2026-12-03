@@ -240,7 +240,7 @@ export const bucketUse = (held: string | null | undefined, here: number): { bloc
     return null
   }
   if (held === 'water_bucket' && (here === B.cauldron || (here >= B.water_cauldron_1 && here < full))) return { block: full, into: 'bucket' }
-  if ((held === 'water_bucket' || held === 'lava_bucket') && REPLACEABLE[here] && !LIQUID[here]) return { block: held === 'water_bucket' ? B.water : B.lava, into: 'bucket' }
+  if ((held === 'water_bucket' || held === 'lava_bucket') && REPLACEABLE[here] && (!LIQUID[here] || (here >= B.water_flow && here <= B.water_flow + 7) || (here >= B.lava_flow && here <= B.lava_flow + 7))) return { block: held === 'water_bucket' ? B.water : B.lava, into: 'bucket' }
   return null
 }
 

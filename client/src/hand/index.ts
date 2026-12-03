@@ -30,11 +30,11 @@ import { ATLAS_TILES } from '../voxel/mesher'
  * its own length by roll. Held items sit at the hand. Tuned to look like the classic block-game arm.
  */
 export const HAND_POSE = {
-  shoulder: [0.47, -0.5, -0.2],
+  shoulder: [0.52, -0.5, -0.22],
   dir: [-0.38, 0.26, -1],
   roll: 0.6,
   scale: 0.8,
-  block: { pos: [0.26, -0.28, -0.74], rot: [0.45, 0.75, 0.12], size: 0.26 },
+  block: { pos: [0.31, -0.27, -0.76], rot: [0.45, 0.75, 0.12], size: 0.23 },
   /**
    * tools, food, ingots...: gripped in the fist. `grip` is the point of the sprite held (a tool's
    * handle end: its lower left), `at` nudges it from the fist (blocks), rot turns it ('YXZ'); `pos` is
@@ -59,7 +59,14 @@ const STEM_WIDTH = 0.56
 const WIDE = 1.5
 const BLOCK_SIZE = 1
 const FLAT_SIZE = 1
-const SWING_TIME = 0.28
+const SWING_TIME = 0.3
+/**
+ * the strike: the item pitches forward about the fist along this axis (the diagonal towards the middle
+ * of the view), by up to SWING_PITCH; the arm turns in from the shoulder and the hand moves in by SWING_IN
+ */
+const CHOP_AXIS = new THREE.Vector3(1, 0, -0.3).normalize()
+const SWING_PITCH = 1.0
+const SWING_IN = 0.13
 const EQUIP_TIME = 0.18
 /** default arm when the avatar is not loaded (yet): skin and a sleeve */
 const SKIN = 0xc69067
@@ -101,6 +108,8 @@ export default class FirstPersonHand {
   private readonly pivot = new THREE.Group()
   private readonly armHolder = new THREE.Group()
   private readonly itemHolder = new THREE.Group()
+  /** the held item's resting turn (applyPose); the strike turns it from there */
+  private readonly itemRest = new THREE.Quaternion()
   /** the off hand's item, at the lower left (no arm, like the classic games) */
   private readonly offRoot = new THREE.Group()
   private readonly offHolder = new THREE.Group()
@@ -196,6 +205,7 @@ export default class FirstPersonHand {
     // camera there, or it shows edge-on as a thin line
     const yaw = this.item?.flat && !own ? rot[1] + (1 - fit) * 0.8 : rot[1]
     this.itemHolder.rotation.set(rot[0], yaw, rot[2], 'YXZ')
+    this.itemRest.copy(this.itemHolder.quaternion)
     this.itemHolder.scale.setScalar(it.size * (0.6 + 0.4 * fit))
     // the off hand: the flat pose mirrored to the left
     // (a bit smaller and further out than the main hand: it should not cover the view)
@@ -224,6 +234,23 @@ export default class FirstPersonHand {
     }
     this.offMesh = mesh
     this.offHolder.add(mesh)
+  }
+
+  /**
+   * build the hand models of these items ahead (the hotbar), one per idle moment: the first time an
+   * item was picked its model was built in that frame (a 40 ms hitch on a slow phone)
+   */
+  warm(ids: (string | null | undefined)[]) {
+    const todo = ids.filter((id): id is string => !!id && !this.items.has(id))
+    if (!todo.length) return
+    const idle = (cb: () => void) => ('requestIdleCallback' in window ? requestIdleCallback(cb, { timeout: 2000 }) : setTimeout(cb, 50))
+    const step = () => {
+      const id = todo.shift()
+      if (id === undefined) return
+      if (!this.items.has(id)) this.itemFor(id)
+      idle(step)
+    }
+    idle(step)
   }
 
   /** an item's model for other players' hands (cached; null while its icon still decodes) */
@@ -593,17 +620,23 @@ export default class FirstPersonHand {
     this.swayX *= 1 - Math.min(1, dt * 6)
     this.swayY *= 1 - Math.min(1, dt * 6)
 
+    // the strike: fast out (its peak a quarter of the way in), slow back. sp: in towards the crosshair and
+    // the forward pitch; s2: up while striking, then a dip on the way back; s1: the reach forward
     const p = this.swing
     const sp = Math.sin(Math.sqrt(p) * Math.PI)
     const s1 = Math.sin(p * Math.PI)
-    // the whole hand: walking bob, the dip when the item changes, a small push forwards when swinging
+    const s2 = Math.sin(Math.sqrt(p) * Math.PI * 2)
+    // the whole hand: walking bob, the dip when the item changes, the strike's path
     this.root.position.set(
-      -sp * 0.07 + Math.sin(this.walk) * 0.025 * this.bob,
-      Math.sin(Math.sqrt(p) * Math.PI * 2) * 0.04 - Math.abs(Math.cos(this.walk)) * 0.035 * this.bob - (1 - this.equip) * 0.4,
-      -s1 * 0.06
+      -sp * SWING_IN + Math.sin(this.walk) * 0.025 * this.bob,
+      s2 * 0.06 - Math.abs(Math.cos(this.walk)) * 0.035 * this.bob - (1 - this.equip) * 0.4,
+      -s1 * 0.1
     )
-    // about the shoulder: the chop of a swing, and the sway behind the view
-    this.pivot.rotation.set(-s1 * 0.22 + this.swayX * 0.5, sp * 0.2 - this.swayY * 0.5, sp * 0.16, 'YXZ')
+    // about the shoulder: the arm reaches up and in towards the crosshair, and sways behind the view
+    this.pivot.rotation.set(sp * 0.08 - s1 * 0.05 + this.swayX * 0.5, sp * 0.18 - this.swayY * 0.5, sp * 0.08, 'YXZ')
+    // about the fist: the item pitches forward (its tip towards the crosshair) and comes back up
+    TMP_Q.setFromAxisAngle(CHOP_AXIS, -sp * SWING_PITCH * (this.item?.flat ? 1 : 0.6))
+    this.itemHolder.quaternion.multiplyQuaternions(TMP_Q, this.itemRest)
 
     // a held right-click: blend into its pose and out again
     if (s.use) this.useKind = s.use

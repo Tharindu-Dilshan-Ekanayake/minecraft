@@ -480,6 +480,13 @@ for (let stage = 0; stage < 8; stage++) {
 
 // ------------------------------------------------------------ content phase 2: rocks, ground, plants
 
+/** the ice's glints: start pixel and length, running up and right (wrapping: they cross tile edges) */
+const ICE_GLINTS: [number, number, number][] = [
+  [2, 6, 5],
+  [9, 1, 3],
+  [11, 12, 4]
+]
+
 const speckled = (base: Rgb, dark: Rgb, light: Rgb, seed: number, x: number, y: number) => {
   const h = hash(x, y, seed)
   const c = h > 0.86 ? light : h < 0.16 ? dark : base
@@ -522,10 +529,16 @@ Object.assign(P, {
       const h = hash(x, y, 381)
       return shade(h > 0.8 ? [122, 164, 72] : [84, 126, 48], (0.85 + fbm(x, y, 382) * 0.25) * (h < 0.08 ? 0.82 : 1))
     }),
+  // clear blue ice: soft deeper patches, a few short diagonal glints (blue-white, never pure white: the
+  // sunlit grade would turn that cream) and a couple of trapped bubbles
   ice: (t: Tile) =>
     t.each((x, y) => {
-      const streak = (x + y * 2 + Math.floor(vnoise(x, y, 8, 391) * 4)) % 11 === 0
-      return streak ? [228, 240, 255] : shade([150, 190, 240], 0.95 + vnoise(x, y, 8, 392) * 0.08)
+      for (const [gx, gy, len] of ICE_GLINTS) {
+        const i = (x - gx + 16) % 16
+        if (i < len && (gy - i + 16) % 16 === y) return i === 0 ? [192, 226, 252] : [152, 196, 244]
+      }
+      if ((x === 6 && y === 9) || (x === 13 && y === 5) || (x === 1 && y === 1)) return [160, 200, 246]
+      return shade([112, 162, 230], 0.9 + vnoise(x, y, 8, 392) * 0.08 + fbm(x, y, 393) * 0.06)
     }),
   packed_ice: (t: Tile) => {
     const c = cells(5, 401)

@@ -35,6 +35,7 @@ import {
   RENDER_SHAPE,
   LOW_HEIGHT,
   RENDER_LIQUID,
+  LIQUID,
   RENDER_NONE,
   RENDER_TORCH,
   TINT,
@@ -48,6 +49,7 @@ import {
 import { CHUNK, HEIGHT } from '../../../server/src/sim/constants.ts'
 import { climate } from '../../../server/src/sim/worldgen.ts'
 import { DIRS, shapeBoxes } from '../../../server/src/sim/shapes.ts'
+import { isWater, liquidTop } from '../../../server/src/sim/water.ts'
 
 export const ATLAS_TILES = 32 // tiles per row (512 px atlas of 16 px tiles: up to 1024 textures)
 const TILE = 256 // one tile in packed uv units (16 texels * 16)
@@ -912,12 +914,19 @@ const emitPlant = (id: number, ri: number, lx: number, y: number, lz: number, cr
 }
 
 const emitLiquid = (id: number, ri: number, lx: number, y: number, lz: number, cells: number) => {
-  const out = id === B.water ? waterOut : opaqueOut
-  const above = cellAt(ri + LAYER, cells)
-  const yTop = above === id ? 16 : 14
+  const water = isWater(id)
+  const out = water ? waterOut : opaqueOut
+  // water or lava: sources 14 px, flowing lower by level, full under more of the same (sim/water.ts)
+  const kind = LIQUID[id]
+  const yTop = liquidTop(id, LIQUID[cellAt(ri + LAYER, cells)] === kind)
   for (let f = 0; f < 6; f++) {
     const n = cellAt(ri + FRONT[f], cells)
-    if (n === id || OPAQUE[n]) continue
+    if (OPAQUE[n]) continue
+    if (LIQUID[n] === kind) {
+      // against the same liquid: no face, except a side above a lower neighbour's surface
+      if (f === 2 || f === 3) continue
+      if (liquidTop(n, LIQUID[cellAt(ri + FRONT[f] + LAYER, cells)] === kind) >= yTop) continue
+    }
     if (far) flatCorners(f, ri, cells)
     else sampleCorners(f, ri, cells, false)
     const tint = tintFor(id, f, lx, lz, tintTmp)

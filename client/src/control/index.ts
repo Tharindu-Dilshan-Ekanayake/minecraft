@@ -58,6 +58,7 @@ import { DIRS } from '../../../server/src/sim/shapes.ts'
 import { FURNACE_BASE, LIQUID, isCampfire, isContainer, isLadder } from '../../../server/src/sim/blocks.ts'
 import type { ItemStack } from '../inventory'
 import { actionsOfEvent, type Action } from '../keybinds'
+import { waterPush } from '../../../server/src/sim/water.ts'
 
 const GRAVITY = 32
 const JUMP_VELOCITY = 8.95 // 1.25 blocks
@@ -68,6 +69,8 @@ const SNEAK = 1.31
 const FLY = 10.92
 const FLY_SPRINT = 21.6
 const REACH = 4.5
+/** blocks / s flowing water carries the player */
+const WATER_CURRENT = 1.6
 const ENTITY_REACH = 3.5
 const AIR_MAX = 15 // seconds of breath
 const SNEAK_EYE = 1.32
@@ -100,7 +103,7 @@ export default class Control {
     this.terrain = terrain
     this.audio = audio
     this.control = new PointerLockControls(camera, document.body)
-    this.highlight = new BlockHighlight(scene)
+    this.highlight = new BlockHighlight(scene, (x, y, z) => terrain.getBlock(x, y, z))
     this.raycaster.far = ENTITY_REACH
     this.initEventListeners()
   }
@@ -128,6 +131,11 @@ export default class Control {
   /** touch thumbstick: x right, y forward, -1..1 (used while `active`) */
   stick = { x: 0, y: 0, active: false }
   private lastForwardTap = 0
+  /** a block of the world (for helpers that take a lookup) */
+  private getBlockAt = (x: number, y: number, z: number) => this.terrain.getBlock(x, y, z)
+  /** the Sprint key (Shift) is down / forward was double-tapped: either one runs (keys.sprint) */
+  private sprintHeld = false
+  private sprintTap = false
   sprinting = false
 
   // environment
@@ -227,6 +235,9 @@ export default class Control {
   /** food put on a campfire */
   onCampfire: ((x: number, y: number, z: number) => void) | null = null
   /** eat the held food (the world uses it up); returns its values or null */
+  /** digging at a block: a few chips off its face (nx, ny, nz: the face's normal) */
+  onDig: ((x: number, y: number, z: number, id: number, nx: number, ny: number, nz: number) => void) | null = null
+  private chipTimer = 0
   onEat: (() => { hunger: number; saturation: number; instant?: { id: string; amp: number; scale: number }[] } | null) | null = null
 
   // ------------------------------------------------------------ keys
@@ -246,9 +257,10 @@ export default class Control {
     switch (a) {
       case 'forward': {
         const now = performance.now()
-        if (!this.keys.forward && now - this.lastForwardTap < 300) this.keys.sprint = true
+        if (!this.keys.forward && now - this.lastForwardTap < 300) this.sprintTap = true
         this.lastForwardTap = now
         this.keys.forward = true
+        this.keys.sprint = this.sprintHeld || this.sprintTap
         break
       }
       case 'back':
@@ -267,6 +279,7 @@ export default class Control {
         this.keys.sneak = true
         break
       case 'sprint':
+        this.sprintHeld = true
         this.keys.sprint = true
         break
     }
@@ -275,9 +288,11 @@ export default class Control {
   /** an action ends */
   release(a: Action) {
     switch (a) {
+      // letting go of forward ends a double-tap run; Shift still held keeps running on the next press
       case 'forward':
         this.keys.forward = false
-        this.keys.sprint = false
+        this.sprintTap = false
+        this.keys.sprint = this.sprintHeld
         break
       case 'back':
         this.keys.back = false
@@ -296,13 +311,15 @@ export default class Control {
         break
       // Shift is held to run: letting go walks again
       case 'sprint':
-        this.keys.sprint = false
+        this.sprintHeld = false
+        this.keys.sprint = this.sprintTap
         break
     }
   }
 
   private releaseKeys() {
     for (const k in this.keys) (this.keys as Record<string, boolean>)[k] = false
+    this.sprintHeld = this.sprintTap = false
   }
 
   // ------------------------------------------------------------ mouse
@@ -893,6 +910,11 @@ export default class Control {
         this.digTimer = 0.25
         this.audio.playDig(def.sound)
       }
+      // chips fly off the face being dug
+      if ((this.chipTimer -= dt) <= 0) {
+        this.chipTimer = 0.11
+        this.onDig?.(t.x, t.y, t.z, t.id, t.nx, t.ny, t.nz)
+      }
       return
     }
     this.digTimer = 0
@@ -981,6 +1003,12 @@ export default class Control {
     if (wl > 0) {
       wx = (wx / wl) * speed
       wz = (wz / wl) * speed
+    }
+    // flowing water carries the player along (sim/water.ts: towards lower water and drops)
+    if (this.inWater && !flying) {
+      const [px, pz] = waterPush(this.getBlockAt, Math.floor(b.x), Math.floor(b.y + 0.4), Math.floor(b.z))
+      wx += px * WATER_CURRENT
+      wz += pz * WATER_CURRENT
     }
     const accel = flying ? 10 : this.inWater || this.inLava ? 8 : b.onGround ? 18 : 2.5
     const a = 1 - Math.exp(-dt * accel)

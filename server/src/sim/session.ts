@@ -110,6 +110,7 @@ import { addEffect, applyEffects, effectLevel, instantAmount, meleeEffectBonus, 
 import type { HurtKind } from './mobs.ts'
 import { START_TIME, isDaytime } from './time.ts'
 import { chunkOf, editKey, parseEditKey } from './voxel.ts'
+import { WaterFlow, isWater, waterWants } from './water.ts'
 
 export type SessionWorld = SimWorld & {
   /** reads any block, generating it if need be (an Ember Gate's far side); missing = getBlock */
@@ -193,14 +194,16 @@ const MAX_REACH = 7
 const BEACON_BLOCK = new Uint8Array(BLOCK_LIMIT)
 for (const d of BLOCK_DEFS) if (d && (BEACON_BASE as readonly string[]).includes(d.name)) BEACON_BLOCK[d.id] = 1
 
-/** what a removed block becomes: water flows into it from the sides or above */
+/**
+ * what a removed block becomes: what it breaks into (ice: water), else what the water around would
+ * make of an empty cell there (water.ts: falling from above, flowing in from the side, a source between
+ * two sources), else air. The same answer in the browser (it shows the break at once) and the sim.
+ */
 export const removalResult = (w: { getBlock(x: number, y: number, z: number): number }, x: number, y: number, z: number) => {
   const into = BREAKS_INTO[w.getBlock(x, y, z)]
   if (into >= 0) return into
-  if (w.getBlock(x, y + 1, z) === B.water) return B.water
-  if (w.getBlock(x + 1, y, z) === B.water || w.getBlock(x - 1, y, z) === B.water) return B.water
-  if (w.getBlock(x, y, z + 1) === B.water || w.getBlock(x, y, z - 1) === B.water) return B.water
-  return B.air
+  const empty = { getBlock: (bx: number, by: number, bz: number) => (bx === x && by === y && bz === z ? B.air : w.getBlock(bx, by, bz)) }
+  return waterWants(empty, x, y, z)
 }
 
 export class GameSession {
@@ -279,6 +282,7 @@ export class GameSession {
       this.circuits.containerChanged(cx, cy, cz)
     }
     this.circuits = new Circuits(this.circuitHost())
+    this.water = new WaterFlow(this.world, (x, y, z, id) => this.setBlock(x, y, z, id))
     this.furnaces.onLit = (key, lit) => {
       const [x, y, z] = parseEditKey(key)
       const id = this.world.getBlock(x, y, z)
@@ -293,6 +297,8 @@ export class GameSession {
   sim: MobSim
   /** content phase 11: spark power, pistons, machines, rails */
   circuits: Circuits
+  /** flowing water (water.ts) */
+  water: WaterFlow
   furnaces = new FurnaceStore()
   chests = new ChestStore()
   /** planted things ("x,y,z") that may still grow: crops, stems, bushes, saplings, reeds, cacti */
@@ -321,6 +327,7 @@ export class GameSession {
     this.players = players
     this.sim.tick(dt, players, isDaytime(this.time))
     this.circuits.update(dt)
+    this.water.tick(dt)
     this.funnelCarts(dt)
     this.furnaces.tick(dt)
     this.cropTimer += dt
@@ -346,6 +353,7 @@ export class GameSession {
       let near = CIRCUIT_KIND[old] || CIRCUIT_KIND[id]
       for (let d = 0; d < 6 && !near; d++) near = CIRCUIT_KIND[this.world.getBlock(x + DIR6[d][0], y + DIR6[d][1], z + DIR6[d][2])]
       if (near) this.circuits.changed(x, y, z, old, id)
+      this.water.changed(x, y, z, old, id)
     }
     const key = editKey(x, y, z)
     if (GROW[id]) this.crops.add(key)
@@ -578,7 +586,7 @@ export class GameSession {
   private waterNear(x: number, y: number, z: number) {
     for (let dy = 0; dy <= 1; dy++)
       for (let dz = -WATER_REACH; dz <= WATER_REACH; dz++)
-        for (let dx = -WATER_REACH; dx <= WATER_REACH; dx++) if (this.world.getBlock(x + dx, y + dy, z + dz) === B.water) return true
+        for (let dx = -WATER_REACH; dx <= WATER_REACH; dx++) if (isWater(this.world.getBlock(x + dx, y + dy, z + dz))) return true
     return false
   }
 
@@ -1013,7 +1021,7 @@ export class GameSession {
       const other = this.world.getBlock(x, y + pdy, z)
       if (PARTNER_ID[id] === other || TOGGLE[PARTNER_ID[id]] === other) this.setBlock(x, y + pdy, z, B.air)
     }
-    if (result === B.water) this.hardenAround(x, y, z)
+    if (isWater(result)) this.hardenAround(x, y, z)
     if (isFurnace(id) || isCampfire(id)) this.dropFurnace(x, y, z)
     if (isContainer(id)) this.dropChest(x, y, z, id)
     // a torch / plant / crop with its support gone pops off with its drops (a whole reed column too),
@@ -1032,7 +1040,7 @@ export class GameSession {
     }
   }
   private touchesWater(x: number, y: number, z: number) {
-    for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) if (this.world.getBlock(x + dx, y + dy, z + dz) === B.water) return true
+    for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) if (isWater(this.world.getBlock(x + dx, y + dy, z + dz))) return true
     return false
   }
 
