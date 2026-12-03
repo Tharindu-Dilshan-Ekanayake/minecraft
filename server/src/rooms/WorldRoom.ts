@@ -1,119 +1,1496 @@
-import { Room, type Client } from 'colyseus'
-import { PlayerState, WorldState } from './schema/WorldState.ts'
+import { Room, matchMaker, type Client, type AuthContext } from 'colyseus'
+import { FurnaceState, ItemState, MobState, PlayerState, WorldState } from './schema/WorldState.ts'
+import {
+  guestPlayer,
+  verifyGameToken,
+  type VerifiedPlayer
+} from '../bloxity/auth.ts'
+import { sanitizeEquipped, sanitizeProportions } from '../bloxity/equipped.ts'
+import { VoxelWorld, chunkKey, chunkOf, packChunkSet } from '../sim/voxel.ts'
+import { GameSession } from '../sim/session.ts'
+import { GEN_LATEST, findSpawn } from '../sim/worldgen.ts'
+import Inventory, { applyInvOp, type InvOp } from '../sim/inventory.ts'
+import { ACT_MASK, CHUNK, EYE_HEIGHT, HEIGHT } from '../sim/constants.ts'
+import { mobFlags, mobVariant, type SimPlayer } from '../sim/mobs.ts'
+import type { FurnaceData, FurnaceSlot } from '../sim/furnace.ts'
+import { cleanWaypoints, type Waypoint } from '../sim/waypoints.ts'
+import { DEFAULT_WORLD, getStore, newInviteCode, WORLD_ID_RE, type ChestRecord, type ChunkEdits, type PlayerRecord, type Store, type WorldRecord } from '../persist/index.ts'
+import { StateView } from '@colyseus/schema'
+import type { ChestView } from '../sim/session.ts'
+import { isDaytime } from '../sim/time.ts'
+import { hostname } from 'node:os'
+import { ACTIVE_MS, AFK_MS, MAX_ONLINE, isMember, mayTakeSeat } from './seats.ts'
+import { roomStats, statsEnabled, type RoomStats } from '../api/stats.ts'
+import { ChatLimiter, cleanChat, type ChatLine } from '../sim/chat.ts'
 
-// keep in sync with client BlockType enum
-const BLOCK_TYPE_COUNT = 12
-const BEDROCK = 11
-const MIN_Y = 0
-const MAX_Y = 256
-// max blocks a single world keeps track of (protects server memory)
-const MAX_EDITS = 200_000
-// how far (in blocks) a player may edit from their reported position
-const MAX_REACH = 12
+/** tick times kept for load tests (GET /api/stats): the last TICK_RING ticks */
+const TICK_RING = 1200
 
-type MoveMessage = { x: number; y: number; z: number; ry: number }
-type BlockMessage = {
-  action: 'place' | 'remove'
-  x: number
-  y: number
-  z: number
-  type: number
+// max edited blocks one world keeps (~36 bytes each in memory: 2M = ~70 MB, ~6 MB stored)
+const MAX_EDITS = 2_000_000
+// chunk edit requests: chunks per message, and how far from the player / spawn (in chunks)
+const MAX_CHUNKS_PER_REQUEST = 400
+const CHUNK_REQUEST_RANGE = 16
+// per-player chunk budget: refills 300 chunks / s, bursts up to 1200 (a full view area is ~300)
+const CHUNK_RATE = 300
+const CHUNK_BURST = 1200
+// Boxity emote catalogue ids are 24-char hex strings
+const EMOTE_ID_RE = /^[a-f0-9]{24}$/i
+// simulation step (ms)
+const SIM_STEP = 100
+const envNumber = (name: string, fallback: number) => {
+  const v = Number(process.env[name])
+  return Number.isFinite(v) && v > 0 ? v : fallback
+}
+// 1 world = 1 room: the world (W01, W02, ...) is permanent, its room lives while players are in it
+const LEASE_MS = 60_000
+/** autosave of what changed (and on every leave) */
+const SAVE_EVERY_MS = envNumber('WORLD_SAVE_SECONDS', 60) * 1000
+/** the room stays this long after the last player left (a quick rejoin skips loading), saved already */
+const EMPTY_CLOSE_MS = envNumber('WORLD_EMPTY_CLOSE_SECONDS', 30) * 1000
+// interest management: what each player receives (blocks); views refresh every VIEW_TICKS sim steps
+const PLAYER_VIEW = 128
+const MOB_VIEW = 64
+const ITEM_VIEW = 48
+const FURNACE_VIEW = 24
+/** block changes / explosions reach players this close (a client never holds chunks farther away) */
+const BLOCK_RANGE = 192
+const ARROW_RANGE = 96
+const VIEW_TICKS = 5
+/** close codes the game uses (Colyseus keeps 4000-4003 and 4010): the client never rejoins after these */
+export const CLOSE_REPLACED = 4101 // the same account joined this world again (another tab / device)
+export const CLOSE_AFK = 4102 // idle too long: kicked to free the seat
+/** a world is refused (not run as a temporary world) for these reasons */
+class WorldUnavailable extends Error {}
+
+/** the eye and yaw; also the pitch, ACT_* flags and the swing counter (for others' animations) */
+type MoveMessage = { x: number; y: number; z: number; ry: number; rx?: number; f?: number; sw?: number }
+type BreakMessage = { seq?: number; x: number; y: number; z: number }
+type PlaceMessage = { seq?: number; x: number; y: number; z: number; id: number }
+type AvatarMessage = { equipped?: unknown; proportions?: unknown }
+type EmoteMessage = { id?: string }
+type AttackMessage = { seq?: number; mobId?: number; crit?: boolean }
+type TradeMessage = { seq?: number; mobId?: number; index?: number }
+type RideMessage = { push?: unknown }
+/** a bow shot: the look direction and how far the bow was drawn (0..1) */
+type ShootMessage = { seq?: number; dx?: number; dy?: number; dz?: number; power?: number }
+type GuardMessage = { on?: boolean; ry?: number }
+type SeqMessage = { seq?: number }
+type DeadMessage = { seq?: number; dead?: boolean }
+type InvMessage = { seq?: number; op?: InvOp }
+type FurnaceMessage = { seq?: number; rid?: number; key?: string; op?: string; slot?: string; invIndex?: number }
+type StatsMessage = { health?: number; hunger?: number; saturation?: number }
+/** flat [cx, cz, cx, cz, ...] */
+type ChunksMessage = { c?: unknown }
+type WaypointsMessage = { list?: unknown }
+type ChestOpenMessage = { key?: unknown }
+type UseMessage = { seq?: number; x: number; y: number; z: number }
+type SleepMessage = { x?: unknown; y?: unknown; z?: unknown }
+/** all players asleep this long: the night is skipped */
+const SLEEP_SECONDS = 2.5
+
+/** What the client may send when joining. Nothing here is trusted as an identity. */
+export type JoinOptions = {
+  /** Legion.SDK.auth.getToken() - verified with Boxity in onAuth */
+  token?: string
+  /** display name for Boxity guests (display only) */
+  guestName?: string
+  equipped?: unknown
+  proportions?: unknown
+  /** the world to play (W01...); a missing one means the default world */
+  worldId?: string
+  /** make a new world (Colyseus create): it gets the next free id */
+  createWorld?: boolean
+  /** a new world's public name */
+  publicName?: string
+  /** a new world is a private server (with createWorld) */
+  privateWorld?: boolean
+  /** secret part of the creator's invite code ("W05-7KQ" -> "7KQ"); a wrong one is refused, a right one makes a member */
+  invite?: string
+  /** a visit while waiting for another world: the world played last stays the same */
+  visit?: boolean
 }
 
-const isInt = (v: unknown): v is number => Number.isInteger(v)
-const isNum = (v: unknown): v is number =>
-  typeof v === 'number' && Number.isFinite(v)
+/** server-side state of one connected player */
+type PlayerData = {
+  /** persistence key ('legion_<account id>'), null for guests without a Boxity token */
+  key: string | null
+  inv: Inventory
+  survival: PlayerRecord['survival']
+  /** last inventory-changing message applied (the browser replays newer ones) */
+  seq: number
+  invDirty: boolean
+  saveDirty: boolean
+  /** chunk requests left (token bucket, see CHUNK_RATE) and when it was last refilled */
+  chunkTokens: number
+  chunkAt: number
+  waypoints: Waypoint[]
+  /** the chest this player has open ("x,y,z"), null when none */
+  openChest: string | null
+  /** the head block of their bed (respawn point), null = world spawn */
+  bed: { x: number; y: number; z: number } | null
+  /** lying in a bed right now */
+  sleeping: boolean
+  /** seconds played in this world before this session, and when this session started */
+  playtimeBase: number
+  sessionStart: number
+  /** joined with the creator's invite code (saved: a member of this world) */
+  invited: boolean
+  /** a visit: lastPlayed stays lastPlayedBase */
+  visit: boolean
+  /** the raid bar last sent (JSON; '' = none) */
+  raidSent?: string
+  /** the boss bar last sent (JSON; '' = none) */
+  bossSent?: string
+  /** content phase 11: riding a cart and pushing it the way they look (x, z), or not */
+  push?: [number, number]
+  lastPlayedBase: number
+  /** last input (moving, looking, mining...): idle players are kicked to free the seat */
+  lastInput: number
+  afkWarned: boolean
+  /** the inventory's seenVersion last sent to the browser (Recipe Book unlocks) */
+  seenSent: number
+}
 
-export class WorldRoom extends Room<{ state: WorldState }> {
-  maxClients = 16
-  // keep the world alive while the server runs, even if everybody leaves
+const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+const cleanBed = (v: unknown): PlayerData['bed'] => {
+  const b = v as { x?: unknown; y?: unknown; z?: unknown } | null
+  return b && Number.isInteger(b.x) && Number.isInteger(b.y) && Number.isInteger(b.z) ? { x: b.x as number, y: b.y as number, z: b.z as number } : null
+}
+/** a block's "x,y,z", or a cart's container ("c...", content phase 11) */
+const KEY_RE = /^(-?\d+,-?\d+,-?\d+|c[0-9a-z]{1,16})$/
+const clamp = (v: unknown, lo: number, hi: number, fallback: number) => (isNum(v) ? Math.min(hi, Math.max(lo, v)) : fallback)
+
+/** lease owner id: host | process | room */
+const HOST = hostname()
+const pidAlive = (pid: number) => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (e) {
+    return (e as { code?: string }).code === 'EPERM'
+  }
+}
+/** a lease left behind by a crashed server process on this machine / pod */
+const isDeadLocalOwner = (owner: string) => {
+  const [host, pid] = owner.split('|')
+  const n = Number(pid)
+  return host === HOST && Number.isInteger(n) && n !== process.pid && !pidAlive(n)
+}
+
+export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }> {
+  // ROOM SIZE (players per match). Boxity decides pods/CPU from this; never set seatCap.
+  maxClients = MAX_ONLINE
+  // closed by the empty-room timer after saving (see onLeave)
   autoDispose = false
   // ~20 state patches / second
   patchRate = 50
   maxMessagesPerSecond = 60
 
   state = new WorldState()
+  world!: VoxelWorld
+  session!: GameSession
+  spawn = { x: 8.5, y: 64, z: 8.5 }
+  private simPlayers: SimPlayer[] = []
+  private lastHurt = new Map<number, number>()
+  private players = new Map<string, PlayerData>()
+
+  // persistence
+  private store: Store | null = null
+  private worldId = ''
+  private owner = ''
+  /** this room holds the world lease and may save it */
+  private persistent = false
+  private worldDirty = false
+  /** the player whose own chest action is being applied (they get it with their ack) */
+  private chestActor = ''
+  /** the world's lasting details (saved with it) */
+  private meta: Pick<WorldRecord, 'publicName' | 'creator' | 'createdAt' | 'lastActiveAt' | 'inviteCode' | 'private'> = {}
+  /** the session that made this world (its first join): it is let into its own private server and told the address */
+  private creatorSession = ''
+  /** this room made the world: its first player with an account becomes the creator */
+  private creating = false
+  private viewTick = 0
+  /** what the room listing shows (worldId must stay in it: joins by world id match on it) */
+  private listingMeta: { worldId: string; publicName: string; online: number; maxOnline: number; persistent: boolean } = { worldId: '', publicName: '', online: 0, maxOnline: MAX_ONLINE, persistent: false }
+  private furnacePos = new Map<string, [number, number]>()
+  /** chunks edited since the last save */
+  private dirtyChunks = new Set<number>()
+  private emptyTimer: { clear(): void } | null = null
+  /** joins let in (seat counted) that are still loading the player */
+  private seatsPending = 0
+
+  // tick timing, logged every 30 s while players are online
+  private tickTotal = 0
+  private tickMax = 0
+  private tickCount = 0
+  private lastTickLog = Date.now()
+  /** tick durations (ms) for load tests: a ring, written without allocating */
+  private tickRing = statsEnabled ? new Float32Array(TICK_RING) : null
+  private tickRingN = 0
+  private tickRingRead = 0
+
+  /**
+   * SERVER IDENTITY: verify the Boxity game token with the platform and use
+   * ONLY the returned account id. No token / refused token -> guest with an
+   * id the server makes. Client-sent ids are never used as an account.
+   */
+  static async onAuth(token: string, options: JoinOptions, context: AuthContext) {
+    const candidate = token || options?.token
+    const verified = await verifyGameToken(candidate)
+    // the session id is only known in onJoin; a placeholder keeps the type simple
+    const sessionId = (context as { sessionId?: string })?.sessionId || ''
+    if (!verified) return guestPlayer(sessionId, options?.guestName)
+    const player: VerifiedPlayer = {
+      playerId: `legion_${verified.accountId}`,
+      accountId: verified.accountId,
+      username: verified.username,
+      displayName: verified.displayName,
+      guest: false,
+      carriedFrom: verified.carriedFrom
+    }
+    return player
+  }
+
+  private simPlayer(client: Client): SimPlayer | null {
+    const p = this.state.players.get(client.sessionId)
+    const pd = this.players.get(client.sessionId)
+    return p ? { id: client.sessionId, x: p.x, y: p.y, z: p.z, dead: p.dead, ry: p.ry, key: pd?.key ?? undefined, held: pd?.inv.held?.id } : null
+  }
+
+  /** tell one client the real block (their optimistic edit was refused) */
+  private correct(client: Client, x: number, y: number, z: number) {
+    if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(z)) return
+    client.send('block', { x, y, z, id: this.world.getBlock(x, y, z) })
+  }
+
+  private editAllowed(x: number, y: number, z: number) {
+    return this.world.editCount < MAX_EDITS || this.world.editAt(x, y, z) !== undefined
+  }
+
+  /** record the message's sequence number; the inventory goes back to the player */
+  private ack(client: Client, pd: PlayerData, seq: unknown) {
+    if (Number.isInteger(seq) && (seq as number) > pd.seq) pd.seq = seq as number
+    pd.invDirty = true
+    pd.saveDirty = true
+    this.flushInventory(client, pd)
+  }
+
+  private flushInventory(client: Client, pd: PlayerData) {
+    if (!pd.invDirty) return
+    pd.invDirty = false
+    // others see what is in this player's hands
+    const ps = this.state.players.get(client.sessionId)
+    if (ps) {
+      const held = pd.inv.held?.id ?? ''
+      const off = pd.inv.offhand?.id ?? ''
+      if (ps.held !== held) ps.held = held
+      if (ps.off !== off) ps.off = off
+    }
+    // the open chest travels with the inventory, so the browser reconciles both at once
+    const view = pd.openChest ? this.session.viewChest(pd.openChest) : null
+    const chest = pd.openChest ? { key: pd.openChest, slots: view?.slots ?? null } : undefined
+    // the items seen (Recipe Book) only when they changed since the last time
+    const withSeen = pd.inv.seenVersion !== pd.seenSent
+    pd.seenSent = pd.inv.seenVersion
+    client.send('inv_state', { seq: pd.seq, inv: pd.inv.snapshot(withSeen), chest })
+  }
+
+  /** the open chest (both halves of a double chest) if the player can still use it (closes it otherwise) */
+  private openChestOf(client: Client, pd: PlayerData, p: SimPlayer): ChestView | null {
+    if (!pd.openChest) return null
+    const view = this.session.openChest(p, pd.openChest)
+    if (!view) {
+      client.send('chest', { key: pd.openChest, slots: null })
+      pd.openChest = null
+    }
+    return view
+  }
+
+  /** the player did something (AFK: idle players are kicked to free their seat) */
+  private active(client: Client) {
+    const pd = this.players.get(client.sessionId)
+    if (!pd) return
+    pd.lastInput = Date.now()
+    pd.afkWarned = false
+  }
+
+  /** warn a minute before, then kick players idle for AFK_MS (CLOSE_AFK: the client does not rejoin) */
+  private checkAfk() {
+    const now = Date.now()
+    const warnAt = AFK_MS - Math.min(60_000, AFK_MS / 2)
+    for (const client of this.clients) {
+      const pd = this.players.get(client.sessionId)
+      if (!pd) continue
+      const idle = now - pd.lastInput
+      if (idle >= AFK_MS) {
+        console.log(`[world] ${this.worldId}: ${client.sessionId} idle for ${Math.round(idle / 1000)} s, kicked to free the seat`)
+        client.send('afk_kick', { minutes: Math.round(AFK_MS / 60000) })
+        client.leave(CLOSE_AFK)
+      } else if (idle >= warnAt && !pd.afkWarned) {
+        pd.afkWarned = true
+        client.send('afk_warn', { seconds: Math.ceil((AFK_MS - idle) / 1000) })
+      }
+    }
+  }
+
+  /** how many players sleep, to everyone (the browser shows "1 / 3 sleeping") */
+  private sendSleepers() {
+    let n = 0
+    for (const pd of this.players.values()) if (pd.sleeping) n++
+    this.broadcast('sleepers', { n, total: this.clients.length })
+  }
+
+  /** world chat: how fast each player may talk */
+  private chatLimit = new ChatLimiter()
 
   messages = {
-    move: (client: Client, msg: MoveMessage) => {
+    // world chat (T): cleaned, rate limited, passed to everyone in this world (nothing is kept)
+    chat: (client: Client, msg: { text?: unknown }) => {
       const p = this.state.players.get(client.sessionId)
       if (!p || !msg) return
-      if (!isNum(msg.x) || !isNum(msg.y) || !isNum(msg.z) || !isNum(msg.ry))
+      const text = cleanChat(msg.text)
+      if (!text) return
+      this.active(client)
+      if (!this.chatLimit.take(client.sessionId)) {
+        client.send('chat', { from: '', name: '', text: 'You are sending messages too fast. Wait a moment.' } satisfies ChatLine)
         return
+      }
+      this.broadcast('chat', { from: client.sessionId, name: p.displayName || p.username || 'Player', text } satisfies ChatLine)
+    },
+
+    move: (client: Client, msg: MoveMessage) => {
+      this.active(client)
+      const p = this.state.players.get(client.sessionId)
+      if (!p || !msg) return
+      if (!isNum(msg.x) || !isNum(msg.y) || !isNum(msg.z) || !isNum(msg.ry)) return
       p.x = msg.x
       p.y = msg.y
       p.z = msg.z
       p.ry = msg.ry
+      if (isNum(msg.rx)) p.rx = Math.max(-1.6, Math.min(1.6, msg.rx))
+      if (isNum(msg.f)) p.act = msg.f & ACT_MASK
+      if (isNum(msg.sw)) p.swing = msg.sw & 255
+      const pd = this.players.get(client.sessionId)
+      if (pd) pd.saveDirty = true
     },
 
-    block: (client: Client, msg: BlockMessage) => {
-      if (!msg) return
-      const { action, x, y, z, type } = msg
-      if (action !== 'place' && action !== 'remove') return
-      if (!isInt(x) || !isInt(y) || !isInt(z) || !isInt(type)) return
-      if (type < 0 || type >= BLOCK_TYPE_COUNT) return
-      if (y < MIN_Y || y > MAX_Y) return
-
-      // basic reach check against the player's last known position
+    // the browser asks for its saved position, stats and inventory once it is listening
+    hello: (client: Client) => {
       const p = this.state.players.get(client.sessionId)
-      if (
-        !p ||
-        Math.abs(p.x - x) > MAX_REACH ||
-        Math.abs(p.y - y) > MAX_REACH ||
-        Math.abs(p.z - z) > MAX_REACH
-      )
-        return
+      const pd = this.players.get(client.sessionId)
+      if (!p || !pd) return
+      client.send('welcome', {
+        pos: { x: p.x, y: p.y - EYE_HEIGHT, z: p.z },
+        spawn: this.spawn,
+        survival: pd.survival,
+        persistent: !!pd.key && this.persistent,
+        world: this.worldId,
+        waypoints: pd.waypoints,
+        bed: pd.bed,
+        publicName: this.meta.publicName ?? this.worldId,
+        maxOnline: MAX_ONLINE,
+        private: !!this.meta.private,
+        // the creator shares this address (W05-7KQ); nobody else is sent it
+        ...(this.meta.inviteCode && ((pd.key && pd.key === this.meta.creator) || client.sessionId === this.creatorSession)
+          ? { invite: `${this.worldId}-${this.meta.inviteCode}` }
+          : {})
+      })
+      // everyone in the world right now (also those too far away to be in the view)
+      const names: string[] = []
+      this.state.players.forEach((op, id) => {
+        if (id !== client.sessionId && op.username) names.push(op.username)
+      })
+      client.send('roster', { names })
+      pd.invDirty = true
+      this.flushInventory(client, pd)
+    },
 
-      const key = `${x},${y},${z}`
+    // the player's waypoint list changed (validated; saved with their progress)
+    waypoints: (client: Client, msg: WaypointsMessage) => {
+      this.active(client)
+      const pd = this.players.get(client.sessionId)
+      if (!pd || !msg) return
+      pd.waypoints = cleanWaypoints(msg.list)
+      pd.saveDirty = true
+    },
 
-      if (action === 'place') {
-        if (type === BEDROCK) return
-        if (this.state.placed.has(key)) return
-        if (this.state.placed.size + this.state.removed.size >= MAX_EDITS)
-          return
-        this.state.placed.set(key, type)
-      } else {
-        if (type === BEDROCK) return
-        if (this.state.placed.has(key)) {
-          // removing a block someone placed
-          this.state.placed.delete(key)
-        } else {
-          // removing a generated block
-          if (this.state.removed.has(key)) return
-          if (this.state.placed.size + this.state.removed.size >= MAX_EDITS)
-            return
-          this.state.removed.set(key, type)
-        }
+    // the browser streams the world: it asks for the edits of the chunks it is about to show
+    chunks: (client: Client, msg: ChunksMessage) => {
+      const p = this.state.players.get(client.sessionId)
+      const pd = this.players.get(client.sessionId)
+      if (!p || !pd || !msg || !Array.isArray(msg.c)) return
+      // rate limit: one client can never make the server stream megabytes per second
+      // (anything over the budget is dropped; the browser asks again 1.5 s later)
+      const now = Date.now()
+      pd.chunkTokens = Math.min(CHUNK_BURST, pd.chunkTokens + ((now - pd.chunkAt) / 1000) * CHUNK_RATE)
+      pd.chunkAt = now
+      const flat = msg.c as unknown[]
+      const n = Math.min(flat.length >> 1, MAX_CHUNKS_PER_REQUEST, Math.floor(pd.chunkTokens))
+      pd.chunkTokens -= n
+      const pcx = Math.floor(p.x / CHUNK)
+      const pcz = Math.floor(p.z / CHUNK)
+      const scx = Math.floor(this.spawn.x / CHUNK)
+      const scz = Math.floor(this.spawn.z / CHUNK)
+      const parts: ChunkEdits[] = []
+      for (let i = 0; i < n; i++) {
+        const cx = flat[i * 2]
+        const cz = flat[i * 2 + 1]
+        if (!Number.isInteger(cx) || !Number.isInteger(cz)) continue
+        const x = cx as number
+        const z = cz as number
+        // near the player, or near spawn (a respawn asks before its first position update)
+        const near =
+          Math.max(Math.abs(x - pcx), Math.abs(z - pcz)) <= CHUNK_REQUEST_RANGE ||
+          Math.max(Math.abs(x - scx), Math.abs(z - scz)) <= CHUNK_REQUEST_RANGE
+        if (near) parts.push({ cx: x, cz: z, packed: this.world.packChunkEdits(x, z) })
       }
+      // raw bytes (no msgpack): 12 bytes per chunk + 3 per edit
+      if (parts.length) client.sendBytes('chunk_edits', packChunkSet(parts))
+    },
 
-      // tell everyone else; the sender already applied it locally
-      this.broadcast('block', { action, x, y, z, type }, { except: client })
+    // inventory screen actions (the browser already predicted them)
+    inv: (client: Client, msg: InvMessage) => {
+      this.active(client)
+      const p = this.simPlayer(client)
+      const pd = this.players.get(client.sessionId)
+      if (!p || !pd || !msg || !msg.op) return
+      const view = this.openChestOf(client, pd, p)
+      const applied = applyInvOp(pd.inv, msg.op, {
+        // 3x3 crafting and Recipe Book fills need a crafting table within reach
+        tableNear: (msg.op.op === 'craft' || msg.op.op === 'fill') && msg.op.size === 3 ? this.session.tableNear(p) : false,
+        // stonecutting needs a stonecutter within reach
+        cutterNear: msg.op.op === 'cut' ? this.session.cutterNear(p) : false,
+        // the enchanting altar, anvil and grindstone the player uses (within reach)
+        altar: msg.op.op === 'enchant' ? this.session.altarFor(p, msg.op.at) : null,
+        anvilNear: msg.op.op === 'anvil' && !!this.session.stationAt(p, msg.op.at, 'anvil'),
+        onAnvil: () => this.session.useAnvil((msg.op as { at?: unknown }).at),
+        grindstoneNear: msg.op.op === 'grind' && !!this.session.stationAt(p, msg.op.at, 'grindstone'),
+        smithingNear: msg.op.op === 'smith' && !!this.session.stationAt(p, msg.op.at, 'smithing'),
+        onGrind: xp => this.session.grindXp((msg.op as { at?: unknown }).at, xp),
+        spill: stacks => this.session.spill(p, stacks),
+        chest: view?.slots ?? null,
+        chestRule: pd.openChest ? this.session.chestRuleAt(pd.openChest) : undefined
+      })
+      if (msg.op.op === 'close') pd.openChest = null
+      // back into the chest(s); other players looking in see it (this one gets it with the ack)
+      if (applied && view && (msg.op.op === 'click' || msg.op.op === 'shift')) {
+        this.chestActor = client.sessionId
+        this.session.commitChest(view)
+        this.chestActor = ''
+      }
+      this.ack(client, pd, msg.seq)
+    },
+
+    // open a chest: checked (a chest within reach), then its contents go to this player only
+    chest_open: (client: Client, msg: ChestOpenMessage) => {
+      this.active(client)
+      const p = this.simPlayer(client)
+      const pd = this.players.get(client.sessionId)
+      if (!p || !pd || !msg || typeof msg.key !== 'string' || !KEY_RE.test(msg.key)) return
+      const view = this.session.openChest(p, msg.key)
+      pd.openChest = view ? msg.key : null
+      client.send('chest', { key: msg.key, slots: view?.slots ?? null })
+    },
+
+    // a bucket scoops up / pours water or lava (or fills / empties a cauldron) at a cell; the browser predicted it
+    bucket: (client: Client, msg: UseMessage) => {
+      this.active(client)
+      const p = this.simPlayer(client)
+      const pd = this.players.get(client.sessionId)
+      if (!p || !pd || !msg) return
+      if (!this.editAllowed(msg.x, msg.y, msg.z) || !this.session.bucket(p, msg.x, msg.y, msg.z, pd.inv)) this.correct(client, msg.x, msg.y, msg.z)
+      this.ack(client, pd, msg.seq)
+    },
+
+    // right-click with a hoe (till) or bone meal (grow); the browser predicted the block
+    use: (client: Client, msg: UseMessage) => {
+      this.active(client)
+      const p = this.simPlayer(client)
+      const pd = this.players.get(client.sessionId)
+      if (!p || !pd || !msg) return
+      if (!this.session.useOn(p, msg.x, msg.y, msg.z, pd.inv)) this.correct(client, msg.x, msg.y, msg.z)
+      this.ack(client, pd, msg.seq)
+    },
+
+    // landed on farmland from a jump: it becomes dirt, a crop on it pops off (the session checks the position)
+    trample: (client: Client, msg: UseMessage) => {
+      this.active(client)
+      const p = this.simPlayer(client)
+      if (!p || !msg) return
+      this.session.trample(p, msg.x, msg.y, msg.z)
+    },
+
+    // right-click a bed: it becomes the respawn point; at night (no monsters near) the player sleeps
+    sleep: (client: Client, msg: SleepMessage) => {
+      this.active(client)
+      const p = this.simPlayer(client)
+      const pd = this.players.get(client.sessionId)
+      if (!p || !pd || !msg || !Number.isInteger(msg.x) || !Number.isInteger(msg.y) || !Number.isInteger(msg.z)) return
+      const [x, y, z] = [msg.x as number, msg.y as number, msg.z as number]
+      const check = this.session.canSleep(p, x, y, z)
+      const head = this.session.bedHead(x, y, z)
+      if (check !== 'far' && head) {
+        pd.bed = { x: head[0], y: head[1], z: head[2] }
+        pd.saveDirty = true
+      }
+      pd.sleeping = check === 'ok'
+      client.send('sleep_result', { check })
+      this.sendSleepers()
+    },
+
+    wake: (client: Client) => {
+      this.active(client)
+      const pd = this.players.get(client.sessionId)
+      if (!pd || !pd.sleeping) return
+      pd.sleeping = false
+      this.sendSleepers()
+    },
+
+    // a player finished mining a block; the server applies it and spawns the drops
+    break: (client: Client, msg: BreakMessage) => {
+      this.active(client)
+      const p = this.simPlayer(client)
+      const pd = this.players.get(client.sessionId)
+      if (!p || !pd || !msg) return
+      if (!this.editAllowed(msg.x, msg.y, msg.z) || this.session.breakBlock(p, msg.x, msg.y, msg.z, pd.inv) < 0) this.correct(client, msg.x, msg.y, msg.z)
+      this.ack(client, pd, msg.seq)
+    },
+
+    place: (client: Client, msg: PlaceMessage) => {
+      this.active(client)
+      const p = this.simPlayer(client)
+      const pd = this.players.get(client.sessionId)
+      if (!p || !pd || !msg) return
+      if (!this.editAllowed(msg.x, msg.y, msg.z) || !this.session.placeBlock(p, msg.x, msg.y, msg.z, msg.id, pd.inv)) this.correct(client, msg.x, msg.y, msg.z)
+      this.ack(client, pd, msg.seq)
+    },
+
+    attack: (client: Client, msg: AttackMessage) => {
+      this.active(client)
+      const p = this.simPlayer(client)
+      const pd = this.players.get(client.sessionId)
+      if (!p || !pd || !msg || !Number.isInteger(msg.mobId)) return
+      this.session.attack(p, msg.mobId as number, pd.inv, msg.crit === true)
+      this.ack(client, pd, msg.seq)
+    },
+
+    // let go of a drawn bow: the server traces the arrow (and uses up the arrow, wears the bow)
+    shoot: (client: Client, msg: ShootMessage) => {
+      this.active(client)
+      const p = this.simPlayer(client)
+      const pd = this.players.get(client.sessionId)
+      if (!p || !pd || !msg) return
+      this.session.shoot(p, Number(msg.dx), Number(msg.dy), Number(msg.dz), Number(msg.power), pd.inv)
+      this.ack(client, pd, msg.seq)
+    },
+
+    // content phase 9: through an Ember Gate (the server picks the far side and tells the browser)
+    gate: (client: Client, msg: { x?: unknown; y?: unknown; z?: unknown }) => {
+      this.active(client)
+      const p = this.simPlayer(client)
+      if (!p || !msg) return
+      const to = this.session.useGate(p, Number(msg.x), Number(msg.y), Number(msg.z), this.state.gen || 1)
+      const ps = this.state.players.get(client.sessionId)
+      // the player is there now (views follow; the browser moves on 'travel')
+      if (to && ps) {
+        ps.x = to.x
+        ps.y = to.y + EYE_HEIGHT
+        ps.z = to.z
+      }
+    },
+
+    // content phase 9: throw the held splash potion along (dx, dy, dz)
+    throw: (client: Client, msg: ShootMessage) => {
+      this.active(client)
+      const p = this.simPlayer(client)
+      const pd = this.players.get(client.sessionId)
+      if (!p || !pd || !msg) return
+      this.session.throwPotion(p, Number(msg.dx), Number(msg.dy), Number(msg.dz), pd.inv)
+      this.ack(client, pd, msg.seq)
+    },
+
+    // a shield goes up / down (with the yaw right now: a block depends on where the player looks)
+    guard: (client: Client, msg: GuardMessage) => {
+      this.active(client)
+      const ps = this.state.players.get(client.sessionId)
+      const p = this.simPlayer(client)
+      const pd = this.players.get(client.sessionId)
+      if (!ps || !p || !pd || !msg) return
+      if (isNum(msg.ry)) ps.ry = p.ry = msg.ry
+      this.session.setGuard(p, msg.on === true, pd.inv)
+    },
+
+    eat: (client: Client, msg: SeqMessage) => {
+      this.active(client)
+      const p = this.simPlayer(client)
+      const pd = this.players.get(client.sessionId)
+      if (!p || !pd) return
+      this.session.eat(p, pd.inv)
+      this.ack(client, pd, msg?.seq)
+    },
+
+    // right-click on a mob: feed, tame, shear, sit (the server decides; the inventory comes back with the ack)
+    use_mob: (client: Client, msg: AttackMessage) => {
+      this.active(client)
+      const p = this.simPlayer(client)
+      const pd = this.players.get(client.sessionId)
+      if (!p || !pd || !msg || !Number.isInteger(msg.mobId)) return
+      this.session.useMob(p, msg.mobId as number, pd.inv)
+      this.ack(client, pd, msg.seq)
+    },
+
+    // content phase 11: a cart item used on a rail
+    cart: (client: Client, msg: UseMessage) => {
+      this.active(client)
+      const p = this.simPlayer(client)
+      const pd = this.players.get(client.sessionId)
+      if (!p || !pd || !msg) return
+      this.session.placeCart(p, Number(msg.x), Number(msg.y), Number(msg.z), pd.inv)
+      this.ack(client, pd, msg.seq)
+    },
+    // a rider pushing the cart the way they look (or letting go)
+    ride: (client: Client, msg: RideMessage) => {
+      const pd = this.players.get(client.sessionId)
+      if (!pd || !msg) return
+      const v = msg.push
+      pd.push = Array.isArray(v) && v.length === 2 && v.every(n => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) <= 1) ? [v[0], v[1]] : undefined
+    },
+
+    // content phase 10: one trade with a townsperson (the new offers and the inventory come back)
+    trade: (client: Client, msg: TradeMessage) => {
+      this.active(client)
+      const p = this.simPlayer(client)
+      const pd = this.players.get(client.sessionId)
+      if (!p || !pd || !msg || !Number.isInteger(msg.mobId) || !Number.isInteger(msg.index)) return
+      const view = this.session.trade(p, msg.mobId as number, msg.index as number, pd.inv)
+      if (view) client.send('trades', view)
+      this.ack(client, pd, msg.seq)
+    },
+
+    // dying drops everything the player carries (from the server's inventory)
+    dead: (client: Client, msg: DeadMessage) => {
+      this.active(client)
+      const p = this.state.players.get(client.sessionId)
+      const pd = this.players.get(client.sessionId)
+      if (!p || !pd || !msg) return
+      const dead = !!msg.dead
+      if (dead && !p.dead) this.session.playerDied({ id: client.sessionId, x: p.x, y: p.y, z: p.z, dead: false }, pd.inv)
+      p.dead = dead
+      this.ack(client, pd, msg.seq)
+    },
+
+    // furnace slot interaction with the player's server-side cursor / inventory
+    furnace: (client: Client, msg: FurnaceMessage) => {
+      this.active(client)
+      const p = this.simPlayer(client)
+      const pd = this.players.get(client.sessionId)
+      if (!p || !pd || !msg || typeof msg.key !== 'string' || !KEY_RE.test(msg.key)) return
+      const op = msg.op === 'click' || msg.op === 'right' || msg.op === 'insert' || msg.op === 'take' ? msg.op : null
+      const slot: FurnaceSlot | null = msg.slot === 'input' || msg.slot === 'fuel' || msg.slot === 'output' ? msg.slot : null
+      const invIndex = Number.isInteger(msg.invIndex) ? (msg.invIndex as number) : -1
+      if (op && (op !== 'insert' || (invIndex >= 0 && invIndex < 36))) this.session.furnace(p, msg.key, op, slot, pd.inv, invIndex)
+      this.ack(client, pd, msg.seq)
+      client.send('furnace_reply', { rid: msg.rid ?? 0 })
+    },
+
+    // health / hunger are simulated in the browser; the server keeps them for saving
+    stats: (client: Client, msg: StatsMessage) => {
+      const pd = this.players.get(client.sessionId)
+      if (!pd || !msg) return
+      pd.survival = {
+        health: clamp(msg.health, 0, 20, 20),
+        hunger: clamp(msg.hunger, 0, 20, 20),
+        saturation: clamp(msg.saturation, 0, 20, 5)
+      }
+      pd.saveDirty = true
+    },
+
+    // the player changed their Boxity look (ids only, allowlisted here)
+    avatar: (client: Client, msg: AvatarMessage) => {
+      const p = this.state.players.get(client.sessionId)
+      if (!p || !msg) return
+      if ('equipped' in msg) p.equipped = sanitizeEquipped(msg.equipped)
+      if ('proportions' in msg) p.proportions = sanitizeProportions(msg.proportions)
+    },
+
+    // Boxity emote picker: replicate the catalogue id; '' stops the emote
+    emote: (client: Client, msg: EmoteMessage) => {
+      this.active(client)
+      const p = this.state.players.get(client.sessionId)
+      if (!p || !msg) return
+      const id = typeof msg.id === 'string' ? msg.id : ''
+      if (id && !EMOTE_ID_RE.test(id)) return
+      p.emote = id
+      p.emoteAt = id ? Date.now() : 0
     }
   }
 
-  onCreate() {
-    const seed = Math.random()
+  // ------------------------------------------------------------ world lifecycle
+
+  async onCreate(options: JoinOptions = {}) {
+    this.owner = `${HOST}|${process.pid}|${this.roomId}`
+    let seed = Math.random()
+    // new worlds get the newest generation; a saved world keeps the one it was made with
+    let gen = GEN_LATEST
+    let time: number | null = null
+    let chunks: ChunkEdits[] = []
+    let chests: ChestRecord[] = []
+    let furnaces: [string, FurnaceData][] = []
+    let savedMobs: unknown = null
+    const wanted = typeof options.worldId === 'string' && WORLD_ID_RE.test(options.worldId) ? options.worldId : null
+    if (typeof options.worldId === 'string' && !wanted) throw new WorldUnavailable('no such world')
+
+    // 1 world = 1 room: claim the world's lease (one live room per world, on any server) and load it
+    try {
+      this.store = await getStore()
+      let id = wanted ?? DEFAULT_WORLD
+      if (options.createWorld) {
+        // the next free id; skip ids already in use (W01 is made on first join without the counter)
+        id = await this.store.nextWorldId()
+        // never the default world's id: plain Multiplayer joins it (and a private server there would lock everyone out)
+        for (let tries = 0; tries < 50 && (id === DEFAULT_WORLD || (await this.store.loadWorld(id)) || (await this.store.leaseHolder(id))); tries++) id = await this.store.nextWorldId()
+      }
+      let claimed = await this.store.tryClaim(id, this.owner, LEASE_MS)
+      if (!claimed) {
+        // the holder may be a server on this machine that crashed: take its world back
+        const holder = await this.store.leaseHolder(id)
+        if (holder && isDeadLocalOwner(holder)) {
+          claimed = await this.store.takeOver(id, holder, this.owner, LEASE_MS)
+          if (claimed) console.log(`[world] took ${id} back from a crashed server (${holder})`)
+        }
+      }
+      if (!claimed) {
+        // its live room is right here and full (the matchmaker opened a second room for the join)
+        const holder = await this.store.leaseHolder(id)
+        if (holder && holder.startsWith(`${HOST}|${process.pid}|`)) {
+          const [live] = await matchMaker.query({ roomId: holder.split('|')[2] })
+          if (live && live.clients >= live.maxClients) throw new WorldUnavailable(`world ${id} is full`)
+        }
+        throw new WorldUnavailable(`world ${id} is open on another server`)
+      }
+      const rec = await this.store.loadWorld(id)
+      if (!rec && !options.createWorld && id !== DEFAULT_WORLD) {
+        await this.store.release(id, this.owner)
+        throw new WorldUnavailable(`world ${id} does not exist`)
+      }
+      this.worldId = id
+      this.persistent = true
+      if (rec) {
+        seed = rec.seed
+        gen = rec.gen ?? 1
+        time = rec.time
+        furnaces = rec.furnaces
+        savedMobs = rec.mobs ?? null
+        chunks = await this.store.loadChunks(id)
+        chests = await this.store.loadChests(id)
+        this.meta = { publicName: rec.publicName || id, creator: rec.creator ?? null, createdAt: rec.createdAt ?? rec.updatedAt, lastActiveAt: rec.lastActiveAt ?? rec.updatedAt, inviteCode: rec.inviteCode, private: !!rec.private }
+        // worlds made before invite codes get theirs now
+        if (!this.meta.inviteCode) {
+          this.meta.inviteCode = newInviteCode()
+          this.worldDirty = true
+        }
+      } else {
+        // a brand-new world: saved straight away
+        const name = typeof options.publicName === 'string' ? options.publicName.replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 32) : ''
+        this.meta = { publicName: name || id, creator: null, createdAt: Date.now(), lastActiveAt: Date.now(), inviteCode: newInviteCode(), private: !!options.createWorld && !!options.privateWorld }
+        // a world made with Create World gets its first player as creator; the default world is the server's
+        this.creating = !!options.createWorld
+        this.worldDirty = true
+      }
+    } catch (e) {
+      if (e instanceof WorldUnavailable) throw e
+      console.error('[world] persistence unavailable, temporary world:', (e as Error).message)
+      this.persistent = false
+      this.worldId = wanted ?? DEFAULT_WORLD
+      this.meta = { publicName: this.worldId }
+    }
+
     this.state.seed = seed
-    // same derivation the client Noise class uses by default
-    this.state.stoneSeed = seed * 0.4
-    this.state.coalSeed = seed * 0.5
-    this.state.treeSeed = seed * 0.7
-    this.state.leafSeed = seed * 0.8
-    console.log(`[world] room ${this.roomId} created, seed ${seed}`)
+    this.state.gen = gen
+    this.world = new VoxelWorld(seed, { generate: true, maxChunks: 1024, gen: { version: gen } })
+    for (const c of chunks) this.world.setChunkEdits(c.cx, c.cz, c.packed)
+    // edits reach players as 'block' messages (session onBlock) and as chunk replies, not as room state
+    this.world.onEdit = (x, _y, z) => {
+      this.dirtyChunks.add(chunkKey(Math.floor(x / CHUNK), Math.floor(z / CHUNK)))
+      this.worldDirty = true
+    }
+    this.spawn = findSpawn(seed, 0, 0, gen)
+
+    this.session = new GameSession(
+      this.world,
+      {
+        // block changes only reach players near them (far chunks come with their edits later)
+        onBlock: (x, y, z, id) => this.sendNear('block', { x, y, z, id }, x, z, BLOCK_RANGE),
+        onHurt: (playerId, amount, x, z, blocked) => {
+          // armour / a shield may have worn: the inventory goes back with the next flush
+          const pd = this.players.get(playerId)
+          if (pd) {
+            pd.invDirty = true
+            pd.saveDirty = true
+          }
+          this.clients.find(c => c.sessionId === playerId)?.send('hurt', { amount, x, z, blocked: !!blocked })
+        },
+        onPickup: (playerId, item, count) => {
+          const pd = this.players.get(playerId)
+          if (pd) {
+            pd.invDirty = true
+            pd.saveDirty = true
+          }
+          this.clients.find(c => c.sessionId === playerId)?.send('pickup', { item, count })
+        },
+        onExplosion: (x, y, z, blocks) => {
+          const flat: number[] = []
+          for (const b of blocks) flat.push(b.x, b.y, b.z)
+          this.sendNear('explosion', { x, y, z, blocks: flat }, x, z, BLOCK_RANGE)
+        },
+        onArrow: (fx, fy, fz, tx, ty, tz, t) => this.sendNear('arrow', { fx, fy, fz, tx, ty, tz, ...(t !== undefined ? { t } : {}) }, fx, fz, ARROW_RANGE),
+        onSplash: (fx, fy, fz, tx, ty, tz, t, color) => this.sendNear('splash', { fx, fy, fz, tx, ty, tz, t, color }, fx, fz, ARROW_RANGE),
+        onFireball: (fx, fy, fz, tx, ty, tz, t, big) => this.sendNear('fireball', { fx, fy, fz, tx, ty, tz, t, big }, fx, fz, ARROW_RANGE + 16),
+        onTravel: (playerId, x, y, z) => this.clients.find(c => c.sessionId === playerId)?.send('travel', { x, y, z }),
+        onTrade: (playerId, view) => this.clients.find(c => c.sessionId === playerId)?.send('trades', view),
+        onRide: (playerId, mobId) => this.clients.find(c => c.sessionId === playerId)?.send('ride', { mobId }),
+        onOpenCart: (playerId, key, size) => {
+          const client = this.clients.find(c => c.sessionId === playerId)
+          const pd = this.players.get(playerId)
+          const p = client && this.simPlayer(client)
+          if (!client || !pd || !p) return
+          const view = this.session.openChest(p, key)
+          pd.openChest = view ? key : null
+          if (view) client.send('cart_open', { key, size, slots: view.slots })
+        },
+        // a raid's horn and its end are heard across the village
+        onSpell: (k, x, y, z) => this.sendNear('spell', { k, x, y, z }, x, z, k === 'horn' || k === 'victory' ? ARROW_RANGE + 32 : ARROW_RANGE),
+        onThrow: (fx, fy, fz, tx, ty, tz, t, color) => this.sendNear('splash', { fx, fy, fz, tx, ty, tz, t, color }, fx, fz, ARROW_RANGE),
+        onInstant: (playerId, effect, amount) => this.clients.find(c => c.sessionId === playerId)?.send('instant', { effect, amount }),
+        onEffects: playerId => {
+          const pd = this.players.get(playerId)
+          if (pd) {
+            pd.invDirty = true
+            pd.saveDirty = true
+          }
+        },
+        onFurnace: (key, data) => {
+          this.mirrorFurnace(key, data)
+          this.worldDirty = true
+        },
+        onChest: key => {
+          this.worldDirty = true
+          // everyone looking into this chest (or the double chest it belongs to) gets the new view
+          for (const c of this.clients) {
+            const od = this.players.get(c.sessionId)
+            if (!od || !od.openChest || c.sessionId === this.chestActor) continue
+            const view = this.session.viewChest(od.openChest)
+            if (view && !view.keys.includes(key) && od.openChest !== key) continue
+            c.send('chest', { key: od.openChest, slots: view?.slots ?? null })
+            if (!view) od.openChest = null
+          }
+        }
+      },
+      playerId => this.players.get(playerId)?.inv ?? null
+    )
+    if (time !== null) this.session.time = time
+    if (chests.length) this.session.chests.load(chests.map(c => [c.key, c.slots]))
+    this.session.resumeBrewing()
+    // planted crops keep growing after a restart
+    this.session.loadCrops(this.world.chunkEdits)
+    // fed, bred and tamed animals come back where they were
+    if (savedMobs) this.session.sim.load(savedMobs)
+    if (furnaces.length) {
+      this.session.furnaces.load(furnaces)
+      for (const [key, data] of this.session.furnaces.furnaces) this.mirrorFurnace(key, data)
+    }
+    this.state.time = this.session.time
+    // the world id in the listing: joinOrCreate({ worldId }) finds this room (filterBy), Browse lists it
+    this.listingMeta = { worldId: this.worldId, publicName: this.meta.publicName ?? this.worldId, online: 0, maxOnline: MAX_ONLINE, persistent: this.persistent }
+    this.setMetadata({ ...this.listingMeta })
+
+    if (statsEnabled) roomStats.set(this.roomId, () => this.takeStats())
+    this.setSimulationInterval(dt => this.tickSim(dt), SIM_STEP)
+    this.clock.setInterval(() => void this.saveAll(false), SAVE_EVERY_MS)
+    this.clock.setInterval(() => this.checkAfk(), Math.min(15_000, AFK_MS / 4))
+    if (this.persistent) {
+      this.clock.setInterval(async () => {
+        if (!this.persistent || !this.store) return
+        try {
+          if (!(await this.store.renew(this.worldId, this.owner, LEASE_MS))) {
+            console.error(`[world] lost the lease on ${this.worldId}; saving stops for this room`)
+            this.persistent = false
+          }
+        } catch (e) {
+          console.warn('[world] lease renew failed:', (e as Error).message)
+        }
+      }, LEASE_MS / 4)
+      if (this.worldDirty) await this.saveWorld()
+    }
+
+    console.log(`[world] room ${this.roomId} opened ${this.worldId}${this.persistent ? '' : ' (temporary)'}${this.creating ? ' (new world)' : ''}, seed ${seed} (generation ${gen}), ${this.world.editCount} edits in ${chunks.length} chunks, spawn ${this.spawn.x},${this.spawn.y},${this.spawn.z}`)
   }
 
-  onJoin(client: Client) {
+  private async saveWorld() {
+    if (!this.persistent || !this.store) return
+    this.worldDirty = false
+    // only the chunks edited since the last save are written
+    const keys = [...this.dirtyChunks]
+    this.dirtyChunks.clear()
+    try {
+      let ok = true
+      if (keys.length) {
+        const chunks = keys.map(key => {
+          const [cx, cz] = chunkOf(key)
+          return { cx, cz, packed: this.world.packChunkEdits(cx, cz) }
+        })
+        ok = await this.store.saveChunks(this.worldId, this.owner, chunks)
+      }
+      // chests changed since the last save (a removed chest is deleted)
+      const chestStore = this.session.chests
+      const chestKeys = [...chestStore.dirty]
+      chestStore.dirty.clear()
+      if (ok && chestKeys.length) {
+        const records = chestKeys.map(key => {
+          const slots = chestStore.get(key)
+          return { key, slots: slots && slots.some(Boolean) ? slots : null }
+        })
+        try {
+          ok = await this.store.saveChests(this.worldId, this.owner, records)
+        } catch (e) {
+          for (const k of chestKeys) chestStore.dirty.add(k)
+          throw e
+        }
+      }
+      if (ok) {
+        ok = await this.store.saveWorld(this.worldId, this.owner, {
+          seed: this.state.seed,
+          gen: this.state.gen || 1,
+          time: this.session.time,
+          furnaces: this.session.furnaces.toJSON(),
+          mobs: this.session.sim.toJSON(),
+          updatedAt: Date.now(),
+          version: 2,
+          ...this.meta,
+          lastActiveAt: this.clients.length > 0 ? Date.now() : this.meta.lastActiveAt
+        })
+        if (this.clients.length > 0) this.meta.lastActiveAt = Date.now()
+      }
+      if (!ok) {
+        console.error(`[world] ${this.worldId} lease lost, not saved`)
+        this.persistent = false
+      }
+    } catch (e) {
+      this.worldDirty = true
+      for (const key of keys) this.dirtyChunks.add(key)
+      console.warn('[world] save failed, retrying later:', (e as Error).message)
+    }
+  }
+
+  private playerRecord(sessionId: string, pd: PlayerData): PlayerRecord | null {
+    const p = this.state.players.get(sessionId)
+    return {
+      inventory: pd.inv.toJSON(),
+      survival: pd.survival,
+      pos: p && !p.dead ? { x: p.x, y: p.y - EYE_HEIGHT, z: p.z } : null,
+      waypoints: pd.waypoints,
+      bed: pd.bed,
+      playtime: Math.round(pd.playtimeBase + (Date.now() - pd.sessionStart) / 1000),
+      lastPlayed: pd.visit ? pd.lastPlayedBase : Date.now(),
+      ...(pd.visit ? { lastVisited: Date.now() } : {}),
+      ...(pd.invited ? { member: true } : {}),
+      updatedAt: Date.now()
+    }
+  }
+
+  private async savePlayer(sessionId: string, pd: PlayerData) {
+    if (!pd.key || !this.persistent || !this.store) return
+    const rec = this.playerRecord(sessionId, pd)
+    if (!rec) return
+    pd.saveDirty = false
+    try {
+      await this.store.savePlayer(this.worldId, pd.key, rec)
+    } catch (e) {
+      pd.saveDirty = true
+      console.warn('[world] player save failed:', (e as Error).message)
+    }
+  }
+
+  private async saveAll(force: boolean) {
+    if (force || this.worldDirty || this.session.sim.toJSON().length > 0) await this.saveWorld()
+    for (const [sid, pd] of this.players) if (force || pd.saveDirty) await this.savePlayer(sid, pd)
+  }
+
+  private mirrorFurnace(key: string, data: FurnaceData | null) {
+    if (!data) {
+      this.state.furnaces.delete(key)
+      this.furnacePos.delete(key)
+      return
+    }
+    let s = this.state.furnaces.get(key)
+    if (!s) {
+      s = new FurnaceState()
+      this.state.furnaces.set(key, s)
+      const [x, , z] = key.split(',').map(Number)
+      this.furnacePos.set(key, [x, z])
+      this.reveal(s, x, z, FURNACE_VIEW)
+    }
+    s.inId = data.input?.id ?? ''
+    s.inCount = data.input?.count ?? 0
+    s.fuelId = data.fuel?.id ?? ''
+    s.fuelCount = data.fuel?.count ?? 0
+    s.outId = data.output?.id ?? ''
+    s.outCount = data.output?.count ?? 0
+    s.burn = data.burn
+    s.burnMax = data.burnMax
+    s.cook = data.cook
+  }
+
+  private tickSim(dtMs: number) {
+    if (this.clients.length === 0) return
+    const started = performance.now()
+    this.runTick(dtMs)
+    const ms = performance.now() - started
+    if (this.tickRing) this.tickRing[this.tickRingN++ % TICK_RING] = ms
+    this.tickTotal += ms
+    this.tickCount++
+    if (ms > this.tickMax) this.tickMax = ms
+    if (Date.now() - this.lastTickLog > 30_000) {
+      console.log(
+        `[world] ${this.clients.length} players, tick avg ${(this.tickTotal / this.tickCount).toFixed(2)} ms max ${this.tickMax.toFixed(1)} ms, ` +
+          `mobs ${this.session.sim.mobs.size}, items ${this.session.sim.items.size}, chunks cached ${this.world.chunks.size}, edits ${this.world.editCount}`
+      )
+      this.tickTotal = this.tickMax = this.tickCount = 0
+      this.lastTickLog = Date.now()
+    }
+  }
+
+  private sleepTimer = 0
+  private raidTimer = 0
+  /** all players in bed for SLEEP_SECONDS: skip to sunrise and wake everyone (Java: 100 % must sleep) */
+  private tickSleep(dt: number) {
+    let n = 0
+    for (const pd of this.players.values()) if (pd.sleeping) n++
+    if (n === 0) {
+      this.sleepTimer = 0
+      return
+    }
+    const morning = isDaytime(this.session.time)
+    if (n < this.clients.length && !morning) {
+      this.sleepTimer = 0
+      return
+    }
+    this.sleepTimer += dt
+    if (this.sleepTimer < SLEEP_SECONDS && !morning) return
+    if (!morning) this.session.skipNight()
+    this.sleepTimer = 0
+    for (const pd of this.players.values()) pd.sleeping = false
+    this.broadcast('morning', {})
+    this.sendSleepers()
+  }
+
+  private runTick(dtMs: number) {
+    const dt = Math.min(dtMs, 250) / 1000
+    this.simPlayers.length = 0
+    this.state.players.forEach((p, id) => {
+      const pd = this.players.get(id)
+      // key: owners of tamed wolves (guests: their session); held: animals follow their food
+      // hidden: invisible players go unnoticed by monsters
+      const hidden = !!pd && (pd.inv.effects.invisibility?.t ?? 0) > this.session.time
+      this.simPlayers.push({ id, x: p.x, y: p.y, z: p.z, dead: p.dead, ry: p.ry, key: pd?.key ?? undefined, held: pd?.inv.held?.id, hidden, push: pd?.push })
+    })
+    this.session.tick(dt, this.simPlayers)
+    this.tickSleep(dt)
+    this.state.time = this.session.time
+
+    // inventories changed by pickups go back to their owners
+    for (const client of this.clients) {
+      const pd = this.players.get(client.sessionId)
+      if (pd) this.flushInventory(client, pd)
+    }
+
+    // a raid's bar for everyone near it (sent when it changes, in steps of 2 %)
+    this.raidTimer -= dt
+    if (this.raidTimer <= 0) {
+      this.raidTimer = 0.5
+      for (const client of this.clients) {
+        const pd = this.players.get(client.sessionId)
+        const p = this.state.players.get(client.sessionId)
+        if (!pd || !p) continue
+        const info = this.session.sim.raidNear(p.x, p.z)
+        const json = info ? JSON.stringify({ ...info, left: Math.round(info.left * 50) / 50 }) : ''
+        if (json !== (pd.raidSent ?? '')) {
+          pd.raidSent = json
+          client.send('raid', info ? JSON.parse(json) : null)
+        }
+        // content phase 12: a boss's bar (the Void Wyrm, the Ashen Revenant)
+        const boss = this.session.sim.bossNear(p.x, p.z)
+        const bj = boss ? JSON.stringify({ name: boss.name, left: Math.round(boss.left * 100) / 100 }) : ''
+        if (bj !== (pd.bossSent ?? '')) {
+          pd.bossSent = bj
+          client.send('boss', boss ? JSON.parse(bj) : null)
+        }
+      }
+    }
+
+    // mirror the sim into the schema (adds / updates / removals)
+    const now = Date.now()
+    const sim = this.session.sim
+    const mobs = this.state.mobs
+    for (const m of sim.mobs.values()) {
+      const key = String(m.id)
+      let s = mobs.get(key)
+      if (!s) {
+        s = new MobState()
+        s.type = m.type
+        s.hurtAt = 0
+        mobs.set(key, s)
+        this.reveal(s, m.x, m.z, MOB_VIEW)
+      }
+      s.x = m.x
+      s.y = m.y
+      s.z = m.z
+      s.ry = m.ry
+      s.health = m.health
+      s.fuse = m.fuse
+      s.burning = m.burning
+      s.flags = mobFlags(m)
+      s.v = mobVariant(m)
+      const rider = m.cart?.rider ?? ''
+      if (s.rider !== rider) s.rider = rider
+      if (this.lastHurt.get(m.id) !== m.hurtAt) {
+        this.lastHurt.set(m.id, m.hurtAt)
+        if (m.hurtAt > 0) s.hurtAt = now
+      }
+    }
+    mobs.forEach((_, key) => {
+      if (!sim.mobs.has(Number(key))) {
+        mobs.delete(key)
+        this.lastHurt.delete(Number(key))
+      }
+    })
+
+    const items = this.state.items
+    for (const it of sim.items.values()) {
+      const key = String(it.id)
+      let s = items.get(key)
+      if (!s) {
+        s = new ItemState()
+        s.item = it.item
+        s.count = it.count
+        items.set(key, s)
+        this.reveal(s, it.x, it.z, ITEM_VIEW)
+      }
+      s.count = it.count
+      s.x = it.x
+      s.y = it.y
+      s.z = it.z
+    }
+    items.forEach((_, key) => {
+      if (!sim.items.has(Number(key))) items.delete(key)
+    })
+    if (++this.viewTick >= VIEW_TICKS) {
+      this.viewTick = 0
+      this.updateViews()
+    }
+  }
+
+  // ------------------------------------------------------------ interest management
+
+  /** send a message only to players within `range` blocks of (x, z) */
+  private sendNear(type: string, msg: unknown, x: number, z: number, range: number) {
+    const r2 = range * range
+    for (const c of this.clients) {
+      const p = this.state.players.get(c.sessionId)
+      if (p && (p.x - x) ** 2 + (p.z - z) ** 2 <= r2) c.send(type, msg)
+    }
+  }
+
+  /** show a new entity at once to the players near it (the periodic pass handles the rest) */
+  private reveal(obj: object, x: number, z: number, range: number) {
+    const r2 = range * range
+    for (const c of this.clients) {
+      const p = this.state.players.get(c.sessionId)
+      if (c.view && p && (p.x - x) ** 2 + (p.z - z) ** 2 < r2) c.view.add(obj as never)
+    }
+  }
+
+  /** add what came into range, remove what left it (16 blocks of slack so nothing flickers) */
+  private fit(view: StateView, obj: object, dx: number, dz: number, range: number) {
+    const d2 = dx * dx + dz * dz
+    const has = view.has(obj as never)
+    if (!has && d2 < range * range) view.add(obj as never)
+    else if (has && d2 > (range + 16) * (range + 16)) view.remove(obj as never)
+  }
+
+  /** each player's view: nearby players, mobs, items and furnaces (their own player always) */
+  private updateViews() {
+    for (const c of this.clients) {
+      const view = c.view
+      const me = this.state.players.get(c.sessionId)
+      if (!view || !me) continue
+      this.state.players.forEach((p, id) => {
+        if (id !== c.sessionId) this.fit(view, p, p.x - me.x, p.z - me.z, PLAYER_VIEW)
+      })
+      this.state.mobs.forEach(m => this.fit(view, m, m.x - me.x, m.z - me.z, MOB_VIEW))
+      this.state.items.forEach(it => this.fit(view, it, it.x - me.x, it.z - me.z, ITEM_VIEW))
+      this.state.furnaces.forEach((f, key) => {
+        const pos = this.furnacePos.get(key)
+        if (pos) this.fit(view, f, pos[0] - me.x, pos[1] - me.z, FURNACE_VIEW)
+      })
+    }
+  }
+
+  /** the online count, for everyone and for the room listing (setMetadata REPLACES: always the whole object) */
+  private updateOnline(leftAt?: number) {
+    this.state.online = this.clients.length
+    this.listingMeta.online = this.clients.length
+    this.setMetadata({ ...this.listingMeta })
+    // menus on any server read the count from storage (it counts only while this room holds the lease)
+    if (this.persistent && this.store) {
+      this.store.setOnline(this.worldId, this.owner, this.clients.length, leftAt).catch(e => console.warn('[world] online count not saved:', (e as Error).message))
+    }
+  }
+
+  // ------------------------------------------------------------ players
+
+  async onJoin(client: Client, options: JoinOptions) {
+    // Join by Code with an invite: its secret must match (a wrong one never lands in the world);
+    // the right one makes the player a member of the world
+    let invited = false
+    if (typeof options?.invite === 'string' && options.invite) {
+      const code = options.invite.toUpperCase().replace(/[^A-Z0-9]/g, '')
+      if (!this.meta.inviteCode || code !== this.meta.inviteCode) throw new Error('invalid invite code')
+      invited = true
+    }
+    this.emptyTimer?.clear()
+    this.emptyTimer = null
+
+    // identity from onAuth; guests get the real session id now
+    const auth: VerifiedPlayer = client.auth?.playerId ? client.auth : guestPlayer(client.sessionId, options?.guestName)
+    if (auth.guest) auth.playerId = `guest_${client.sessionId}`
+    const key = auth.accountId ? `legion_${auth.accountId}` : null
+
+    // the same account joined again (second tab, reconnect): take over its live state
+    let pd: PlayerData | null = null
+    let livePos: { x: number; y: number; z: number } | null = null
+    if (key) {
+      for (const other of this.clients) {
+        const od = this.players.get(other.sessionId)
+        if (other.sessionId === client.sessionId || !od || od.key !== key) continue
+        const op = this.state.players.get(other.sessionId)
+        if (op) livePos = { x: op.x, y: op.y, z: op.z }
+        od.key = null // the old session must not save over the new one
+        pd = {
+          ...od,
+          key,
+          seq: 0,
+          invDirty: true,
+          saveDirty: true,
+          chunkTokens: CHUNK_BURST,
+          chunkAt: Date.now(),
+          openChest: null,
+          sleeping: false,
+          invited: od.invited || invited,
+          visit: !!options?.visit && od.visit,
+          lastInput: Date.now(),
+          afkWarned: false,
+          seenSent: -1
+        }
+        other.leave(CLOSE_REPLACED)
+      }
+    }
+
+    // saved progress
+    let rec: PlayerRecord | null = null
+    if (!pd && key && this.persistent && this.store) {
+      try {
+        rec = await this.store.loadPlayer(this.worldId, key)
+      } catch (e) {
+        console.warn('[world] could not load player:', (e as Error).message)
+      }
+    }
+
+    // a seat: members may take the reserved ones; a queue goes first; inactive worlds are members only
+    // (checked before a guest's progress is handed over, so a refused join loses nothing)
+    let seatHeld = false
+    if (!pd) {
+      const member = invited || isMember(rec, key, this.meta.creator)
+      // a private server: its maker (the join that created it), members and people with the address
+      const maker = this.creating && !this.creatorSession && this.players.size === 0 && this.seatsPending === 0
+      if (this.meta.private && !member && !maker) throw new Error(`world ${this.worldId} is private: join with its server address`)
+      if (maker) this.creatorSession = client.sessionId
+      const now = Date.now()
+      if ((this.meta.lastActiveAt ?? now) < now - ACTIVE_MS && this.players.size === 0 && !member) {
+        throw new Error(`world ${this.worldId} is inactive: only its members can join`)
+      }
+      let waiting: Awaited<ReturnType<Store['queueActive']>> = []
+      if (this.persistent && this.store) {
+        try {
+          waiting = await this.store.queueActive(this.worldId, now)
+        } catch (e) {
+          console.warn('[world] queue unavailable:', (e as Error).message)
+        }
+      }
+      // players in (and joins already let in) take seats; checked after the last await, so two joins
+      // at once never both take the last seat
+      const waits = waiting.map(e => ({ key: e.key, member: e.member, since: e.since, offerUntil: e.offerUntil }))
+      if (!mayTakeSeat(key, member, this.players.size + this.seatsPending, waits, Date.now())) {
+        throw new Error(`world ${this.worldId} is full`)
+      }
+      this.seatsPending++
+      seatHeld = true
+      if (key && waiting.some(e => e.key === key)) void this.store?.queueRemove(this.worldId, key).catch(() => undefined)
+      // an inactive world becomes active again once a member is in
+      if ((this.meta.lastActiveAt ?? now) < now - ACTIVE_MS) {
+        this.meta.lastActiveAt = now
+        this.worldDirty = true
+      }
+    }
+    try {
+      if (!pd && !rec && key && this.persistent && this.store) {
+        // a guest's progress handed to this account
+        for (const guestId of auth.carriedFrom) {
+          rec = await this.store.claimGuest(this.worldId, `legion_${guestId}`, key)
+          if (rec) {
+            console.log(`[world] guest progress of ${guestId} carried to ${key}`)
+            break
+          }
+        }
+      }
+    } catch (e) {
+      console.warn('[world] could not load player:', (e as Error).message)
+    } finally {
+      if (seatHeld) this.seatsPending--
+    }
+    if (!pd) {
+      const inv = new Inventory()
+      if (rec) inv.load(rec.inventory)
+      pd = {
+        key,
+        inv,
+        survival: rec?.survival ?? null,
+        seq: 0,
+        invDirty: true,
+        saveDirty: !!rec,
+        chunkTokens: CHUNK_BURST,
+        chunkAt: Date.now(),
+        waypoints: cleanWaypoints(rec?.waypoints),
+        openChest: null,
+        bed: cleanBed(rec?.bed),
+        sleeping: false,
+        playtimeBase: typeof rec?.playtime === 'number' && rec.playtime > 0 ? rec.playtime : 0,
+        sessionStart: Date.now(),
+        invited,
+        visit: !!options?.visit,
+        lastPlayedBase: rec?.lastPlayed ?? 0,
+        lastInput: Date.now(),
+        afkWarned: false,
+        seenSent: -1
+      }
+    }
+    this.players.set(client.sessionId, pd)
+    // the world's creator: the first player with an account in a world this room made
+    if (this.creating && key && !this.meta.creator) {
+      this.meta.creator = key
+      this.worldDirty = true
+      // saved now: the creator's menu shows the invite code at once
+      void this.saveWorld()
+    }
+
     const p = new PlayerState()
-    p.x = 8
-    p.y = 40
-    p.z = 8
+    const pos = livePos ?? (rec?.pos && rec.pos.y > 0 && rec.pos.y < HEIGHT ? { x: rec.pos.x, y: rec.pos.y + EYE_HEIGHT, z: rec.pos.z } : null)
+    p.x = pos?.x ?? this.spawn.x
+    p.y = pos?.y ?? this.spawn.y + EYE_HEIGHT
+    p.z = pos?.z ?? this.spawn.z
     p.ry = 0
+    p.playerId = auth.playerId
+    p.username = auth.username
+    p.displayName = auth.displayName
+    p.equipped = sanitizeEquipped(options?.equipped)
+    p.proportions = sanitizeProportions(options?.proportions)
+    p.emote = ''
+    p.emoteAt = 0
+    p.dead = false
     this.state.players.set(client.sessionId, p)
-    console.log(`[world] ${client.sessionId} joined (${this.clients.length})`)
+    // this player's view of the world: itself, then whatever is near (updateViews)
+    client.view = new StateView()
+    client.view.add(p)
+    this.updateViews()
+    this.updateOnline()
+    // first time in this world: saved at once, so it shows in the player's My Worlds right away
+    if (key && !rec && !livePos) void this.savePlayer(client.sessionId, pd)
+    // friend-join toasts: everyone else hears who came in (players far away are not in their view)
+    if (auth.username) this.broadcast('joined', { username: auth.username }, { except: client })
+    console.log(`[world] ${this.worldId}: ${client.sessionId} joined as ${auth.playerId}${rec ? ' (saved progress)' : ''} (${this.clients.length}/${MAX_ONLINE})`)
   }
 
-  onLeave(client: Client) {
+  async onLeave(client: Client) {
+    this.chatLimit.forget(client.sessionId)
+    const pd = this.players.get(client.sessionId)
+    const sp = this.simPlayer(client)
+    if (pd && sp) {
+      // an open screen closes: crafting grid and cursor go back, overflow falls on the ground
+      this.session.spill(sp, pd.inv.closeScreens())
+      await this.savePlayer(client.sessionId, pd)
+    }
+    this.players.delete(client.sessionId)
     this.state.players.delete(client.sessionId)
-    console.log(`[world] ${client.sessionId} left (${this.clients.length})`)
+    this.session.forget(client.sessionId)
+    this.updateOnline(pd ? Date.now() : undefined)
+    this.sendSleepers()
+    console.log(`[world] ${this.worldId}: ${client.sessionId} left (${this.clients.length}/${MAX_ONLINE})`)
+
+    // autosave what changed whenever a player leaves; the last one out closes the room
+    void this.saveAll(false)
+    if (this.clients.length === 0 && !this.emptyTimer) {
+      this.emptyTimer = this.clock.setTimeout(() => {
+        if (this.clients.length === 0) void this.disconnect()
+      }, EMPTY_CLOSE_MS)
+    }
+  }
+
+  /** tick times since the last call (load tests) */
+  private takeStats(): RoomStats {
+    const ring = this.tickRing
+    const n = Math.min(this.tickRingN - this.tickRingRead, TICK_RING)
+    const times: number[] = []
+    if (ring) for (let i = this.tickRingN - n; i < this.tickRingN; i++) times.push(ring[i % TICK_RING])
+    this.tickRingRead = this.tickRingN
+    times.sort((a, b) => a - b)
+    const r2 = (v: number) => Math.round(v * 100) / 100
+    return {
+      worldId: this.worldId,
+      players: this.clients.length,
+      tick: {
+        avg: times.length ? r2(times.reduce((a, b) => a + b, 0) / times.length) : 0,
+        p95: times.length ? r2(times[Math.min(times.length - 1, Math.floor(times.length * 0.95))]) : 0,
+        max: times.length ? r2(times[times.length - 1]) : 0,
+        samples: times.length
+      },
+      mobs: this.session.sim.mobs.size,
+      items: this.session.sim.items.size,
+      chunks: this.world.chunks.size,
+      edits: this.world.editCount
+    }
+  }
+
+  /**
+   * A deploy or scale-down (SIGTERM; Legion waits for the process): tell the players, then the default
+   * (everyone is disconnected; onDispose saves the world and gives it back). Their browsers resolve
+   * again through the matchmaker and rejoin the world on the new pod (network/index.ts rejoinAfterDrop).
+   */
+  onBeforeShutdown() {
+    this.broadcast('chat', { from: '', name: '', text: 'Server update: moving you to a new server...' } satisfies ChatLine)
+    setTimeout(() => super.onBeforeShutdown(), 300)
+  }
+
+  async onDispose() {
+    roomStats.delete(this.roomId)
+    await this.saveAll(true)
+    if (this.persistent && this.store) {
+      try {
+        await this.store.release(this.worldId, this.owner)
+      } catch {
+        /* the lease simply expires */
+      }
+    }
+    console.log(`[world] room ${this.roomId} closed ${this.worldId}${this.persistent ? ' (saved)' : ''}`)
   }
 }

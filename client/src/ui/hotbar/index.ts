@@ -1,0 +1,140 @@
+import Inventory, { HOTBAR_SIZE, type InvOp } from '../../inventory'
+import { TRIM_MATERIALS } from '../../../../server/src/sim/content/data/drift.ts'
+import { actionsOfEvent } from '../../keybinds'
+import { getItem } from '../../items'
+import { durabilityOf } from '../../../../server/src/sim/items.ts'
+import { isMobile } from '../../utils'
+import { ENCHANT_REGISTRY } from '../../../../server/src/sim/content/index.ts'
+import { enchName } from '../../../../server/src/sim/enchant.ts'
+import { tips, type TipLine } from '../tooltip'
+
+type SlotStack = { id: string; count: number; damage?: number; ench?: Record<string, number>; name?: string; trim?: string }
+
+/** what a slot's tooltip says: name, enchantments (curses last, in red), uses left */
+export const tipFor = (stack: SlotStack, itemName: string): TipLine[] => {
+  const lines: TipLine[] = [stack.name ? { text: stack.name, kind: 'custom' } : { text: itemName, kind: 'name' }]
+  if (stack.ench) {
+    const list = Object.entries(stack.ench).sort((a, b) => Number(!!ENCHANT_REGISTRY.get(a[0])?.curse) - Number(!!ENCHANT_REGISTRY.get(b[0])?.curse))
+    for (const [e, lv] of list) lines.push({ text: enchName(e, lv), kind: ENCHANT_REGISTRY.get(e)?.curse ? 'curse' : 'ench' })
+  }
+  // content phase 12: an armour trim
+  if (stack.trim) {
+    const [pattern, material] = stack.trim.split(':')
+    lines.push({ text: `${pattern[0].toUpperCase()}${pattern.slice(1)} trim (${getItem(material)?.name ?? material})`, kind: 'ench' })
+  }
+  const dur = durabilityOf(stack.id)
+  if (dur > 0) lines.push({ text: `Uses left: ${dur - (stack.damage ?? 0)} / ${dur}`, kind: 'info' })
+  return lines
+}
+
+/** Renders one inventory slot into a `.item` element (shared with the inventory screen). */
+export const renderSlot = (el: HTMLElement, stack: SlotStack | null) => {
+  const def = getItem(stack?.id)
+  let img = el.querySelector('img') as HTMLImageElement | null
+  let count = el.querySelector('.count') as HTMLElement | null
+  let bar = el.querySelector('.durability') as HTMLElement | null
+  if (!def || !stack) {
+    img && (img.style.display = 'none')
+    count && (count.textContent = '')
+    bar && (bar.style.display = 'none')
+    el.title = ''
+    el.classList.remove('glint')
+    tips.delete(el)
+    return
+  }
+  if (!img) {
+    img = document.createElement('img')
+    img.className = 'icon'
+    img.alt = ''
+    el.appendChild(img)
+  }
+  if (!count) {
+    count = document.createElement('span')
+    count.className = 'count'
+    el.appendChild(count)
+  }
+  if (!bar) {
+    bar = document.createElement('div')
+    bar.className = 'durability'
+    bar.appendChild(document.createElement('div'))
+    el.appendChild(bar)
+  }
+  img.style.display = 'block'
+  if (img.src !== def.icon) img.src = def.icon
+  count.textContent = stack.count > 1 ? String(stack.count) : ''
+  // the tooltip box shows the name (no native title on top of it)
+  el.title = ''
+  el.setAttribute('aria-label', stack.name ?? def.name)
+  tips.set(el, tipFor(stack, def.name))
+  el.classList.toggle('glint', !!stack.ench && Object.keys(stack.ench).length > 0)
+  // a trimmed piece shows its trim's colour in a corner
+  const trimColor = stack.trim ? TRIM_MATERIALS[stack.trim.split(':')[1]] : undefined
+  el.style.setProperty('--trim', trimColor ?? 'transparent')
+  el.classList.toggle('trimmed', !!trimColor)
+  const dur = stack.damage ? durabilityOf(stack.id) : 0
+  if (dur > 0 && stack.damage) {
+    const left = 1 - stack.damage / dur
+    bar.style.display = 'block'
+    const fill = bar.firstElementChild as HTMLElement
+    fill.style.width = `${Math.max(0, left) * 100}%`
+    fill.style.background = left > 0.5 ? '#3fe03f' : left > 0.25 ? '#e0c03f' : '#e04040'
+  } else {
+    bar.style.display = 'none'
+  }
+}
+
+/** The 9-slot hotbar at the bottom of the screen (Java layout). */
+export default class Hotbar {
+  constructor(inventory: Inventory, ops: (op: InvOp) => void) {
+    this.inventory = inventory
+    const select = (i: number) => ops({ op: 'select', i: ((i % HOTBAR_SIZE) + HOTBAR_SIZE) % HOTBAR_SIZE })
+    this.bag.className = 'bag'
+    for (let i = 0; i < HOTBAR_SIZE; i++) {
+      const item = document.createElement('div')
+      item.className = 'item'
+      item.addEventListener('pointerdown', () => select(i))
+      this.items.push(item)
+      this.bag.appendChild(item)
+    }
+    document.body.appendChild(this.bag)
+
+    inventory.onChange(this.render)
+    this.render()
+
+    document.body.addEventListener('keydown', (e: KeyboardEvent) => {
+      if (!this.active()) return
+      // Options > Key Binds: Hotbar Slot 1-9
+      for (const act of actionsOfEvent(e)) {
+        const n = act.startsWith('hotbar') ? parseInt(act.slice(6)) : 0
+        if (n >= 1 && n <= HOTBAR_SIZE) select(n - 1)
+      }
+    })
+
+    document.body.addEventListener('wheel', (e: WheelEvent) => {
+      if (!this.active() || this.wheelGap) return
+      this.wheelGap = true
+      setTimeout(() => (this.wheelGap = false), 100)
+      if (e.deltaY > 0) select(inventory.selected + 1)
+      else if (e.deltaY < 0) select(inventory.selected - 1)
+    })
+  }
+
+  inventory: Inventory
+  bag = document.createElement('div')
+  items: HTMLDivElement[] = []
+  wheelGap = false
+
+  /** keys and wheel only act while playing (pointer locked, or mobile) */
+  active = () => isMobile || !!document.pointerLockElement
+
+  render = () => {
+    for (let i = 0; i < HOTBAR_SIZE; i++) {
+      renderSlot(this.items[i], this.inventory.slots[i])
+      this.items[i].classList.toggle('selected', i === this.inventory.selected)
+    }
+  }
+
+  setVisible(v: boolean) {
+    this.bag.classList.toggle('hidden', !v)
+  }
+}

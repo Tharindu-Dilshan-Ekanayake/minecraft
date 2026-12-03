@@ -6,3 +6,6 @@ build
 *.local
 .env
 *-lock.yaml
+
+# local world saves (file store)
+server/data/

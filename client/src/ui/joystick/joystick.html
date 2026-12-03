@@ -1,61 +1,34 @@
-<div class="joystick">
-  <button id="action-front" class="joystick-button front" role="div">🔼</button>
-  <button id="action-left" class="joystick-button left" role="div">◀️</button>
-  <button id="action-right" class="joystick-button right" role="div">▶️</button>
-  <button id="action-back" class="joystick-button back" role="div">🔽</button>
-  <button id="action-mode" class="joystick-button mode" role="div">⏹️</button>
-  <button id="action-up" class="joystick-button up" role="div">🔼</button>
-  <button id="action-down" class="joystick-button down hidden" role="div">
-    🔽
-  </button>
+<div class="touch-ui">
+  <div class="tc-zone" id="tc-zone">
+    <div class="tc-stick" id="tc-stick"><div class="tc-knob" id="tc-knob"></div></div>
+  </div>
+  <div class="tc-right">
+    <button id="tc-use" class="tc-btn tc-use" aria-label="Place / use">
+      <svg viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z" /><path d="M4 7.5l8 4.5 8-4.5M12 12v9" /></svg>
+    </button>
+    <button id="tc-attack" class="tc-btn tc-attack" aria-label="Attack / mine">
+      <svg viewBox="0 0 24 24"><path d="M14.5 3.5H20.5V9.5L10 20L7 21L8 18Z" /><path d="M5 15L9 19M3 21L6 18" /></svg>
+    </button>
+    <button id="tc-sneak" class="tc-btn tc-sneak" aria-label="Sneak">
+      <svg viewBox="0 0 24 24"><path d="M5 8l7 7 7-7" /><path d="M5 19h14" /></svg>
+    </button>
+    <button id="tc-jump" class="tc-btn tc-jump" aria-label="Jump">
+      <svg viewBox="0 0 24 24"><path d="M5 15l7-7 7 7" /></svg>
+    </button>
+  </div>
+  <div class="tc-top">
+    <button id="tc-chat" class="tc-btn tc-small" aria-label="Chat">
+      <svg viewBox="0 0 24 24"><path d="M4 5h16v10H10l-4 4v-4H4z" /><path d="M8 9h8M8 12h5" /></svg>
+    </button>
+    <button id="tc-map" class="tc-btn tc-small" aria-label="World map">
+      <svg viewBox="0 0 24 24"><path d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2z" /><path d="M9 4v14M15 6v14" /></svg>
+    </button>
+    <button id="tc-inv" class="tc-btn tc-small" aria-label="Inventory">
+      <svg class="ic-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></svg>
+      <svg class="ic-bag" viewBox="0 0 24 24"><rect x="5" y="7" width="14" height="14" rx="3" /><path d="M9 7V5.5a3 3 0 0 1 6 0V7" /><rect x="8.5" y="13" width="7" height="4.5" rx="1" /></svg>
+    </button>
+    <button id="tc-pause" class="tc-btn tc-small" aria-label="Menu">
+      <svg viewBox="0 0 24 24"><path d="M9 5v14M15 5v14" /></svg>
+    </button>
+  </div>
 </div>
-
-<style>
-  .joystick {
-    position: fixed;
-    bottom: 0;
-    display: grid;
-    width: 100%;
-    grid-template-columns: repeat(auto-fill, 50px);
-    grid-template-rows: repeat(3, 1fr);
-    gap: 10px;
-    padding: 10px;
-  }
-  .joystick-button {
-    width: 52px;
-    height: 50px;
-    font-size: 50px;
-    line-height: 50px;
-    padding: 0px;
-    border: none;
-    background-color: transparent;
-  }
-  .front {
-    grid-column: 2 / 3;
-    grid-row: 1;
-  }
-  .left {
-    grid-column: 1 / 2;
-    grid-row: 2;
-  }
-  .right {
-    grid-column: 3 / 4;
-    grid-row: 2;
-  }
-  .back {
-    grid-column: 2 / 3;
-    grid-row: 3;
-  }
-  .mode {
-    grid-column: 2 / 3;
-    grid-row: 2;
-  }
-  .up {
-    grid-column: -3 / -2;
-    grid-row: 2;
-  }
-  .down {
-    grid-column: -3 / -2;
-    grid-row: 3;
-  }
-</style>

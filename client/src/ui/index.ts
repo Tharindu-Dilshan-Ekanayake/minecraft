@@ -1,342 +1,1430 @@
 import FPS from './fps'
-import Bag from './bag'
-import Terrain from '../terrain'
-import Block from '../terrain/mesh/block'
+import Hotbar from './hotbar'
+import Hud from './hud'
+import InventoryScreen from './inventory'
+import FurnaceScreen from './furnace'
+import StonecutterScreen from './stonecutter'
+import ContainerScreen from './container'
+import { BACKPACK_SIZE } from '../../../server/src/sim/items.ts'
+import { CHEST_SIZE } from '../../../server/src/sim/chests.ts'
+import { armorTotals } from '../../../server/src/sim/combat.ts'
+import Minimap from './minimap'
+import WorldMap from './worldmap'
+import WaypointLabels from './waypoints'
+import MapTiles from '../map/tiles'
+import Waypoints from '../waypoints'
+import WorldsScreen from './worlds'
+import Saves, { newWorldId, scopeOf, seedFrom, type WorldMeta, type WorldSave } from '../saves'
+import { AnvilScreen, EnchantScreen, GrindstoneScreen, SmithingScreen } from './workstation'
+import AlembicScreen from './alembic'
+import { containerSize } from '../../../server/src/sim/blocks.ts'
+import { BLOCK_DEFS } from '../../../server/src/sim/blocks.ts'
+import { getItem } from '../items'
+import TradeScreen from './trade'
+import type { RaidInfo } from '../../../server/src/sim/mobs.ts'
+import { isAlembic } from '../../../server/src/sim/brewing.ts'
+import { shownEffects } from '../../../server/src/sim/effects.ts'
+import { installTooltips } from './tooltip'
+import { levelOf, progressOf } from '../../../server/src/sim/xp.ts'
 import Control from '../control'
-import { Mode } from '../player'
-import Joystick from './joystick'
-import { isMobile } from '../utils'
+import Joystick, { touchActions } from './joystick'
+import ChatBox from './chat'
+import { fitLayout, fitLayoutNow, setGuiScale } from './layout'
+import OptionsScreen from './options'
+import { actionsOfEvent } from '../keybinds'
+import { DIST_KEY, options, type ChangeSource, type OptionKey, type Options } from './options/store'
+import { terrainUniforms } from '../voxel/material'
+import { isMobile, onTouchMode } from '../utils'
 import * as THREE from 'three'
-import Network from '../network'
+import Network, { CLOSE_AFK, CLOSE_REPLACED, WorldBusyError, isBadInvite, isWorldFull, isWorldInactive, isWorldMissing, isWorldPrivate, type WorldTarget } from '../network'
+import { ApiError, quickPlay } from '../network/api'
+import MultiplayerScreen from './multiplayer'
+import PrivateServerScreen from './privateserver'
+import QueueManager from './queue'
+import VoxelTerrain from '../voxel'
+import GameWorld from '../world'
+import { boxity, type SettingKey } from '../bloxity'
+import { DEFAULT_GRAPHICS, presetOf, quality, qualityFromSetting } from '../bloxity/quality'
+import { GEN_LATEST, findSpawn } from '../../../server/src/sim/worldgen.ts'
+import type { InvOp } from '../inventory'
+import { B, SOLID, bedPartner, isBedHead } from '../../../server/src/sim/blocks.ts'
+
+type Spawn = { x: number; y: number; z: number }
+
+/** send the waypoint list to the server at most this often (ms) */
+const WAYPOINT_SYNC_MS = 500
 
 export default class UI {
-  constructor(terrain: Terrain, control: Control, network: Network) {
+  constructor(terrain: VoxelTerrain, control: Control, network: Network, world: GameWorld, renderer?: THREE.WebGLRenderer) {
+    this.terrain = terrain
     this.network = network
-    this.fps = new FPS()
-    this.bag = new Bag()
-    this.joystick = new Joystick(control)
-
-    this.crossHair.className = 'cross-hair'
-    this.crossHair.innerHTML = '+'
-    document.body.appendChild(this.crossHair)
-
-    // play
-    this.play?.addEventListener('click', () => {
-      if (this.play?.innerHTML === 'Play') {
-        this.onPlay()
-
-        // reset game
-        terrain.noise.seed = Math.random()
-        terrain.noise.stoneSeed = Math.random()
-        terrain.noise.treeSeed = Math.random()
-        terrain.noise.coalSeed = Math.random()
-        terrain.noise.leafSeed = Math.random()
-        terrain.customBlocks = []
-        terrain.initBlocks()
-        terrain.generate()
-        terrain.camera.position.y = 40
-        control.player.setMode(Mode.walking)
-      }
-      !isMobile && control.control.lock()
+    this.control = control
+    this.world = world
+    this.fps = new FPS(renderer)
+    this.fps.viewChunks = () => terrain.radius
+    // inventory changes go through the world: server-checked in multiplayer
+    const ops = (op: InvOp) => world.invOp(op)
+    this.hotbar = new Hotbar(control.inventory, ops)
+    this.hud = new Hud(control.survival)
+    control.inventory.onChange(() => this.hud.setArmor(armorTotals(control.inventory.equip).points))
+    // experience bar; a level gained rings (not when a world loads)
+    control.inventory.onChange(() => {
+      const xp = control.inventory.xp
+      const level = levelOf(xp)
+      this.hud.setXp(level, progressOf(xp))
+      if (this.lastLevel >= 0 && level > this.lastLevel && this.playing) control.audio.playEffect('levelup')
+      this.lastLevel = this.playing ? level : -1
     })
-
-    // multiplayer: join the shared world on the Colyseus server
-    this.multiplayer?.addEventListener('click', async () => {
-      const button = this.multiplayer
-      if (!button || button.innerHTML !== 'Multiplayer') return
-      button.innerHTML = 'Connecting...'
-
-      try {
-        const world = await network.join()
-
-        terrain.noise.seed = world.seed
-        terrain.noise.stoneSeed = world.stoneSeed
-        terrain.noise.treeSeed = world.treeSeed
-        terrain.noise.coalSeed = world.coalSeed
-        terrain.noise.leafSeed = world.leafSeed
-        terrain.loadWorld(world.placed, world.removed)
-        terrain.initBlocks()
-        terrain.generate()
-
-        // spawn near the world origin, slightly spread out
-        terrain.camera.position.set(
-          8 + Math.round((Math.random() - 0.5) * 6),
-          40,
-          8 + Math.round((Math.random() - 0.5) * 6)
-        )
-        control.player.setMode(Mode.walking)
-
-        button.innerHTML = 'Multiplayer'
-        this.onPlay()
-        !isMobile && control.control.lock()
-      } catch (e) {
-        console.error('[multiplayer] could not connect', e)
-        button.innerHTML = 'Server Offline'
-        setTimeout(() => (button.innerHTML = 'Multiplayer'), 1500)
+    this.inventoryScreen = new InventoryScreen(control.inventory, ops)
+    this.furnaceScreen = new FurnaceScreen(control.inventory, world)
+    this.stonecutterScreen = new StonecutterScreen(control.inventory, world)
+    // content phase 8: the enchanting altar, anvil and grindstone; item tooltips
+    const play = (name: 'enchant' | 'anvil' | 'grind' | 'click') => control.audio.playEffect(name)
+    this.enchantScreen = new EnchantScreen(control.inventory, world, (x, y, z) => this.terrain.getBlock(x, y, z), play)
+    this.anvilScreen = new AnvilScreen(control.inventory, world, play)
+    this.grindstoneScreen = new GrindstoneScreen(control.inventory, world, play)
+    this.smithingScreen = new SmithingScreen(control.inventory, world, play)
+    // content phase 12: a boss's bar (the Void Wyrm, the Ashen Revenant)
+    this.bossEl.className = 'raid-bar boss-bar hidden'
+    this.bossEl.innerHTML = '<div class="raid-title"></div><div class="raid-track"><div></div></div>'
+    document.body.appendChild(this.bossEl)
+    world.onBoss = info => {
+      this.bossEl.classList.toggle('hidden', !info)
+      if (!info) return
+      ;(this.bossEl.firstElementChild as HTMLElement).textContent = info.name
+      ;(this.bossEl.querySelector('.raid-track > div') as HTMLElement).style.width = `${Math.round(info.left * 100)}%`
+    }
+    // content phase 10: trading with townsfolk; a raid's bar at the top of the screen
+    this.tradeScreen = new TradeScreen(control.inventory, world, name => control.audio.playEffect(name))
+    this.raidEl.className = 'raid-bar hidden'
+    this.raidEl.innerHTML = '<div class="raid-title"></div><div class="raid-track"><div></div></div>'
+    document.body.appendChild(this.raidEl)
+    world.onRaid = info => this.setRaid(info)
+    world.onTrades = view => {
+      if (this.tradeScreen.isOpen) {
+        this.tradeScreen.update(view)
+        return
       }
-    })
-
-    // server connection dropped: back to the start menu
-    network.onDisconnect = () => {
+      if (!this.playing || this.anyScreenOpen()) return
+      this.tradeScreen.show(view)
+      control.audio.playEffect('hmm')
+      boxity.screen('panel')
       !isMobile && control.control.unlock()
-      this.onExit()
+    }
+    installTooltips()
+    this.backpackScreen = new ContainerScreen(control.inventory, ops, {
+      title: 'Backpack',
+      space: 'pack',
+      size: BACKPACK_SIZE,
+      slots: () => control.inventory.pack,
+      locked: () => control.inventory.openPack
+    })
+    this.chestScreen = new ContainerScreen(control.inventory, ops, {
+      title: n => (world.chest && this.terrain.getBlock(...(world.chest.key.split(',').map(Number) as [number, number, number])) === B.barrel ? 'Barrel' : n > CHEST_SIZE ? 'Large Chest' : 'Chest'),
+      space: 'chest',
+      size: CHEST_SIZE * 2,
+      slots: () => world.chest?.slots ?? null
+    })
+    this.alembicScreen = new AlembicScreen(control.inventory, ops, () => world.chest?.slots ?? null)
+    // content phase 11: a launcher / dropper / crafter (3 x 3), a funnel or a funnel cart (5)
+    const machineTitle = () => {
+      const key = world.chest?.key ?? ''
+      if (key[0] === 'c') return 'Cart with Funnel'
+      const id = this.terrain.getBlock(...(key.split(',').map(Number) as [number, number, number]))
+      return getItem(BLOCK_DEFS[id]?.name)?.name ?? 'Machine'
+    }
+    this.machineScreen = new ContainerScreen(control.inventory, ops, { title: machineTitle, space: 'chest', size: 9, slots: () => world.chest?.slots ?? null, cls: 'machine9-screen' })
+    this.funnelScreen = new ContainerScreen(control.inventory, ops, { title: machineTitle, space: 'chest', size: 5, slots: () => world.chest?.slots ?? null, cls: 'machine5-screen' })
+    world.onCartOpen = size => {
+      if (!this.playing || this.anyScreenOpen()) return
+      const screen = size === 5 ? this.funnelScreen : this.chestScreen
+      if (!screen.show()) return
+      control.audio.playSound('wood')
+      boxity.screen('panel')
+      !isMobile && control.control.unlock()
+    }
+    // burning: flames lick up the screen
+    this.burnEl.className = 'burn-overlay hidden'
+    document.body.appendChild(this.burnEl)
+    this.joystick = new Joystick(control, (renderer?.domElement ?? document.querySelector('canvas')) as HTMLCanvasElement)
+    // mod-style map and waypoints
+    this.mapTiles = new MapTiles(terrain)
+    this.waypoints = new Waypoints()
+    this.minimap = new Minimap(this.mapTiles, control, world, network, this.waypoints)
+    this.worldMap = new WorldMap(this.mapTiles, control, network, this.waypoints)
+    this.labels = new WaypointLabels(control.camera, this.waypoints)
+    // single player worlds saved on this device
+    this.saves = new Saves()
+    // single player worlds are personal: per Bloxity account, guests have their own
+    this.worldsScreen = new WorldsScreen(
+      this.saves,
+      () => scopeOf(boxity.getUser()?._id),
+      () => {
+        const u = boxity.getUser()
+        return u ? u.displayName || u.username : null
+      }
+    )
+    this.worldsScreen.onPlay = meta => {
+      void this.loadWorld(meta).then(ok => {
+        if (ok) !isMobile && control.control.lock()
+        else this.openWorlds()
+      })
+    }
+    this.worldsScreen.onCreate = (name, seed) => {
+      this.createWorld(name, seed)
+      !isMobile && control.control.lock()
+    }
+    this.worldsScreen.onCancel = () => boxity.screen('menu')
+    // multiplayer menu: every join goes through joinWorld (matchmaker, by world id)
+    this.mpScreen = new MultiplayerScreen()
+    this.mpScreen.onJoin = (target, label) => this.joinWorld(target, { label })
+    this.mpScreen.onQuickPlay = () => this.quickPlay()
+    this.mpScreen.onBack = () => boxity.screen('menu')
+    // private servers: join with an address, or host a world only people with its address can join
+    this.privateScreen = new PrivateServerScreen()
+    this.privateScreen.onJoin = (target, label) => this.joinWorld(target, { label })
+    this.privateScreen.onBack = () => boxity.screen('menu')
+    // waiting for a seat in a full world: keeps waiting in single player or while visiting another world
+    this.queue = new QueueManager()
+    this.queue.onJoinNow = target => this.leaveAndJoin(target)
+    this.queue.onSinglePlayer = () => {
+      this.mpScreen.close()
+      this.openWorlds()
+    }
+    this.queue.onVisit = () => this.mpScreen.showBrowse('Pick a world to visit. You keep your place in the queue.')
+    this.queue.onMessage = text => this.tell(text)
+    document.body.classList.toggle('mobile', isMobile)
+    // touch <-> mouse while playing (a touch screen laptop, DevTools' device toolbar): swap the controls
+    onTouchMode(touch => {
+      fitLayoutNow()
+      if (touch) {
+        // the mouse lock goes without opening the pause menu (pointerlockchange sees touch mode)
+        if (document.pointerLockElement) document.exitPointerLock()
+        if (this.playing) {
+          this.joystick.init()
+          this.joystick.setVisible(!this.menuOpen)
+        }
+      } else this.joystick.setVisible(false)
+    })
+    // the HUD fits every screen; touch controls size to it
+    fitLayout()
+    // multiplayer: the player's own changes go to the server (saved with their progress)
+    let syncTimer: ReturnType<typeof setTimeout> | null = null
+    this.waypoints.onChange(byPlayer => {
+      if (!byPlayer || !network.connected || syncTimer) return
+      syncTimer = setTimeout(() => {
+        syncTimer = null
+        if (network.connected) network.sendWaypoints(this.waypoints.list)
+      }, WAYPOINT_SYNC_MS)
+    })
+
+    this.crossHair.className = 'cross-hair hidden'
+    this.crossHair.innerHTML = '+'
+    // the attack indicator: fills up again after each swing (hidden when ready)
+    this.chargeEl.className = 'attack-charge hidden'
+    this.chargeEl.appendChild(document.createElement('div'))
+    this.crossHair.appendChild(this.chargeEl)
+    document.body.appendChild(this.crossHair)
+    this.hotbar.setVisible(false)
+    this.refreshTitleButtons()
+
+    // the start menu is the first screen Boxity sees
+    boxity.screen('menu')
+
+    // title: Singleplayer opens the world list; in game: resume
+    this.play?.addEventListener('click', () => {
+      if (!this.playing) this.openWorlds()
+      else if (isMobile) this.onPlay()
+      else control.control.lock()
+    })
+
+    // multiplayer: the menu (Continue, My Worlds, Browse, Create, Join by Code, Join Friend)
+    this.multiplayer?.addEventListener('click', () => this.openMultiplayer())
+    this.privateBtn?.addEventListener('click', () => this.openPrivate())
+    // the pause menu of a private server's creator: its address, Copy
+    this.addressEl?.addEventListener('click', e => {
+      if ((e.target as HTMLElement).closest('.address-copy')) void this.copyAddress()
+    })
+    this.addressBanner.className = 'address-banner hidden'
+    document.body.appendChild(this.addressBanner)
+    this.addressBanner.addEventListener('click', e => {
+      if ((e.target as HTMLElement).closest('.address-copy')) void this.copyAddress()
+      else if ((e.target as HTMLElement).closest('.address-close')) this.addressBanner.classList.add('hidden')
+    })
+
+    // a world open on another server: keep retrying, the player can retry now or give up
+    this.busyEl.className = 'busy-panel world-busy hidden'
+    this.busyEl.innerHTML = `
+      <div class="busy-box">
+        <div class="busy-title">Your world is busy on another server, retrying...</div>
+        <div class="busy-world"></div>
+        <div class="busy-next"></div>
+        <div class="busy-buttons">
+          <button class="button busy-retry">Retry</button>
+          <button class="button busy-cancel">Cancel</button>
+        </div>
+      </div>`
+    document.body.appendChild(this.busyEl)
+    this.busyEl.querySelector('.busy-retry')!.addEventListener('click', () => this.busyTarget && void this.joinWorld(this.busyTarget, { fromPanel: true }))
+    this.busyEl.querySelector('.busy-cancel')!.addEventListener('click', () => {
+      this.hideBusy()
+      this.mpScreen.setStatus('')
+      boxity.screen(this.mpScreen.isOpen ? 'panel' : 'menu')
+    })
+
+    // Boxity's Join button / an invite opened the game with ?roomId=: go straight in
+    if (new URLSearchParams(location.search).get('roomId')) {
+      setTimeout(() => void this.joinWorld({}), 0)
     }
 
-    // save load
+    // server connection dropped: back to the start menu
+    network.onDisconnect = code => {
+      !isMobile && control.control.unlock()
+      this.onExit()
+      // kicked: say why on the multiplayer menu
+      if (code === CLOSE_AFK || code === CLOSE_REPLACED) {
+        this.openMultiplayer()
+        this.mpScreen.setStatus(
+          code === CLOSE_AFK
+            ? `You were idle${network.afkMinutes >= 1 ? ` for ${network.afkMinutes} minute${network.afkMinutes === 1 ? '' : 's'}` : ''}, so you left the world to free your seat.`
+            : 'You joined this world from another tab or device.',
+          true
+        )
+      }
+    }
+    network.onAfkWarn = seconds => this.toast(`You are idle: move or you will leave the world in ${seconds} s`)
+
+    // in game: save and exit / leave server
     this.save?.addEventListener('click', () => {
-      // in multiplayer this button leaves the server (world lives on the server)
       if (network.connected) {
         this.onExit()
         return
       }
-
-      if (this.save?.innerHTML === 'Save and Exit') {
-        // save game
-        window.localStorage.setItem(
-          'block',
-          JSON.stringify(terrain.customBlocks)
-        )
-        window.localStorage.setItem('seed', JSON.stringify(terrain.noise.seed))
-
-        window.localStorage.setItem(
-          'position',
-          JSON.stringify({
-            x: terrain.camera.position.x,
-            y: terrain.camera.position.y,
-            z: terrain.camera.position.z
-          })
-        )
-
-        // ui update
-        this.onExit()
-        this.onSave()
-      } else {
-        // load game
-        terrain.noise.seed =
-          Number(window.localStorage.getItem('seed')) ?? Math.random()
-
-        const customBlocks =
-          (JSON.parse(
-            window.localStorage.getItem('block') || 'null'
-          ) as Block[]) ?? []
-
-        terrain.customBlocks = customBlocks
-        terrain.initBlocks()
-        terrain.generate()
-
-        const position =
-          (JSON.parse(window.localStorage.getItem('position') || 'null') as {
-            x: number
-            y: number
-            z: number
-          }) ?? null
-
-        position && (terrain.camera.position.x = position.x)
-        position && (terrain.camera.position.y = position.y)
-        position && (terrain.camera.position.z = position.z)
-
-        // ui update
-        this.onPlay()
-        this.onLoad()
-        !isMobile && control.control.lock()
-      }
+      if (!this.playing) return
+      void this.saveGame().then(ok => ok && this.flash(this.saveModal))
+      this.onExit()
     })
 
     // guide
     this.feature?.addEventListener('click', () => {
       this.features?.classList.remove('hidden')
+      boxity.screen('panel')
     })
     this.back?.addEventListener('click', () => {
       this.features?.classList.add('hidden')
+      boxity.screen('menu')
     })
 
-    // setting
-    this.setting?.addEventListener('click', () => {
-      this.settings?.classList.remove('hidden')
+    // ---- Options (the menu's Options... button, ui/options), kept on this device
+    this.optionsScreen = new OptionsScreen({
+      graphics: { choice: () => quality.choice(), current: () => quality.get().name, choose: c => quality.choose(c), default: DEFAULT_GRAPHICS },
+      touchActions: { get: () => touchActions(), set: v => this.setTouchActions(v) },
+      fullscreen: { get: () => this.isFullscreen(), set: on => this.setFullscreen(on) },
+      distance: { default: q => presetOf(q).renderDistance, max: q => presetOf(q).maxDistance },
+      customizeSkin: boxity.isEmbedded() ? () => boxity.showCustomizer() : null,
+      onOpen: () => boxity.screen('panel'),
+      onClose: () => boxity.screen('menu')
     })
-    this.settingBack?.addEventListener('click', () => {
-      this.settings?.classList.add('hidden')
-    })
-
-    // render distance
-    this.distanceInput?.addEventListener('input', (e: Event) => {
-      if (this.distance && e.target instanceof HTMLInputElement) {
-        this.distance.innerHTML = `Render Distance: ${e.target.value}`
+    this.setting?.addEventListener('click', () => this.optionsScreen.open())
+    control.tapActions = touchActions() === 'tap'
+    // what each option does: now, and whenever one changes
+    const applyOptions = (o: Readonly<Options>, changed: readonly OptionKey[] | null, from: ChangeSource) => {
+      const has = (k: OptionKey) => !changed || changed.includes(k)
+      if (has('fov')) control.setFov(o.fov)
+      if (has('distLow') || has('distMedium') || has('distHigh')) this.applyDistance()
+      if (has('gui')) setGuiScale(o.gui)
+      if (has('showFps')) this.fps.setVisible(o.showFps)
+      if (has('master')) control.audio.setMasterVolume(o.master / 100)
+      if (has('music')) {
+        control.audio.setMusicVolume(o.music / 100)
+        control.audio.setDisabled(o.music === 0)
       }
+      if (has('sfx')) control.audio.setEffectsVolume(o.sfx / 100)
+      if (has('sensitivity')) control.control.pointerSpeed = o.sensitivity / 100
+      if (has('invert')) control.control.invertY = o.invert
+      if (has('minimap')) this.minimap.setEnabled(o.minimap)
+      if (has('chat')) this.chat.setShown(this.playing && this.network.connected && o.chat)
+      // the player's own changes go to Boxity's settings as well (Boxity's own come in as 'boxity')
+      if (!changed || from !== 'player') return
+      const out: Partial<Record<SettingKey, number | boolean>> = {}
+      if (has('master')) out.master_volume = o.master
+      if (has('music')) out.music_volume = o.music
+      if (has('showFps')) out.show_fps = o.showFps
+      if (has('sensitivity')) out.camera_sensitivity = o.sensitivity / 100
+      if (Object.keys(out).length) boxity.setSetting(out)
+    }
+    applyOptions(options.get(), null, 'player')
+    options.onChange(applyOptions)
+
+    // quality preset (auto-detect, Boxity graphics_quality, or FPS drop) sets the view distance
+    // a soft click for every button
+    document.addEventListener('click', e => {
+      if ((e.target as HTMLElement | null)?.closest?.('.button, button')) control.audio.playEffect('click')
+    })
+    this.terrain.regionRebuilds = quality.get().regionRebuilds
+    this.terrain.setGrass(quality.get().grass)
+    this.terrain.setFlowers3d(quality.get().flowers3d)
+    this.terrain.setLod(quality.get().lodChunks)
+    quality.onChange(p => {
+      terrainUniforms.uPlantFar.value = p.plantDistance
+      this.terrain.setGrass(p.grass)
+      this.terrain.setFlowers3d(p.flowers3d)
+      this.terrain.setLod(p.lodChunks)
+      this.terrain.regionRebuilds = p.regionRebuilds
+      this.terrain.setRadius(this.terrain.radius, p.meshMargin)
+      this.applyDistance()
+      this.optionsScreen?.levelChanged()
     })
 
-    // fov
-    this.fovInput?.addEventListener('input', (e: Event) => {
-      if (this.fov && e.target instanceof HTMLInputElement) {
-        this.fov.innerHTML = `Field of View: ${e.target.value}`
-        control.camera.fov = parseInt(e.target.value)
-        control.camera.updateProjectionMatrix()
-      }
-    })
-
-    // music
-    this.musicInput?.addEventListener('input', (e: Event) => {
-      if (this.fov && e.target instanceof HTMLInputElement) {
-        const disabled = e.target.value === '0'
-        control.audio.disabled = disabled
-        this.music!.innerHTML = `Music: ${disabled ? 'Off' : 'On'}`
-      }
-    })
-
-    // apply settings
-    this.settingBack?.addEventListener('click', () => {
-      if (this.distanceInput instanceof HTMLInputElement) {
-        terrain.distance = parseInt(this.distanceInput.value)
-        terrain.maxCount =
-          (terrain.distance * terrain.chunkSize * 2 + terrain.chunkSize) ** 2 +
-          500
-
-        terrain.initBlocks()
-        terrain.generate()
-        terrain.scene.fog = new THREE.Fog(
-          0x87ceeb,
-          1,
-          terrain.distance * 24 + 24
-        )
-      }
-    })
-
-    // menu and fullscreen
-    document.body.addEventListener('keydown', (e: KeyboardEvent) => {
-      // menu
-      if (e.key === 'e' && document.pointerLockElement) {
-        !isMobile && control.control.unlock()
-      }
-
-      // fullscreen
-      if (e.key === 'f') {
-        if (document.fullscreenElement) {
-          document.exitFullscreen()
-        } else {
-          document.body.requestFullscreen()
+    // ---- Boxity settings (strings) -> game
+    boxity.onSetting.on(({ key, value }) => {
+      switch (key) {
+        case 'master_volume':
+          options.set({ master: Math.round(parseFloat(value) || 0) }, 'boxity')
+          break
+        case 'music_volume':
+          options.set({ music: Math.round(parseFloat(value) || 0) }, 'boxity')
+          break
+        case 'graphics_quality':
+          quality.set(qualityFromSetting(value))
+          break
+        case 'show_fps':
+          options.set({ showFps: value === 'true' }, 'boxity')
+          break
+        case 'camera_sensitivity': {
+          // Boxity: 0.1 - 5 (a multiplier); the options: 10 - 300 %
+          const s = parseFloat(value)
+          options.set({ sensitivity: Number.isFinite(s) ? Math.round(s * 100) : 100 }, 'boxity')
+          break
         }
+        case 'fullscreen':
+          this.boxityFullscreen = value === 'true'
+          boxity.requestFullscreen(this.boxityFullscreen)
+          this.optionsScreen.refresh()
+          break
       }
     })
 
-    // exit
-    this.exit?.addEventListener('click', () => {
-      this.onExit()
+    // ---- Boxity auth: the ONE subscription drives the whole auth UI
+    const embedded = boxity.isEmbedded()
+    boxity.onUser.on(user => {
+      this.renderPlayer(user, embedded)
+      // signed in / out on the title screen: the world lists show that account's worlds
+      void this.worldsScreen.refresh()
+      void this.mpScreen.refresh()
     })
+    this.login?.addEventListener('click', () => void boxity.login())
+    this.logout?.addEventListener('click', () => boxity.logout())
+
+    // ---- Boxity menu "Reset Character": instant respawn at the spawn point
+    boxity.onRespawn.on(() => {
+      if (!this.playing) return
+      if (this.hud.deathOpen) this.hud.hideDeath()
+      this.world.respawned()
+      control.respawn(this.spawn.x, this.spawn.y, this.spawn.z)
+    })
+
+    // ---- survival: death and respawn
+    control.survival.onDeath = () => this.onDie()
+    this.hud.onRespawn = () => this.onRespawn()
+    this.hud.onTitle = () => {
+      this.world.respawned()
+      // single player keeps the world: the player is back at spawn next time
+      if (!network.connected && this.current) {
+        control.respawn(this.spawn.x, this.spawn.y, this.spawn.z)
+        void this.saveGame()
+      }
+      this.onExit()
+    }
+
+    // ---- farming: hoe and bone meal
+    control.onUse = (x, y, z) => world.useOn(x, y, z)
+    control.onTrample = (x, y, z) => world.trample(x, y, z)
+
+    // ---- beds: respawn point, sleeping through the night
+    this.toastEl.className = 'toast'
+    document.body.appendChild(this.toastEl)
+    this.sleepEl.className = 'sleep-overlay hidden'
+    this.sleepEl.innerHTML = `<div class="sleep-text">Sleeping...</div><button class="button sleep-leave">Leave Bed</button>`
+    document.body.appendChild(this.sleepEl)
+    this.sleepEl.querySelector('.sleep-leave')!.addEventListener('click', () => this.stopSleeping(false))
+    let usedBed: [number, number, number] | null = null
+    control.onUseBed = (x, y, z) => {
+      if (!this.playing || this.sleeping || this.anyScreenOpen()) return
+      usedBed = world.bedHead(x, y, z)
+      world.sleep(x, y, z)
+    }
+    world.onSleep = check => {
+      if (check === 'far' || !usedBed) return
+      this.bed = { x: usedBed[0], y: usedBed[1], z: usedBed[2] }
+      if (check === 'ok') {
+        this.toast('Respawn point set')
+        this.startSleeping(usedBed)
+      } else if (check === 'day') this.toast('Respawn point set. You can only sleep at night')
+      else this.toast('You may not rest now; there are monsters nearby')
+    }
+    world.onSleepers = (n, total) => {
+      if (this.sleeping) this.sleepEl.querySelector('.sleep-text')!.textContent = total > 1 ? `Sleeping... ${n} / ${total} players in bed` : 'Sleeping...'
+    }
+    world.onMorning = () => this.stopSleeping(true)
+
+    // ---- inventory / crafting / furnace screens
+    control.onOpenCrafting = () => this.openInventory(3)
+    control.onOpenFurnace = (x, y, z) => {
+      if (!this.playing) return
+      this.furnaceScreen.open(x, y, z)
+      boxity.screen('panel')
+      !isMobile && control.control.unlock()
+    }
+    const relock = () => {
+      if (this.playing && !isMobile) control.control.lock()
+    }
+    // world chat (T): lines from the server; what this player types goes to everyone in the world
+    this.chat.onClose = relock
+    this.chat.onSend = text => {
+      if (!network.sendChat(text)) this.toast('Chat works in multiplayer worlds')
+    }
+    network.onChat = (line, own) => {
+      if (!options.get().chat || !network.connected) return
+      this.chat.add(line, own)
+      if (!own && line.from && options.get().bubbles) network.remotePlayers.showLine(line.from, line.name, line.text)
+    }
+    this.joystick.onChat = () => this.openChat()
+    control.onOpenStation = (kind, x, y, z) => {
+      if (!this.playing || this.anyScreenOpen()) return
+      const screen = kind === 'altar' ? this.enchantScreen : kind === 'anvil' ? this.anvilScreen : kind === 'smithing' ? this.smithingScreen : this.grindstoneScreen
+      screen.open(x, y, z)
+      boxity.screen('panel')
+      !isMobile && control.control.unlock()
+    }
+    control.onOpenStonecutter = () => {
+      if (!this.playing || this.anyScreenOpen()) return
+      this.stonecutterScreen.open()
+      boxity.screen('panel')
+      !isMobile && control.control.unlock()
+    }
+    control.onOpenBackpack = () => {
+      if (!this.playing || this.anyScreenOpen()) return
+      world.invOp({ op: 'openPack' })
+      if (!this.backpackScreen.show()) return
+      boxity.screen('panel')
+      !isMobile && control.control.unlock()
+    }
+    // chests: the world checks it (and asks the server in multiplayer), then the screen shows its slots
+    let opening = false
+    control.onOpenChest = async (x, y, z) => {
+      if (!this.playing || this.anyScreenOpen() || opening) return
+      opening = true
+      const ok = await world.openChest(x, y, z)
+      opening = false
+      const here = this.terrain.getBlock(x, y, z)
+      const screen = isAlembic(here) ? this.alembicScreen : containerSize(here) === 9 ? this.machineScreen : containerSize(here) === 5 ? this.funnelScreen : this.chestScreen
+      if (!ok || !this.playing || this.anyScreenOpen() || !screen.show()) return
+      control.audio.playSound('wood')
+      boxity.screen('panel')
+      !isMobile && control.control.unlock()
+    }
+    this.inventoryScreen.onClose = relock
+    this.furnaceScreen.onClose = relock
+    this.stonecutterScreen.onClose = relock
+    this.enchantScreen.onClose = relock
+    this.alembicScreen.onClose = relock
+    this.anvilScreen.onClose = relock
+    this.grindstoneScreen.onClose = relock
+    this.smithingScreen.onClose = relock
+    this.tradeScreen.onClose = relock
+    this.backpackScreen.onClose = relock
+    this.chestScreen.onClose = relock
+    this.machineScreen.onClose = relock
+    this.funnelScreen.onClose = relock
+    this.worldMap.onClose = relock
+    this.joystick.onInventory = () => {
+      if (this.anyScreenOpen()) this.closeScreens()
+      else this.openInventory(2)
+    }
+    this.joystick.onPause = () => {
+      this.closeScreens()
+      this.onPause()
+    }
+    this.joystick.onMap = () => {
+      if (this.worldMap.isOpen) this.worldMap.close()
+      else this.openWorldMap()
+    }
+
+    // keys (Options > Key Binds; defaults E inventory, M world map, B new waypoint, N minimap on / off,
+    // F fullscreen; never P: Boxity's pause menu). Esc closes screens. Typing a name never triggers them.
+    document.body.addEventListener('keydown', (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return
+      const acts = actionsOfEvent(e)
+      const inWorld = !!document.pointerLockElement && !control.survival.dead
+      if (acts.includes('inventory')) {
+        if (this.anyScreenOpen()) this.closeScreens()
+        else if (inWorld) this.openInventory(2)
+      }
+      if ((acts.includes('chat') || (e.code === 'Slash' && !acts.length)) && inWorld && !this.anyScreenOpen()) {
+        // the key itself is not typed into the box
+        e.preventDefault()
+        this.openChat()
+      }
+      if (acts.includes('map')) {
+        if (this.worldMap.isOpen) this.worldMap.close()
+        else if (inWorld && !this.anyScreenOpen()) this.openWorldMap()
+      }
+      if (acts.includes('waypoint') && inWorld) {
+        const b = control.body
+        this.waypoints.add('', b.x, b.y, b.z)
+      }
+      if (acts.includes('minimap') && this.playing) options.set({ minimap: !options.get().minimap })
+      if (e.key === 'Escape') {
+        if (this.sleeping) this.stopSleeping(false)
+        this.closeScreens()
+      }
+      if (acts.includes('fullscreen') && this.playing) this.setFullscreen(!this.isFullscreen())
+    })
+
+    this.exit?.addEventListener('click', () => this.onExit())
 
     // play / pause handler
     document.addEventListener('pointerlockchange', () => {
-      if (document.pointerLockElement) {
-        this.onPlay()
-      } else {
-        this.onPause()
-      }
+      if (document.pointerLockElement) this.onPlay()
+      else if (!this.anyScreenOpen() && !this.hud.deathOpen && this.playing && !isMobile) this.onPause()
     })
 
-    // disable context menu
-    document.addEventListener('contextmenu', e => {
-      e.preventDefault()
+    document.addEventListener('contextmenu', e => e.preventDefault())
+
+    // single player autosave (Java saves every few minutes; the browser can close any time)
+    setInterval(() => {
+      if (this.playing && !network.connected && this.world.session) void this.saveGame()
+    }, 60_000)
+    const saveNow = () => {
+      if (this.playing && !network.connected && this.world.session) void this.saveGame()
+    }
+    window.addEventListener('pagehide', saveNow)
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') saveNow()
     })
 
-    // fallback lock handler
+    // click the world to grab the mouse again
     document.querySelector('canvas')?.addEventListener('click', (e: Event) => {
       e.preventDefault()
+      if (!this.playing || this.anyScreenOpen() || this.hud.deathOpen) return
       !isMobile && control.control.lock()
     })
   }
 
+  terrain: VoxelTerrain
   fps: FPS
-  bag: Bag
+  hotbar: Hotbar
+  hud: Hud
+  inventoryScreen: InventoryScreen
+  furnaceScreen: FurnaceScreen
+  stonecutterScreen: StonecutterScreen
+  enchantScreen: EnchantScreen
+  alembicScreen: AlembicScreen
+  private burnEl = document.createElement('div')
+  private burnShown = false
+  private effectsTimer = 0
+
+  /** flames on the screen while burning */
+  setBurning(on: boolean) {
+    if (on === this.burnShown) return
+    this.burnShown = on
+    this.burnEl.classList.toggle('hidden', !on)
+  }
+  anvilScreen: AnvilScreen
+  grindstoneScreen: GrindstoneScreen
+  smithingScreen: SmithingScreen
+  bossEl = document.createElement('div')
+  tradeScreen: TradeScreen
+  raidEl = document.createElement('div')
+  private raidTitle = ''
+
+  /** a raid's bar: its wave and how much of it still stands (null: no raid near) */
+  setRaid(info: RaidInfo | null) {
+    this.raidEl.classList.toggle('hidden', !info)
+    if (!info) return
+    const title =
+      info.state === 'won' ? 'Victory! The village is saved' : info.state === 'lost' ? 'Raid - the village fell' : info.state === 'wait' ? `Raid - wave ${info.wave} of ${info.waves} is coming` : `Raid - wave ${info.wave} of ${info.waves}`
+    if (title !== this.raidTitle) {
+      this.raidTitle = title
+      ;(this.raidEl.firstElementChild as HTMLElement).textContent = title
+    }
+    this.raidEl.classList.toggle('won', info.state === 'won')
+    ;(this.raidEl.querySelector('.raid-track > div') as HTMLElement).style.width = `${Math.round(info.left * 100)}%`
+  }
+  /** the level last shown (-1: a world just loaded, no level-up sound) */
+  private lastLevel = -1
+  backpackScreen: ContainerScreen
+  chestScreen: ContainerScreen
+  machineScreen: ContainerScreen
+  funnelScreen: ContainerScreen
   joystick: Joystick
+  /** world chat (T) */
+  chat = new ChatBox()
+  mapTiles: MapTiles
+  waypoints: Waypoints
+  minimap: Minimap
+  worldMap: WorldMap
+  labels: WaypointLabels
+  /** the start / pause menu is showing */
+  menuOpen = true
+  /** a multiplayer join is running */
+  private joining = false
+  private busyEl = document.createElement('div')
+  /** the world we keep trying while it is busy on another server */
+  private busyTarget: WorldTarget | null = null
+  private busyTimer: ReturnType<typeof setInterval> | null = null
+  private busyAt = 0
+  /** head block of the player's bed: respawn point (null = world spawn) */
+  bed: Spawn | null = null
+  sleeping = false
+  private toastEl = document.createElement('div')
+  private toastTimer: ReturnType<typeof setTimeout> | null = null
+  private sleepEl = document.createElement('div')
+  saves: Saves
+  worldsScreen: WorldsScreen
+  mpScreen: MultiplayerScreen
+  privateScreen: PrivateServerScreen
+  /** the private server's address while its creator plays in it ('' otherwise) */
+  private address = ''
+  private addressBanner = document.createElement('div')
+  private addressTimer: ReturnType<typeof setTimeout> | null = null
+  queue: QueueManager
+  /** the single player world being played (null in multiplayer / on the title screen) */
+  current: WorldMeta | null = null
+  /** a small picture of the current view for the world list (set by main) */
+  snapshot: (() => string) | null = null
+  /** seconds played since the last save */
+  private unsavedPlay = 0
+  private lastUpdate = performance.now()
+  private saving: Promise<boolean> = Promise.resolve(true)
   network: Network
+  control: Control
+  world: GameWorld
 
   menu = document.querySelector('.menu')
   crossHair = document.createElement('div')
+  private chargeEl = document.createElement('div')
+  private chargeShown = -1
 
   // buttons
   play = document.querySelector('#play')
-  control = document.querySelector('#control')
   setting = document.querySelector('#setting')
   feature = document.querySelector('#feature')
   back = document.querySelector('#back')
   exit = document.querySelector('#exit')
   save = document.querySelector('#save')
   multiplayer = document.querySelector('#multiplayer')
+  privateBtn = document.querySelector('#private-server')
+  addressEl = document.querySelector('#server-address')
+  login = document.querySelector('#login')
+  logout = document.querySelector('#logout')
+
+  // player badge (Boxity identity)
+  badge = document.querySelector('#player-badge')
+  badgePfp = document.querySelector('#player-pfp') as HTMLImageElement | null
+  badgeName = document.querySelector('#player-name')
+  badgeGems = document.querySelector('#player-gems')
 
   // modals
   saveModal = document.querySelector('.save-modal')
   loadModal = document.querySelector('.load-modal')
-  settings = document.querySelector('.settings')
   features = document.querySelector('.features')
 
-  // settings
-  distance = document.querySelector('#distance')
-  distanceInput = document.querySelector('#distance-input')
+  /** the Options screen (ui/options) */
+  optionsScreen: OptionsScreen
+  /** Boxity's portal is full screen (embedded: the page itself never is) */
+  private boxityFullscreen = false
 
-  fov = document.querySelector('#fov')
-  fovInput = document.querySelector('#fov-input')
+  private isFullscreen() {
+    return boxity.isEmbedded() ? this.boxityFullscreen : !!document.fullscreenElement
+  }
 
-  music = document.querySelector('#music')
-  musicInput = document.querySelector('#music-input')
+  /** full screen: Boxity's portal when embedded, else the page */
+  private setFullscreen(on: boolean) {
+    if (boxity.isEmbedded()) {
+      this.boxityFullscreen = on
+      boxity.requestFullscreen(on)
+      this.optionsScreen.refresh()
+    } else if (on && !document.fullscreenElement) document.body.requestFullscreen?.().catch(() => {})
+    else if (!on && document.fullscreenElement) document.exitFullscreen().catch(() => {})
+  }
 
-  settingBack = document.querySelector('#setting-back')
+  /** touch actions: Attack / Use buttons, or tap & hold the world (kept on this device) */
+  private setTouchActions(v: 'buttons' | 'tap') {
+    this.joystick.setActions(v)
+    this.control.tapActions = v === 'tap'
+    try {
+      localStorage.setItem('mc-touch-actions', v)
+    } catch {
+      // storage blocked: for this visit only
+    }
+  }
+
+  playing = false
+  spawn: Spawn = { x: 0.5, y: 64, z: 0.5 }
+
+  // ------------------------------------------------------------ worlds
+
+  /**
+   * The render distance: the Options' distance for the graphics level in use (each level keeps its
+   * own, up to its top: quality.ts). LOW's short view (a slow phone at its lowest resolution) wins.
+   */
+  private applyDistance() {
+    const p = quality.get()
+    const chosen = options.get()[DIST_KEY[p.name]]
+    const r = p.short ? Math.min(chosen, p.renderDistance) : Math.min(chosen, p.maxDistance)
+    const radius = Math.max(2, Math.min(8, r))
+    this.chosenDistance = radius
+    this.terrain.setRadius(this.realmRadius(radius))
+  }
+
+  /** the render distance the player (or the quality preset) chose */
+  private chosenDistance = 4
+  private realmCinder = false
+  /**
+   * The Cinderlands are caverns: rock above and below shows far more faces than open land, and the
+   * red fog closes in anyway. There the distance is shorter (5 -> 3, 4 -> 3, 3 -> 2 chunks), which
+   * keeps phones and desktops within their triangle budgets (content phase 9 measurements).
+   */
+  private realmRadius(r: number) {
+    return this.realmCinder ? Math.max(2, r - (r >= 5 ? 2 : 1)) : r
+  }
+  /** the player went into / out of the Cinderlands */
+  setRealm(cinder: boolean) {
+    if (cinder === this.realmCinder) return
+    this.realmCinder = cinder
+    this.terrain.setRadius(this.realmRadius(this.chosenDistance))
+  }
+
+  /** put the player into the loaded world (terrain already started) */
+  private enterWorld(pos: Spawn, spawn: Spawn) {
+    this.spawn = spawn
+    this.control.respawn(pos.x, pos.y, pos.z)
+    this.control.active = true
+    this.control.paused = false
+    this.world.paused = false
+    this.onPlay()
+  }
+
+  /**
+   * Join a multiplayer world (matchmaker only: joinOrCreate with its worldId). A world busy on
+   * another server shows the busy panel, which keeps retrying. Returns true when in the world.
+   * fromPanel: a retry of the busy panel (one try each; the panel is the retry loop).
+   */
+  async joinWorld(target: WorldTarget, opts: { fromPanel?: boolean; label?: string; quick?: boolean } = {}): Promise<'joined' | 'full' | 'failed'> {
+    const button = this.multiplayer
+    const fromPanel = !!opts.fromPanel
+    if (this.joining || this.playing) return 'failed'
+    // waiting for another world: this is a visit (the world played last stays the same)
+    if (this.queue.active && !target.create && target.worldId && target.worldId !== this.queue.worldId) target = { ...target, visit: true }
+    this.joining = true
+    // joins from the menu show their state there; ?roomId= joins on the title button
+    const onTitle = !this.mpScreen.isOpen && !this.privateScreen.isOpen
+    if (onTitle && button) button.innerHTML = 'Connecting...'
+    boxity.screen('lobby')
+    try {
+      const snap = await this.network.join(target, !fromPanel)
+      // the player pressed Cancel on the busy panel while this try was running: stay out
+      if (fromPanel && !this.busyTarget) {
+        this.network.leave()
+        if (button) button.innerHTML = 'Multiplayer'
+        boxity.screen(this.mpScreen.isOpen ? 'panel' : 'menu')
+        return 'failed'
+      }
+      this.hideBusy()
+      this.mpScreen.close()
+      this.privateScreen.close()
+      // in the world we waited for: the server took us out of the queue
+      if (this.queue.active && this.network.worldId === this.queue.worldId) void this.queue.stop(true)
+      this.world.stop()
+      this.terrain.newWorld(snap.seed, [], true, snap.gen)
+      this.mapTiles.clear()
+      // saved progress: position and stats from the server, inventory arrives as 'inv_state'
+      const w = snap.welcome
+      this.waypoints.set(w?.waypoints ?? [])
+      this.bed = w?.bed ?? null
+      const spawn = w?.spawn ?? findSpawn(snap.seed, 0, 0, snap.gen)
+      this.enterWorld(w?.pos ?? spawn, spawn)
+      if (w?.survival) this.control.survival.load(w.survival)
+      if (w && !w.persistent) console.log('[multiplayer] playing as a guest: progress on this server is not saved')
+      // the creator is sent the address; whoever came in with it (a guest host too) has it already
+      this.setAddress(w?.private ? w.invite || (target.invite && w.world ? `${w.world}-${target.invite}` : '') : '')
+      if (button) button.innerHTML = 'Multiplayer'
+      !isMobile && this.control.control.lock()
+      return 'joined'
+    } catch (e) {
+      if (button) button.innerHTML = 'Multiplayer'
+      if (e instanceof WorldBusyError) {
+        // still busy: (re)start the panel's countdown, unless the player gave up meanwhile
+        if (!fromPanel || this.busyTarget) this.showBusy(target, e.worldId)
+        return 'failed'
+      }
+      if (fromPanel) this.hideBusy()
+      // full: Quick Play picks another world; a chosen world (never swapped for another) has a queue
+      if (isWorldFull(e) && (opts.quick || (target.worldId && !target.create && boxity.getToken()))) {
+        if (!opts.quick) {
+          this.mpScreen.setStatus('')
+          this.queue.start(target, opts.label || target.worldId || '')
+          boxity.screen('panel')
+        }
+        return 'full'
+      }
+      console.error('[multiplayer] could not connect', e)
+      const [long, short] = isWorldMissing(e)
+        ? ['That world does not exist', 'World Not Found']
+        : isBadInvite(e)
+          ? ['That invite code is not valid (check it with the world creator)', 'Invalid Code']
+          : isWorldFull(e)
+            ? ['That world is full. Sign in to wait for a seat.', 'World Full']
+            : isWorldInactive(e)
+              ? ['That world is inactive (nobody played for 14 days): only its members can join', 'World Inactive']
+              : isWorldPrivate(e)
+                ? ['That server is private: type its whole address with the code (like W12-7KQ)', 'Private Server']
+                : ['Could not reach the server', 'Server Offline']
+      if (this.privateScreen.isOpen) {
+        this.privateScreen.setStatus(long, true)
+        boxity.screen('panel')
+      } else if (this.mpScreen.isOpen) {
+        this.mpScreen.setStatus(long, true)
+        boxity.screen('panel')
+      } else {
+        boxity.screen('menu')
+        if (button) {
+          button.innerHTML = short
+          setTimeout(() => (button.innerHTML = 'Multiplayer'), 1500)
+        }
+      }
+      return 'failed'
+    } finally {
+      this.joining = false
+    }
+  }
+
+  /**
+   * Quick Play: the server picks the busiest active world with a free public seat (no queue), or a
+   * new world is made when every one is full. A world that filled up meanwhile: pick again.
+   */
+  async quickPlay(): Promise<'joined' | 'full' | 'failed'> {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      let pick: Awaited<ReturnType<typeof quickPlay>>
+      try {
+        pick = await quickPlay(this.queue.active ? [this.queue.worldId] : [])
+      } catch (e) {
+        this.mpScreen.setStatus(e instanceof ApiError && e.kind === 'offline' ? 'Could not reach the server' : 'Quick Play is not available right now', true)
+        return 'failed'
+      }
+      const user = boxity.getUser()
+      const target: WorldTarget = pick.worldId
+        ? { worldId: pick.worldId }
+        : { create: true, publicName: user ? `${user.displayName || user.username}'s World`.slice(0, 32) : 'New World' }
+      this.mpScreen.setStatus(pick.worldId ? `Joining ${pick.publicName || pick.worldId}...` : 'Every world is full: making a new one...')
+      const r = await this.joinWorld(target, { quick: true, label: pick.publicName || pick.worldId || '' })
+      if (r !== 'full') return r
+    }
+    this.mpScreen.setStatus('Every world filled up just now. Try again in a moment.', true)
+    return 'failed'
+  }
+
+  /** "Your world has space! Join now?": leave the world we are in (single player is saved), then join */
+  private async leaveAndJoin(target: WorldTarget) {
+    if (this.playing) {
+      if (!this.network.connected && this.world.session) await this.saveGame()
+      !isMobile && this.control.control.unlock()
+      this.onExit()
+    }
+    this.worldsScreen.close()
+    this.mpScreen.open()
+    return (await this.joinWorld(target, { label: target.worldId })) === 'joined'
+  }
+
+  /** a message for the player: on the multiplayer menu when it is open, else above the hotbar */
+  private tell(text: string) {
+    if (this.mpScreen.isOpen) this.mpScreen.setStatus(text, true)
+    this.toast(text)
+  }
+
+  /** the Private Server screen (title screen only) */
+  openPrivate() {
+    if (this.playing || this.joining) return
+    this.privateScreen.open()
+    boxity.screen('panel')
+  }
+
+  /**
+   * The creator of a private server sees its address: a banner for a while after it starts, and a
+   * line with Copy in the pause menu. '' hides both.
+   */
+  private setAddress(address: string) {
+    this.address = address
+    const html = address
+      ? `<span>Private server address</span> <b class="address-code">${address.replace(/[^A-Z0-9-]/g, '')}</b> <button class="mp-copy address-copy">Copy</button>`
+      : ''
+    if (this.addressEl) {
+      this.addressEl.innerHTML = html
+      this.addressEl.classList.toggle('hidden', !address)
+    }
+    this.addressBanner.innerHTML = address ? `${html} <button class="address-close" aria-label="Close">×</button>` : ''
+    this.addressBanner.classList.toggle('hidden', !address)
+    this.addressTimer && clearTimeout(this.addressTimer)
+    this.addressTimer = address ? setTimeout(() => this.addressBanner.classList.add('hidden'), 20000) : null
+  }
+
+  private async copyAddress() {
+    if (!this.address) return
+    try {
+      await navigator.clipboard.writeText(this.address)
+      this.toast(`Address ${this.address} copied: friends type it under Private Server > Join a Server`)
+    } catch {
+      this.toast(`Server address: ${this.address}`)
+    }
+  }
+
+  /** the multiplayer menu (title screen only) */
+  openMultiplayer() {
+    if (this.playing || this.joining) return
+    this.mpScreen.open()
+    boxity.screen('panel')
+  }
+
+  /** the busy panel: tries again every 10 s on its own, Retry tries now */
+  private showBusy(target: WorldTarget, worldId: string) {
+    this.busyTarget = target
+    this.busyAt = performance.now()
+    this.busyEl.querySelector('.busy-world')!.textContent = worldId ? `World ${worldId}` : ''
+    this.busyEl.classList.remove('hidden')
+    boxity.screen('panel')
+    if (this.busyTimer) return
+    this.busyTimer = setInterval(() => {
+      if (!this.busyTarget) return
+      const left = Math.max(0, 10 - Math.floor((performance.now() - this.busyAt) / 1000))
+      this.busyEl.querySelector('.busy-next')!.textContent = this.joining ? 'Trying...' : `Next try in ${left} s`
+      ;(this.busyEl.querySelector('.busy-retry') as HTMLButtonElement).disabled = this.joining
+      if (left === 0 && !this.joining) void this.joinWorld(this.busyTarget, { fromPanel: true })
+    }, 250)
+  }
+
+  private hideBusy() {
+    this.busyTarget = null
+    if (this.busyTimer) clearInterval(this.busyTimer)
+    this.busyTimer = null
+    this.busyEl.classList.add('hidden')
+  }
+
+  /** the Select World screen (single player) */
+  openWorlds() {
+    if (this.playing) return
+    void this.worldsScreen.open()
+    boxity.screen('panel')
+  }
+
+  /** a new single player world (saved at once, so it shows in the list) */
+  createWorld(name: string, seedText: string) {
+    if (this.network.connected) this.network.leave()
+    // dev tooling can pin the seed (window.__seed)
+    const devSeed = import.meta.env.DEV ? (window as unknown as { __seed?: number }).__seed : undefined
+    const seed = typeof devSeed === 'number' ? devSeed : seedFrom(seedText)
+    const now = Date.now()
+    this.current = { id: newWorldId(), owner: scopeOf(boxity.getUser()?._id), name, mode: 'survival', seed, created: now, lastPlayed: now, playTime: 0, thumb: '' }
+    this.unsavedPlay = 0
+    // new worlds get the newest generation (finer biomes, structures)
+    this.terrain.newWorld(seed, [], false, GEN_LATEST)
+    this.mapTiles.clear()
+    this.waypoints.set([])
+    this.bed = null
+    this.world.startLocal()
+    this.control.inventory.clear()
+    const spawn = findSpawn(seed, 0, 0, GEN_LATEST)
+    this.enterWorld(spawn, spawn)
+    void this.saveGame()
+    // a second save once the view has loaded gives the world list a proper picture
+    const id = this.current.id
+    setTimeout(() => this.current?.id === id && this.playing && void this.saveGame(), 4000)
+  }
+
+  /** play a saved world; false when it could not be read */
+  async loadWorld(meta: WorldMeta) {
+    const d = await this.saves.load(meta.id, meta.owner)
+    if (!d || typeof d.seed !== 'number') {
+      console.warn('[saves] world could not be read:', meta.name)
+      return false
+    }
+    if (this.network.connected) this.network.leave()
+    this.current = { ...meta }
+    this.unsavedPlay = 0
+    // a saved world keeps the generation it was made with (saves from before have none: 1)
+    const gen = typeof d.gen === 'number' ? d.gen : 1
+    this.terrain.newWorld(d.seed, [], false, gen)
+    if (d.edits instanceof Uint8Array) this.terrain.world.loadPackedEdits(d.edits)
+    this.mapTiles.clear()
+    this.waypoints.set(d.waypoints ?? [])
+    this.bed = d.bed ?? null
+    this.world.startLocal({ time: d.time, furnaces: d.furnaces, chests: d.chests, mobs: d.mobs })
+    this.control.inventory.clear()
+    this.control.inventory.load(d.inventory)
+    this.enterWorld(d.pos ?? findSpawn(d.seed, 0, 0, gen), d.spawn ?? findSpawn(d.seed, 0, 0, gen))
+    this.control.survival.load(d.survival)
+    this.flash(this.loadModal)
+    return true
+  }
+
+  /** save the current single player world; resolves false when it could not be written */
+  saveGame(): Promise<boolean> {
+    const meta = this.current
+    if (!meta || !this.world.session || this.network.connected) return Promise.resolve(false)
+    const b = this.control.body
+    // a consistent copy now; the write itself is asynchronous
+    const live = structuredClone({
+      inventory: this.control.inventory.toJSON(),
+      survival: this.control.survival.toJSON(),
+      waypoints: this.waypoints.list,
+      ...this.world.saveData()
+    })
+    const save: WorldSave = {
+      v: 3,
+      seed: this.terrain.seed,
+      gen: this.terrain.genVersion,
+      edits: this.terrain.world.packAllEdits(),
+      pos: { x: b.x, y: b.y, z: b.z },
+      spawn: { ...this.spawn },
+      inventory: live.inventory,
+      survival: live.survival,
+      time: live.time,
+      furnaces: live.furnaces,
+      chests: live.chests ?? [],
+      mobs: live.mobs ?? [],
+      waypoints: live.waypoints,
+      bed: this.bed ? { ...this.bed } : null
+    }
+    meta.lastPlayed = Date.now()
+    meta.playTime += this.unsavedPlay
+    this.unsavedPlay = 0
+    try {
+      const thumb = this.snapshot?.()
+      if (thumb) meta.thumb = thumb
+    } catch {
+      /* no picture this time */
+    }
+    const snapshot = { ...meta }
+    // one write at a time, in order
+    this.saving = this.saving.then(() => this.saves.put(snapshot, save))
+    return this.saving
+  }
+
+  private refreshTitleButtons() {
+    // the world list replaces "Load Game"; Save and Exit / Leave Server only in game
+    this.save?.classList.toggle('hidden', !this.playing)
+  }
+
+  // ------------------------------------------------------------ screens
+
+  openInventory(size: 2 | 3) {
+    if (!this.playing) return
+    this.inventoryScreen.open(size)
+    boxity.screen('panel')
+    !isMobile && this.control.control.unlock()
+  }
+
+  /** the world chat's input (multiplayer only; Options > Chat Settings can hide the chat) */
+  openChat() {
+    if (!this.playing || this.anyScreenOpen() || this.control.survival.dead) return
+    if (!this.network.connected) {
+      this.toast('Chat works in multiplayer worlds')
+      return
+    }
+    if (!options.get().chat) {
+      this.toast('Chat is hidden (Options > Chat Settings)')
+      return
+    }
+    this.chat.open()
+    !isMobile && this.control.control.unlock()
+  }
+
+  openWorldMap() {
+    if (!this.playing) return
+    this.worldMap.open()
+    boxity.screen('panel')
+    !isMobile && this.control.control.unlock()
+  }
+
+  /** an inventory-like screen or the world map is open (the game is not paused) */
+  anyScreenOpen() {
+    return (
+      this.chat.isOpen ||
+      this.inventoryScreen.isOpen ||
+      this.furnaceScreen.isOpen ||
+      this.stonecutterScreen.isOpen ||
+      this.enchantScreen.isOpen ||
+      this.alembicScreen.isOpen ||
+      this.anvilScreen.isOpen ||
+      this.grindstoneScreen.isOpen ||
+      this.smithingScreen.isOpen ||
+      this.tradeScreen.isOpen ||
+      this.backpackScreen.isOpen ||
+      this.chestScreen.isOpen ||
+      this.machineScreen.isOpen ||
+      this.funnelScreen.isOpen ||
+      this.worldMap.isOpen ||
+      this.sleeping
+    )
+  }
+
+  closeScreens() {
+    this.chat.close(false)
+    this.inventoryScreen.close()
+    this.furnaceScreen.close()
+    this.stonecutterScreen.close()
+    this.enchantScreen.close()
+    this.alembicScreen.close()
+    this.anvilScreen.close()
+    this.grindstoneScreen.close()
+    this.smithingScreen.close()
+    this.tradeScreen.close()
+    this.backpackScreen.close()
+    this.chestScreen.close()
+    this.machineScreen.close()
+    this.funnelScreen.close()
+    this.worldMap.close()
+  }
+
+  /** a short message above the hotbar */
+  toast(text: string) {
+    this.toastEl.textContent = text
+    this.toastEl.classList.add('show')
+    this.toastTimer && clearTimeout(this.toastTimer)
+    this.toastTimer = setTimeout(() => this.toastEl.classList.remove('show'), 2800)
+  }
+
+  /** lie down in the bed: the view goes to the pillow, the screen fades, Leave Bed gets up */
+  private startSleeping(head: [number, number, number]) {
+    this.closeScreens()
+    this.sleeping = true
+    this.control.paused = true
+    const [hx, hy, hz] = head
+    const id = this.terrain.getBlock(hx, hy, hz)
+    const [fx, fz] = bedPartner(id, hx, hz)
+    this.control.camera.position.set(hx + 0.5, hy + 0.75, hz + 0.5)
+    this.control.camera.lookAt(fx + 0.5, hy + 1.2, fz + 0.5)
+    this.sleepEl.querySelector('.sleep-text')!.textContent = 'Sleeping...'
+    this.sleepEl.classList.remove('hidden')
+    requestAnimationFrame(() => this.sleepEl.classList.add('dark'))
+    boxity.screen('panel')
+    !isMobile && this.control.control.unlock()
+  }
+
+  /** get up next to the bed (morning, Leave Bed, death, exit) */
+  stopSleeping(morning: boolean) {
+    if (!this.sleeping) return
+    this.sleeping = false
+    if (!morning) this.world.wake()
+    this.sleepEl.classList.remove('dark')
+    this.sleepEl.classList.add('hidden')
+    const spot = this.bed ? this.spotByBed(this.bed) : null
+    if (spot) this.control.teleport(spot.x, spot.y, spot.z)
+    this.control.paused = false
+    if (this.playing && !this.hud.deathOpen) {
+      boxity.screen('gameplay')
+      !isMobile && this.control.control.lock()
+    }
+  }
+
+  /** a free spot next to the bed (feet position), or on it; null when the bed is gone */
+  private spotByBed(bed: Spawn): Spawn | null {
+    const t = this.terrain
+    const id = t.getBlock(bed.x, bed.y, bed.z)
+    // far away and not loaded yet: trust the saved bed, physics waits for the ground
+    if (id === B.unloaded) return { x: bed.x + 0.5, y: bed.y + 0.6, z: bed.z + 0.5 }
+    if (!isBedHead(id)) return null
+    const [fx, fz] = bedPartner(id, bed.x, bed.z)
+    const free = (x: number, y: number, z: number) => !SOLID[t.getBlock(x, y, z)] && !SOLID[t.getBlock(x, y + 1, z)] && SOLID[t.getBlock(x, y - 1, z)]
+    for (const [bx, bz] of [[bed.x, bed.z], [fx, fz]])
+      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1], [1, -1], [-1, 1]]) {
+        const x = bx + dx
+        const z = bz + dz
+        if (free(x, bed.y, z)) return { x: x + 0.5, y: bed.y, z: z + 0.5 }
+      }
+    return { x: bed.x + 0.5, y: bed.y + 0.6, z: bed.z + 0.5 }
+  }
+
+  /** The local player died: own death UI in the centre, Boxity countdown on Respawn. */
+  onDie() {
+    this.stopSleeping(false)
+    this.closeScreens()
+    // mod-style: a waypoint where you died, so you can find your things
+    const b = this.control.body
+    this.waypoints.setDeath(b.x, b.y, b.z)
+    this.crossHair.classList.add('hidden')
+    // Java drops the inventory where the player died
+    this.world.die()
+    this.hud.showDeath()
+    !isMobile && this.control.control.unlock()
+  }
+
+  onRespawn() {
+    this.world.respawned()
+    // at the bed when it is still there (Java), else the world spawn
+    let at: Spawn = this.spawn
+    if (this.bed) {
+      const spot = this.spotByBed(this.bed)
+      if (spot) at = spot
+      else {
+        this.bed = null
+        this.toast('Your home bed was missing or obstructed')
+      }
+    }
+    this.control.respawn(at.x, at.y, at.z)
+    this.crossHair.classList.remove('hidden')
+    !isMobile && this.control.control.lock()
+  }
+
+  /** Auth UI from onUserChanged. Inside Boxity no Log in / Log out buttons. */
+  private renderPlayer(user: LegionUser | null, embedded: boolean) {
+    const guest = user ? null : boxity.getGuest()
+    const name = user ? user.displayName || user.username : guest?.displayName || guest?.username
+    const pfp = user ? user.pfp : guest?.pfp
+
+    if (name) {
+      this.badge?.classList.remove('hidden')
+      this.badgeName && (this.badgeName.textContent = user ? name : `${name} (guest)`)
+      if (this.badgePfp) {
+        this.badgePfp.src = pfp || ''
+        this.badgePfp.classList.toggle('hidden', !pfp)
+      }
+    } else {
+      this.badge?.classList.add('hidden')
+    }
+
+    if (!embedded) {
+      this.login?.classList.toggle('hidden', !!user || this.playing)
+      this.logout?.classList.toggle('hidden', !user || this.playing)
+    }
+
+    if (user) {
+      void boxity.getFriends().then(friends => console.log(`[bloxity] ${friends.length} friends`))
+      void boxity.getGemsBalance().then(gems => {
+        if (!this.badgeGems) return
+        this.badgeGems.textContent = `${gems.toLocaleString()} gems`
+        this.badgeGems.classList.remove('hidden')
+      })
+    } else {
+      this.badgeGems?.classList.add('hidden')
+    }
+  }
 
   onPlay = () => {
-    isMobile && this.joystick.init()
+    if (!this.control.active) return
+    this.chat.setShown(this.network.connected && options.get().chat)
+    if (isMobile) {
+      this.joystick.init()
+      this.joystick.setVisible(true)
+    }
     this.menu?.classList.add('hidden')
     this.menu?.classList.remove('start')
     this.play && (this.play.innerHTML = 'Resume')
+    this.save && (this.save.innerHTML = this.network.connected ? 'Leave Server' : 'Save and Exit')
     this.crossHair.classList.remove('hidden')
     this.feature?.classList.add('hidden')
     this.multiplayer?.classList.add('hidden')
+    this.privateBtn?.classList.add('hidden')
+    this.refreshTitleButtons()
+    this.login?.classList.add('hidden')
+    this.logout?.classList.add('hidden')
+    this.hotbar.setVisible(true)
+    this.hud.setVisible(true)
+    this.minimap.setShown(true)
+    this.menuOpen = false
+    this.control.paused = false
+    this.world.paused = false
+    if (!this.playing) {
+      this.playing = true
+      boxity.gameplayStart()
+    }
+    if (!this.anyScreenOpen()) boxity.screen('gameplay')
   }
 
   onPause = () => {
+    this.menuOpen = true
     this.menu?.classList.remove('hidden')
     this.crossHair.classList.add('hidden')
-    this.save &&
-      (this.save.innerHTML = this.network.connected
-        ? 'Leave Server'
-        : 'Save and Exit')
+    // single player stops while the menu is open (Java); multiplayer keeps running
+    if (!this.network.connected) {
+      this.control.paused = true
+      this.world.paused = true
+    }
+    boxity.screen('menu')
   }
 
   onExit = () => {
+    this.stopSleeping(false)
+    this.closeScreens()
+    this.chat.setShown(false)
+    this.menuOpen = true
+    this.minimap.setShown(false)
+    this.labels.setShown(false)
+    this.hud.hideDeath()
     this.network.connected && this.network.leave()
+    this.control.active = false
+    this.world.stop()
+    this.terrain.stop()
+    this.playing = false
+    this.menu?.classList.remove('hidden')
     this.menu?.classList.add('start')
-    this.play && (this.play.innerHTML = 'Play')
-    this.save && (this.save.innerHTML = 'Load Game')
+    this.play && (this.play.innerHTML = 'Singleplayer')
+    this.current = null
     this.feature?.classList.remove('hidden')
     this.multiplayer?.classList.remove('hidden')
+    this.privateBtn?.classList.remove('hidden')
+    this.setAddress('')
+    this.hotbar.setVisible(false)
+    this.joystick.setVisible(false)
+    this.hud.setVisible(false)
+    this.crossHair.classList.add('hidden')
+    this.refreshTitleButtons()
+    if (!boxity.isEmbedded()) {
+      const user = boxity.getUser()
+      this.login?.classList.toggle('hidden', !!user)
+      this.logout?.classList.toggle('hidden', !user)
+    }
+    boxity.gameplayEnd()
+    boxity.screen('menu')
   }
 
-  onSave = () => {
-    this.saveModal?.classList.remove('hidden')
-    setTimeout(() => {
-      this.saveModal?.classList.add('show')
-    })
-    setTimeout(() => {
-      this.saveModal?.classList.remove('show')
-    }, 1000)
-
-    setTimeout(() => {
-      this.saveModal?.classList.add('hidden')
-    }, 1350)
-  }
-
-  onLoad = () => {
-    this.loadModal?.classList.remove('hidden')
-    setTimeout(() => {
-      this.loadModal?.classList.add('show')
-    })
-    setTimeout(() => {
-      this.loadModal?.classList.remove('show')
-    }, 1000)
-
-    setTimeout(() => {
-      this.loadModal?.classList.add('hidden')
-    }, 1350)
+  private flash(el: Element | null) {
+    el?.classList.remove('hidden')
+    setTimeout(() => el?.classList.add('show'))
+    setTimeout(() => el?.classList.remove('show'), 1000)
+    setTimeout(() => el?.classList.add('hidden'), 1350)
   }
 
   update = () => {
     this.fps.update()
+    this.furnaceScreen.update()
+    // the effects list, four times a second (the DOM changes only when a second ticks)
+    if (++this.effectsTimer >= 15) {
+      this.effectsTimer = 0
+      this.hud.setEffects(shownEffects(this.control.inventory.effects, this.world.time), this.playing)
+      this.alembicScreen.render()
+    }
+    this.hud.setAir(this.control.air / 15)
+    // the attack indicator, in 16 steps (the DOM changes only when a step does)
+    const step = this.playing ? Math.floor(this.control.attackCharge * 16) : 16
+    if (step !== this.chargeShown) {
+      this.chargeShown = step
+      this.chargeEl.classList.toggle('hidden', step >= 16)
+      ;(this.chargeEl.firstElementChild as HTMLElement).style.width = `${(step / 16) * 100}%`
+    }
+    // a screen opened over a drawn bow / raised shield / meal: it stops
+    if (this.control.using && (!this.playing || this.anyScreenOpen() || this.menuOpen)) this.control.cancelUse()
+    // play time of the single player world (the menu pauses it)
+    const now = performance.now()
+    if (this.playing && this.current && !this.menuOpen) this.unsavedPlay += Math.min(1, (now - this.lastUpdate) / 1000)
+    this.lastUpdate = now
+    if (!this.playing) return
+    this.minimap.update()
+    this.worldMap.update()
+    const b = this.control.body
+    this.labels.setShown(!this.menuOpen && !this.anyScreenOpen() && !this.hud.deathOpen)
+    this.labels.update(b.x, b.y, b.z)
   }
 }

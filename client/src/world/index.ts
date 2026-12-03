@@ -1,0 +1,880 @@
+/**
+ * The playable world around the local player: routes block, combat,
+ * inventory and furnace actions either to the server (multiplayer) or to a
+ * local GameSession running the same rules (single player), and draws mobs
+ * and dropped items.
+ *
+ * Multiplayer inventory: the server owns it. Every change is applied here at
+ * once (prediction) and sent with a sequence number; the server answers with
+ * its inventory and the last number it applied, and any newer predictions
+ * are replayed on top. The result always converges to the server's state.
+ */
+import * as THREE from 'three'
+import MobRenderer from '../mobs'
+import VoxelTerrain from '../voxel'
+import Control from '../control'
+import Network from '../network'
+import { GameSession, removalResult, type SessionWorld } from '../../../server/src/sim/session.ts'
+import { FLAG_BABY, FLAG_SHEARED, FLAG_TAMED, MOB_DEFS, mobFlags, mobVariant, type RaidInfo, type SimPlayer } from '../../../server/src/sim/mobs.ts'
+import type { TradeView } from '../../../server/src/sim/session.ts'
+import type { FurnaceData, FurnaceSlot, Stack } from '../../../server/src/sim/furnace.ts'
+import { B, SOLID } from '../../../server/src/sim/blocks.ts'
+import { FOOD } from '../../../server/src/sim/items.ts'
+import { countShelves } from '../../../server/src/sim/enchant.ts'
+import { XP_ORB } from '../../../server/src/sim/xp.ts'
+import { ITEM_REGISTRY } from '../../../server/src/sim/content/index.ts'
+import { alembicAccepts, isAlembic } from '../../../server/src/sim/brewing.ts'
+import { VoxelWorld } from '../../../server/src/sim/voxel.ts'
+import LocalEffects from '../effects'
+import Inventory, { applyInvOp, consumeForPlace, eatHeld, wearForAttack, wearForBreak, type InvOp, type Slots } from '../inventory'
+import { cleanSlots } from '../../../server/src/sim/chests.ts'
+import type { ChestView, SleepCheck } from '../../../server/src/sim/session.ts'
+import { STRIP, bedPartner, isBed, isBedHead, useAction, bucketUse, POTTED, POT_PLANT } from '../../../server/src/sim/blocks.ts'
+import { swapHeld } from '../inventory'
+
+const LOCAL_ID = 'local'
+// scratch
+const lookDir = new THREE.Vector3()
+const SIM_STEP = 0.1
+const STATS_EVERY = 5
+
+export type FurnaceView = {
+  input: Stack | null
+  fuel: Stack | null
+  output: Stack | null
+  burn: number
+  burnMax: number
+  cook: number
+}
+
+export type SaveData = { time: number; furnaces: unknown; chests?: unknown; mobs?: unknown }
+export type FurnaceOp = 'click' | 'right' | 'insert' | 'take'
+
+export default class GameWorld {
+  constructor(scene: THREE.Scene, camera: THREE.PerspectiveCamera, terrain: VoxelTerrain, control: Control, network: Network) {
+    this.camera = camera
+    this.terrain = terrain
+    this.control = control
+    this.network = network
+    this.renderer = new MobRenderer(scene, camera)
+    // items picked up (multiplayer: the server says so) pop
+    network.onPickup = item => this.pickupSound(item)
+    // content phase 9: status effects at work on the local player
+    this.effects = new LocalEffects(control.inventory, control.survival, () => this.time, () => control.inWater)
+    control.now = () => this.time
+    network.onTravel = (x, y, z) => this.travel(x, y, z)
+    network.onFireball = (fx, fy, fz, tx, ty, tz, t, big) => this.renderer.fireball(fx, fy, fz, tx, ty, tz, t, big)
+    network.onSplash = (fx, fy, fz, tx, ty, tz, t, color) => this.renderer.potion(fx, fy, fz, tx, ty, tz, t, color)
+    network.onInstant = (effect, amount) => this.effects.instant(effect, amount)
+    network.onTrades = view => this.onTrades?.(view)
+    network.onSpell = (k, x, y, z) => this.onSpell?.(k, x, y, z)
+    network.onRaid = info => this.onRaid?.(info)
+    network.onRide = mobId => this.ride(mobId)
+    network.onBoss = info => this.onBoss?.(info)
+    network.onCartOpen = (key, size, slots) => {
+      this.chest = { key, slots: cleanSlots(slots, 54) }
+      this.onCartOpen?.(size)
+    }
+    // content phase 11: carts onto rails, riding them
+    control.onPlaceCart = (x, y, z) => this.placeCart(x, y, z)
+    control.onRidePush = push => this.ridePush(push)
+    control.onDismount = () => {
+      if (this.riding !== null) this.useMob(String(this.riding), 27, 0, 0)
+    }
+    this.hurtNetwork = m => Date.now() - m.hurtAt < 300
+    this.hurtLocal = m => !!this.session && this.session.sim.time - m.hurtAt < 0.3
+
+    // the single player session reads and writes the terrain mirror directly
+    this.adapter = {
+      getBlock: (x, y, z) => terrain.getBlock(x, y, z),
+      setBlock: (x, y, z, id) => terrain.setBlock(x, y, z, id),
+      isSolid: (x, y, z) => terrain.world.isSolid(x, y, z),
+      groundY: (x, z, fromY) => terrain.world.groundY(x, z, fromY),
+      topY: (x, z) => terrain.world.topY(x, z),
+      skyExposed: (x, y, z) => terrain.world.skyExposed(x, y, z),
+      // an Ember Gate's far side: generated here on demand, with this world's edits
+      probe: (x, y, z) => this.probeWorld().getBlock(x, y, z),
+      editAt: (x, y, z) => terrain.world.editAt(x, y, z),
+      isLoaded: (x, z) => terrain.world.isLoaded(x, z),
+      // biomes for spawning, structure chests
+      get seed() {
+        return terrain.world.seed
+      },
+      get genVersion() {
+        return terrain.world.genVersion
+      }
+    }
+
+    // server events (multiplayer)
+    network.onBlock = (x, y, z, id) => terrain.setBlock(x, y, z, id)
+    // the world streams per chunk: edits first, then the chunk (see Terrain remote mode)
+    terrain.requestEdits = flat => network.requestChunks(flat)
+    network.onChunkEdits = buf => terrain.receiveEdits(buf)
+    // reconnected (maybe to another room): stream the world again, edits may have changed meanwhile
+    network.onReattach = (seed, gen) => terrain.active && terrain.newWorld(seed, [], true, gen)
+    network.onHurt = (amount, x, z, blocked) => this.hitLocal(amount, x, z, blocked)
+    network.onExplosion = (_x, _y, _z, blocks) => {
+      for (let i = 0; i < blocks.length; i += 3) terrain.setBlock(blocks[i], blocks[i + 1], blocks[i + 2], B.air)
+      control.audio.playSound('stone')
+    }
+    network.onArrow = (fx, fy, fz, tx, ty, tz, t) => this.renderer.arrow(fx, fy, fz, tx, ty, tz, t)
+    this.renderer.onArrowLand = (x, y, z) => {
+      const p = this.camera.position
+      if ((x - p.x) ** 2 + (y - p.y) ** 2 + (z - p.z) ** 2 < 24 * 24) control.audio.playEffect('thunk')
+    }
+    network.onAttach = () => {
+      this.seq = 0
+      this.pending = []
+    }
+    network.onInvState = (seq, snap, chest) => {
+      const inv = this.inventory
+      inv.loadSnapshot(snap)
+      // the server's copy of the open chest, then our newer actions on top of both
+      if (chest && this.chest && chest.key === this.chest.key) {
+        if (chest.slots) this.chest.slots = cleanSlots(chest.slots, 54)
+        else this.chest = null
+      }
+      this.pending = this.pending.filter(p => p.seq > seq)
+      for (const p of this.pending) p.apply(inv)
+      inv.changed()
+    }
+    // another player changed the chest we have open, or it is gone
+    network.onChest = (key, slots) => {
+      if (!this.chest || this.chest.key !== key) return
+      if (slots) this.chest.slots = cleanSlots(slots, 54)
+      else this.chest = null
+      this.inventory.changed()
+    }
+    // beds: the server's answer, how many sleep, and morning
+    network.onSleepResult = check => this.onSleep?.(check)
+    network.onSleepers = (n, total) => this.onSleepers?.(n, total)
+    network.onMorning = () => this.onMorning?.()
+
+    // attacks: mob under the crosshair within reach
+    control.onAttack = (raycaster, maxDistance, crit, assist) => {
+      // touch: a monster close to the crosshair counts as aimed at (aiming by dragging is hard)
+      const id = this.renderer.pick(raycaster, maxDistance) ?? (assist ? this.assistTarget(raycaster.ray, maxDistance) : null)
+      if (!id) return false
+      this.attack(id, crit)
+      const m = this.renderer.smoothed.get(id)
+      if (m) {
+        this.onHitMob?.(m.x, m.y, m.z, crit)
+        if (assist) control.faceToward(m.x, m.y + (MOB_DEFS[m.type as keyof typeof MOB_DEFS]?.height ?? 1.6) * 0.6, m.z)
+      }
+      return true
+    }
+    // right-click on a mob: feed, tame, shear, sit
+    control.onUseMob = (raycaster, maxDistance) => {
+      const id = this.renderer.pick(raycaster, maxDistance)
+      if (!id) return false
+      const m = this.mobSnapshot(id)
+      return !!m && this.useMob(id, m.type, m.flags ?? 0, m.v ?? 0)
+    }
+    control.onShoot = (dx, dy, dz, power) => this.shoot(dx, dy, dz, power)
+    control.onGuard = on => this.guard(on)
+    control.onWear = () => this.invOp({ op: 'wear' })
+    control.onBucket = (x, y, z) => this.bucket(x, y, z)
+    // food put on a campfire (it cooks there and pops out)
+    control.onCampfire = (x, y, z) => void this.furnace(`${x},${y},${z}`, 'insert', null, this.inventory.selected)
+    control.onBreak = (x, y, z, id) => this.breakBlock(x, y, z, id)
+    control.onPlace = (x, y, z, id) => this.placeBlock(x, y, z, id)
+    control.onEat = () => this.eat()
+    control.onThrow = (dx, dy, dz) => this.throwPotion(dx, dy, dz)
+    control.onGate = (x, y, z) => this.useGate(x, y, z)
+    control.onInstant = (effect, amount) => this.effects.instant(effect, amount)
+  }
+
+  /** the local player's status effects (ticked by the game loop) */
+  effects: LocalEffects
+  /** content phase 10: a townsperson's trades to show; something to see and hear; a raid's bar (null: none) */
+  onTrades?: (view: TradeView) => void
+  onSpell?: (kind: string, x: number, y: number, z: number) => void
+  onRaid?: (info: RaidInfo | null) => void
+  /** content phase 12: a boss's bar (null: none near) */
+  onBoss?: (info: { name: string; left: number } | null) => void
+  private bossShown = ''
+  private raidTimer = 0
+  private raidShown = ''
+  /** content phase 11: the cart the player rides (null: none); a cart's chest / funnel opened (its size) */
+  riding: number | null = null
+  onCartOpen?: (size: number) => void
+  private pushSent = ''
+
+  /** on a cart or off it: off, the player stands up beside it */
+  private ride(mobId: number | null) {
+    const was = this.riding
+    this.riding = mobId
+    if (mobId === null) {
+      this.control.riding = null
+      if (was !== null) {
+        const b = this.control.body
+        this.control.teleport(b.x, b.y + 0.7, b.z)
+      }
+      this.ridePush(null)
+    }
+  }
+
+  /** the push on the cart one rides (multiplayer: sent when it changes) */
+  private ridePush(push: [number, number] | null) {
+    if (!this.online) {
+      this.localPlayer.push = push ?? undefined
+      return
+    }
+    const k = push ? `${push[0].toFixed(1)},${push[1].toFixed(1)}` : ''
+    if (k === this.pushSent) return
+    this.pushSent = k
+    this.network.sendRide(push)
+  }
+
+  /** a cart item onto the rail at (x, y, z) */
+  placeCart(x: number, y: number, z: number) {
+    if (this.online) {
+      this.predict(() => {}, seq => this.network.sendCart(seq, x, y, z))
+      return
+    }
+    if (!this.session) return
+    this.syncLocalPlayer()
+    this.session.placeCart(this.localPlayer, x, y, z, this.inventory)
+  }
+
+  /** one trade with a townsperson (the trading screen gets the new offers back) */
+  trade(mobId: number, index: number) {
+    if (this.online) {
+      this.predict(() => {}, seq => this.network.sendTrade(seq, mobId, index))
+      return true
+    }
+    if (!this.session) return false
+    this.syncLocalPlayer()
+    const view = this.session.trade(this.localPlayer, mobId, index, this.inventory)
+    if (view) this.onTrades?.(view)
+    return !!view
+  }
+  private probe: VoxelWorld | null = null
+  /** a generating copy of the world (sharing its edits) to look at places not loaded: an Ember Gate's far side */
+  private probeWorld() {
+    const w = this.terrain.world
+    if (!this.probe || this.probe.seed !== w.seed || this.probe.chunkEdits !== w.chunkEdits) {
+      this.probe = new VoxelWorld(w.seed, { generate: true, gen: w.gen, maxChunks: 96 })
+      this.probe.chunkEdits = w.chunkEdits
+    }
+    return this.probe
+  }
+
+  /** through an Ember Gate: stand at (x, y, z) (feet); the terrain loads around before the player moves */
+  private travel(x: number, y: number, z: number) {
+    this.control.teleport(x, y, z)
+    this.control.audio.playEffect('enchant')
+  }
+
+  /** throw the held splash potion along (dx, dy, dz) */
+  throwPotion(dx: number, dy: number, dz: number) {
+    if (ITEM_REGISTRY.get(this.inventory.held?.id ?? '')?.use !== 'throw') return
+    if (this.online) {
+      this.predict(inv => void inv.take(1), seq => this.network.sendThrow(seq, dx, dy, dz))
+      return
+    }
+    if (!this.session) return
+    this.syncLocalPlayer()
+    this.session.throwPotion(this.localPlayer, dx, dy, dz, this.inventory)
+  }
+
+  /** right-click an Ember Gate (the world picks the far side) */
+  useGate(x: number, y: number, z: number) {
+    if (this.online) {
+      this.network.sendGate(x, y, z)
+      return
+    }
+    if (!this.session) return
+    this.syncLocalPlayer()
+    this.session.useGate(this.localPlayer, x, y, z, this.terrain.genVersion)
+  }
+
+  /** a mob's latest state (multiplayer: the room's copy; single player: the sim's) */
+  private mobSnapshot(id: string): { type: number; flags?: number; v?: number } | null {
+    if (this.online) return (this.network.room?.state?.mobs?.get(id) as { type: number; flags?: number; v?: number } | undefined) ?? null
+    const m = this.session?.sim.mobs.get(Number(id))
+    return m ? { type: m.type, flags: mobFlags(m), v: mobVariant(m) } : null
+  }
+
+  /** the local player hit a mob standing at (x, y, z) (sparks on a critical hit) */
+  onHitMob: ((x: number, y: number, z: number, crit: boolean) => void) | null = null
+  camera: THREE.PerspectiveCamera
+  terrain: VoxelTerrain
+  control: Control
+  network: Network
+  renderer: MobRenderer
+  session: GameSession | null = null
+  /** single player pause menu: the session stops */
+  paused = false
+  private adapter: SessionWorld
+  private accumulator = 0
+  private statsTimer = 0
+  private localPlayer: SimPlayer = { id: LOCAL_ID, x: 0, y: 0, z: 0, dead: false }
+  private hurtNetwork: (m: { hurtAt: number }) => boolean
+  private hurtLocal: (m: { hurtAt: number }) => boolean
+  /** the chest the player has open (both halves of a double chest): single player = the session's view, multiplayer = the server's copy */
+  chest: { key: string; slots: Slots; view?: ChestView } | null = null
+  /** bed answers: 'ok' (sleeping), 'day', 'monsters', 'far' (not usable) */
+  onSleep: ((check: SleepCheck) => void) | null = null
+  onSleepers: ((n: number, total: number) => void) | null = null
+  /** the night was skipped (everyone slept) */
+  onMorning: (() => void) | null = null
+  private sleepTimer: ReturnType<typeof setTimeout> | null = null
+  // multiplayer inventory prediction
+  private seq = 0
+  private pending: { seq: number; apply: (inv: Inventory) => void }[] = []
+
+  get online() {
+    return this.network.connected
+  }
+
+  get inventory() {
+    return this.control.inventory
+  }
+
+  /** world seconds (day / night) */
+  get time() {
+    if (this.online) return this.network.worldTime
+    return this.session?.time ?? 0
+  }
+
+  // ------------------------------------------------------------ lifecycle
+
+  /** single player: run the rules locally on the local inventory */
+  startLocal(saved?: Partial<SaveData>) {
+    this.stop()
+    const c = this.control
+    this.session = new GameSession(
+      this.adapter,
+      {
+        onBlock: () => {},
+        onHurt: (_p, amount, x, z, blocked) => this.hitLocal(amount, x, z, !!blocked),
+        onPickup: (_p, item) => this.pickupSound(item),
+        onExplosion: () => c.audio.playSound('stone'),
+        onArrow: (fx, fy, fz, tx, ty, tz, t) => this.renderer.arrow(fx, fy, fz, tx, ty, tz, t),
+        onFurnace: () => {},
+        onTravel: (_p, x, y, z) => this.travel(x, y, z),
+        onFireball: (fx, fy, fz, tx, ty, tz, t, big) => this.renderer.fireball(fx, fy, fz, tx, ty, tz, t, big),
+        onSplash: (fx, fy, fz, tx, ty, tz, t, color) => this.renderer.potion(fx, fy, fz, tx, ty, tz, t, color),
+        onInstant: (_p, effect, amount) => this.effects.instant(effect, amount),
+        onTrade: (_p, view) => this.onTrades?.(view),
+        onSpell: (k, x, y, z) => this.onSpell?.(k, x, y, z),
+        onThrow: (fx, fy, fz, tx, ty, tz, t, color) => this.renderer.potion(fx, fy, fz, tx, ty, tz, t, color),
+        onRide: (_p, mobId) => this.ride(mobId),
+        onOpenCart: (_p, key, size) => {
+          const view = this.session?.openChest(this.localPlayer, key)
+          if (!view) return
+          this.chest = { key, slots: view.slots, view }
+          this.onCartOpen?.(size)
+        }
+      },
+      () => this.inventory
+    )
+    if (saved?.time) this.session.time = saved.time
+    if (saved?.furnaces) this.session.furnaces.load(saved.furnaces)
+    if (saved?.chests) this.session.chests.load(saved.chests)
+    this.session.resumeBrewing()
+    if (saved?.mobs) this.session.sim.load(saved.mobs)
+    // crops planted in this world keep growing
+    this.session.loadCrops(this.terrain.world.chunkEdits)
+    this.accumulator = 0
+    this.paused = false
+  }
+
+  stop() {
+    this.session = null
+    this.chest = null
+    this.wake()
+    this.renderer.clear()
+    this.paused = false
+    this.seq = 0
+    this.pending = []
+  }
+
+  /** what single player saves besides blocks, position and inventory */
+  saveData(): SaveData {
+    return { time: this.session?.time ?? 0, furnaces: this.session?.furnaces.toJSON() ?? [], chests: this.session?.chests.toJSON() ?? [], mobs: this.session?.sim.toJSON() ?? [] }
+  }
+
+  // ------------------------------------------------------------ actions
+
+  private syncLocalPlayer() {
+    const p = this.camera.position
+    this.localPlayer.x = p.x
+    this.localPlayer.y = p.y
+    this.localPlayer.z = p.z
+    this.camera.getWorldDirection(lookDir)
+    this.localPlayer.ry = Math.atan2(lookDir.x, lookDir.z)
+    // animals follow their food; monsters do not see an invisible player
+    this.localPlayer.held = this.inventory.held?.id
+    this.localPlayer.hidden = (this.inventory.effects.invisibility?.t ?? 0) > this.time
+  }
+
+  /**
+   * Right-click on the mob under the crosshair: only when the held item means something to it (its
+   * food, a taming item, shears on a woolly sheep) or it is a tamed wolf (sit / stand). True when used.
+   */
+  useMob(mobId: string, type: number, flags: number, variant = 0) {
+    const def = MOB_DEFS[type as keyof typeof MOB_DEFS]
+    const held = this.inventory.held?.id
+    if (!def) return false
+    // a townsperson without work has nothing to trade: it shakes its head
+    if (type === 19 && !(variant & 15)) {
+      this.control.audio.playEffect('deny')
+      return true
+    }
+    const relevant =
+      (held !== undefined && def.breed.has(held)) ||
+      (!!def.tame && held === def.tame.item && !(flags & FLAG_TAMED)) ||
+      (held === 'shears' && !!def.shear && !(flags & FLAG_SHEARED) && !(flags & FLAG_BABY)) ||
+      (held === 'bucket' && type === 3 && !(flags & FLAG_BABY)) ||
+      def.ai === 'townsfolk' ||
+      (type === 20 && held === 'gilded_apple') ||
+      def.ai === 'cart' ||
+      !!(flags & FLAG_TAMED)
+    if (!relevant) return false
+    if (this.online) {
+      // the server decides (the inventory comes back with its answer)
+      this.predict(() => {}, seq => this.network.sendUseMob(seq, Number(mobId)))
+      return true
+    }
+    if (!this.session) return false
+    this.syncLocalPlayer()
+    this.session.useMob(this.localPlayer, Number(mobId), this.inventory)
+    return true
+  }
+
+  /** the local player was hit from (x, z): damage (after armour), knockback, the sound */
+  private hitLocal(amount: number, x: number, z: number, blocked: boolean) {
+    const c = this.control
+    if (blocked) {
+      c.audio.playEffect('block')
+      c.knockback(x, z, 2.5, 0)
+      return
+    }
+    if (amount <= 0 || c.survival.dead) return
+    const before = c.survival.health
+    c.survival.damage(amount)
+    // the survival cooldown may have swallowed it: no knockback then
+    if (c.survival.health < before) {
+      c.audio.playEffect('hurt')
+      c.knockback(x, z, 6, 5.5)
+    }
+  }
+
+  /** multiplayer: apply now, send with a sequence number, replay until acknowledged */
+  private predict(apply: (inv: Inventory) => void, send: (seq: number) => void) {
+    const seq = ++this.seq
+    apply(this.inventory)
+    this.inventory.changed()
+    this.pending.push({ seq, apply })
+    send(seq)
+  }
+
+  /** an item picked up pops; experience chimes (a little higher or lower each time) */
+  private pickupSound(item: string) {
+    if (item === XP_ORB) this.control.audio.playEffect('xp', (Math.random() - 0.5) * 700)
+    else this.control.audio.playEffect('pop')
+  }
+
+  /** the enchanting altar's bookshelves for an 'enchant' op (the browser counts like the server) */
+  private altarCtx(op: InvOp) {
+    if (op.op !== 'enchant' || !Array.isArray(op.at) || op.at.length !== 3) return null
+    const [x, y, z] = op.at
+    return { shelves: countShelves((bx, by, bz) => this.terrain.getBlock(bx, by, bz), x, y, z) }
+  }
+
+  /** the open container's slot rule (an alembic takes bottles, a reagent, wisp powder) */
+  private chestRule() {
+    const key = this.chest?.key
+    if (!key) return undefined
+    const [x, y, z] = key.split(',').map(Number)
+    return isAlembic(this.terrain.getBlock(x, y, z)) ? alembicAccepts : undefined
+  }
+
+  /** an inventory screen / hotbar action */
+  invOp(op: InvOp) {
+    if (this.online) {
+      // replays read the chest at that moment (the latest server copy)
+      const altar = this.altarCtx(op)
+      const chestRule = this.chestRule()
+      this.predict(
+        inv => applyInvOp(inv, op, { tableNear: true, cutterNear: true, altar, anvilNear: true, grindstoneNear: true, smithingNear: true, chest: this.chest?.slots ?? null, chestRule }),
+        seq => this.network.sendInv(seq, op)
+      )
+      if (op.op === 'close') this.chest = null
+      return
+    }
+    const session = this.session
+    if (session) this.syncLocalPlayer()
+    const chest = this.chest
+    const at = 'at' in op ? op.at : undefined
+    const applied = applyInvOp(this.inventory, op, {
+      tableNear: true,
+      cutterNear: true,
+      altar: session ? (session.altarFor(this.localPlayer, at) ?? null) : null,
+      anvilNear: !!session?.stationAt(this.localPlayer, at, 'anvil'),
+      onAnvil: () => session?.useAnvil(at),
+      grindstoneNear: !!session?.stationAt(this.localPlayer, at, 'grindstone'),
+      smithingNear: !!session?.stationAt(this.localPlayer, at, 'smithing'),
+      onGrind: xp => session?.grindXp(at, xp),
+      spill: stacks => session?.spill(this.localPlayer, stacks),
+      chest: chest?.slots ?? null,
+      chestRule: this.chestRule()
+    })
+    // back into the chest(s) (a double chest view is a copy of both halves)
+    if (applied && chest?.view && (op.op === 'click' || op.op === 'shift')) session?.commitChest(chest.view)
+    if (op.op === 'close') this.chest = null
+  }
+
+  /** open the chest at (x, y, z): false when it is not usable (gone, out of reach, refused) */
+  async openChest(x: number, y: number, z: number) {
+    const key = `${x},${y},${z}`
+    if (this.online) {
+      const slots = await this.network.openChest(key)
+      this.chest = slots ? { key, slots: cleanSlots(slots, 54) } : null
+      return !!this.chest
+    }
+    if (!this.session) return false
+    this.syncLocalPlayer()
+    const view = this.session.openChest(this.localPlayer, key)
+    this.chest = view ? { key, slots: view.slots, view } : null
+    return !!view
+  }
+
+  /**
+   * right-click a block: till (hoe), strip (axe), bone meal, pick berries (blocks.ts useAction).
+   * False when nothing happens.
+   */
+  useOn(x: number, y: number, z: number) {
+    const held = this.inventory.held
+    const id = this.terrain.getBlock(x, y, z)
+    const action = useAction(id, held?.id, x, y, z, (bx, by, bz) => this.terrain.getBlock(bx, by, bz))
+    if (!action) return false
+    if (this.online) {
+      // till and strip at once (the server decides dry / wet farmland); bone meal and picking wait
+      // for the server's result
+      if (action === 'till') this.terrain.setBlock(x, y, z, B.farmland)
+      if (action === 'strip') this.terrain.setBlock(x, y, z, STRIP[id])
+      // a plant into / out of a pot shows at once (composting is up to chance: the server says)
+      const potting = action === 'pot' && id === B.flower_pot && held ? POTTED.get(held.id) : undefined
+      if (potting) this.terrain.setBlock(x, y, z, potting)
+      const unpotting = action === 'pot' ? POT_PLANT[id] : undefined
+      if (unpotting) this.terrain.setBlock(x, y, z, B.flower_pot)
+      this.predict(
+        inv => {
+          if (action === 'till' || action === 'strip') inv.damageHeld(1)
+          else if (action === 'meal' || potting || (action === 'compost' && id !== B.composter_ready)) inv.take(1)
+          else if (unpotting) inv.add(unpotting, 1)
+        },
+        seq => this.network.sendUse(seq, x, y, z)
+      )
+      return true
+    }
+    if (!this.session) return false
+    this.syncLocalPlayer()
+    return this.session.useOn(this.localPlayer, x, y, z, this.inventory)
+  }
+
+  /** a bucket at cell (x, y, z): scoop up water / lava, pour, fill or empty a cauldron (the server checks in multiplayer) */
+  bucket(x: number, y: number, z: number) {
+    const r = bucketUse(this.inventory.held?.id, this.terrain.getBlock(x, y, z))
+    if (!r) return false
+    if (this.online) {
+      this.terrain.setBlock(x, y, z, r.block)
+      this.predict(inv => void swapHeld(inv, r.into), seq => this.network.sendBucket(seq, x, y, z))
+      return true
+    }
+    if (!this.session) return false
+    this.syncLocalPlayer()
+    return this.session.bucket(this.localPlayer, x, y, z, this.inventory)
+  }
+
+  /** the player landed on farmland: it becomes dirt (the server checks in multiplayer) */
+  trample(x: number, y: number, z: number) {
+    if (this.online) {
+      this.network.sendTrample(x, y, z)
+      return
+    }
+    if (!this.session) return
+    this.syncLocalPlayer()
+    this.session.trample(this.localPlayer, x, y, z)
+  }
+
+  /**
+   * Right-click a bed: it becomes the respawn point (unless out of reach); at night with
+   * no monsters near, the player sleeps. Single player: the night passes after a moment.
+   */
+  sleep(x: number, y: number, z: number) {
+    if (this.online) {
+      this.network.sendSleep(x, y, z)
+      return
+    }
+    if (!this.session) return
+    this.syncLocalPlayer()
+    const check = this.session.canSleep(this.localPlayer, x, y, z)
+    this.onSleep?.(check)
+    if (check !== 'ok') return
+    this.sleepTimer && clearTimeout(this.sleepTimer)
+    this.sleepTimer = setTimeout(() => {
+      this.sleepTimer = null
+      if (!this.session) return
+      this.session.skipNight()
+      this.onMorning?.()
+    }, 2500)
+  }
+
+  /** leave the bed (before morning) */
+  wake() {
+    if (this.sleepTimer) {
+      clearTimeout(this.sleepTimer)
+      this.sleepTimer = null
+    }
+    if (this.online) this.network.sendWake()
+  }
+
+  /** the head block of the bed at (x, y, z), or null */
+  bedHead(x: number, y: number, z: number): [number, number, number] | null {
+    const id = this.terrain.getBlock(x, y, z)
+    if (!isBed(id)) return null
+    if (isBedHead(id)) return [x, y, z]
+    const [hx, hz] = bedPartner(id, x, z)
+    return isBedHead(this.terrain.getBlock(hx, y, hz)) ? [hx, y, hz] : null
+  }
+
+  breakBlock(x: number, y: number, z: number, id: number) {
+    if (this.online) {
+      // apply at once; the server echoes the final block (or corrects us)
+      this.terrain.setBlock(x, y, z, removalResult(this.terrain, x, y, z))
+      this.predict(inv => wearForBreak(inv, id), seq => this.network.sendBreak(seq, x, y, z))
+      return
+    }
+    if (!this.session) return
+    this.syncLocalPlayer()
+    this.session.breakBlock(this.localPlayer, x, y, z, this.inventory)
+  }
+
+  placeBlock(x: number, y: number, z: number, id: number) {
+    if (this.online) {
+      this.terrain.setBlock(x, y, z, id)
+      if (isBed(id) && !isBedHead(id)) {
+        const [hx, hz] = bedPartner(id, x, z)
+        this.terrain.setBlock(hx, y, hz, id + (B.bed_head_n - B.bed_foot_n))
+      }
+      this.predict(inv => void consumeForPlace(inv, id), seq => this.network.sendPlace(seq, x, y, z, id))
+      return
+    }
+    if (!this.session) return
+    this.syncLocalPlayer()
+    this.session.placeBlock(this.localPlayer, x, y, z, id, this.inventory)
+  }
+
+  /**
+   * touch aim assist: the hostile creature nearest the crosshair (within 25 degrees) and within reach,
+   * with nothing solid in between; null when there is none. No allocation.
+   */
+  private assistTarget(ray: THREE.Ray, reach: number): string | null {
+    const o = ray.origin
+    const d = ray.direction
+    let best: string | null = null
+    let bestCos = 0.906
+    for (const [id, m] of this.renderer.smoothed) {
+      const def = MOB_DEFS[m.type as keyof typeof MOB_DEFS]
+      if (!def?.hostile) continue
+      const tx = m.x - o.x
+      const ty = m.y + def.height * 0.5 - o.y
+      const tz = m.z - o.z
+      const dist = Math.hypot(tx, ty, tz)
+      if (dist > reach + def.width * 0.5 || dist < 0.01) continue
+      const cos = (tx * d.x + ty * d.y + tz * d.z) / dist
+      if (cos < bestCos) continue
+      // nothing solid between the eye and the creature
+      let clear = true
+      for (let s = 0.5; s < dist - 0.4 && clear; s += 0.5) {
+        const k = s / dist
+        if (SOLID[this.terrain.getBlock(Math.floor(o.x + tx * k), Math.floor(o.y + ty * k), Math.floor(o.z + tz * k))]) clear = false
+      }
+      if (!clear) continue
+      bestCos = cos
+      best = id
+    }
+    return best
+  }
+
+  attack(mobId: string, crit = false) {
+    if (this.online) {
+      this.predict(inv => wearForAttack(inv), seq => this.network.sendAttack(seq, Number(mobId), crit))
+      return
+    }
+    if (!this.session) return
+    this.syncLocalPlayer()
+    this.session.attack(this.localPlayer, Number(mobId), this.inventory, crit)
+  }
+
+  /** let go of the bow (the server traces the arrow; the browser predicts the arrow used up) */
+  shoot(dx: number, dy: number, dz: number, power: number) {
+    if (this.online) {
+      this.predict(
+        inv => {
+          const off = inv.offhand
+          if (off?.id === 'arrow') {
+            off.count--
+            if (off.count <= 0) inv.equip[4] = null
+          } else {
+            const at = inv.slots.findIndex(s => s?.id === 'arrow')
+            if (at < 0) return
+            inv.take(1, at)
+          }
+          inv.damageHeld(1)
+        },
+        seq => this.network.sendShoot(seq, dx, dy, dz, power)
+      )
+      return
+    }
+    if (!this.session) return
+    this.syncLocalPlayer()
+    this.session.shoot(this.localPlayer, dx, dy, dz, power, this.inventory)
+  }
+
+  /** a shield up / down */
+  guard(on: boolean) {
+    if (this.online) {
+      this.network.sendGuard(on)
+      return
+    }
+    if (!this.session) return
+    this.syncLocalPlayer()
+    this.session.setGuard(this.localPlayer, on, this.inventory)
+  }
+
+  /** eat the held food; returns its values (hunger is applied by the caller) */
+  eat() {
+    const held = this.inventory.held
+    if (!held || (!FOOD[held.id] && ITEM_REGISTRY.get(held.id)?.use !== 'drink')) return null
+    if (this.online) {
+      // the prediction gives the instant effects; the server's answer brings the lasting ones
+      let r: ReturnType<typeof eatHeld> = null
+      this.predict(inv => void (r = eatHeld(inv, this.time)), seq => this.network.sendEat(seq))
+      return r
+    }
+    if (!this.session) return null
+    this.syncLocalPlayer()
+    return this.session.eat(this.localPlayer, this.inventory)
+  }
+
+
+  /** the local player died: everything they carry falls where they stand */
+  die() {
+    this.localPlayer.dead = true
+    if (this.online) {
+      this.predict(inv => inv.clear(), seq => this.network.sendDead(seq, true))
+      return
+    }
+    if (!this.session) return
+    this.syncLocalPlayer()
+    this.session.playerDied({ ...this.localPlayer, dead: false }, this.inventory)
+  }
+
+  respawned() {
+    this.localPlayer.dead = false
+    if (this.online) this.predict(() => {}, seq => this.network.sendDead(seq, false))
+  }
+
+  // ------------------------------------------------------------ furnaces
+
+  getFurnace(key: string): FurnaceView | null {
+    if (this.online) {
+      const f = this.network.room?.state.furnaces?.get(key)
+      if (!f) return null
+      return {
+        input: f.inId ? { id: f.inId, count: f.inCount } : null,
+        fuel: f.fuelId ? { id: f.fuelId, count: f.fuelCount } : null,
+        output: f.outId ? { id: f.outId, count: f.outCount } : null,
+        burn: f.burn,
+        burnMax: f.burnMax,
+        cook: f.cook
+      }
+    }
+    const d: FurnaceData | null = this.session?.furnaces.get(key) ?? null
+    return d
+  }
+
+  /**
+   * Furnace action with our cursor (click / right), an inventory slot
+   * (insert) or into the inventory (take). Resolves once applied; the
+   * inventory then already shows the result.
+   */
+  furnace(key: string, op: FurnaceOp, slot: FurnaceSlot | null, invIndex = -1): Promise<void> {
+    if (this.online) {
+      // furnace contents are only known to the server: no prediction, wait for its answer
+      const seq = ++this.seq
+      this.pending.push({ seq, apply: () => {} })
+      return this.network.sendFurnace(seq, key, op, slot, invIndex)
+    }
+    if (this.session) {
+      this.syncLocalPlayer()
+      this.session.furnace(this.localPlayer, key, op, slot, this.inventory, invIndex)
+    }
+    return Promise.resolve()
+  }
+
+  /** every mob around (single player: the local simulation; multiplayer: the server's), for the minimap */
+  forEachMob(cb: (type: number, x: number, z: number) => void) {
+    const room = this.network.room
+    if (room) room.state.mobs?.forEach((m: { type: number; x: number; z: number }) => cb(m.type, m.x, m.z))
+    else this.session?.sim.mobs.forEach(m => cb(m.type, m.x, m.z))
+  }
+
+  // ------------------------------------------------------------ frame
+
+  update(delta: number) {
+    // riding: the body follows the cart as drawn (smoothed)
+    if (this.riding !== null) {
+      const s = this.renderer.smoothed.get(String(this.riding))
+      this.control.riding = s ? { x: s.x, y: s.y, z: s.z } : this.control.riding
+    }
+    const room = this.network.room
+    if (room) {
+      // health / hunger live in the browser; the server keeps them for saving
+      this.statsTimer += delta
+      if (this.statsTimer >= STATS_EVERY && this.control.active) {
+        this.statsTimer = 0
+        this.network.sendStats(this.control.survival.toJSON())
+      }
+      this.renderer.hurtRecent = this.hurtNetwork
+      this.renderer.update(room.state.mobs ?? null, room.state.items ?? null, delta)
+      return
+    }
+    if (!this.session) {
+      this.renderer.update(null, null, delta)
+      return
+    }
+    if (!this.paused && this.control.active) {
+      this.syncLocalPlayer()
+      this.accumulator = Math.min(this.accumulator + delta, 0.5)
+      while (this.accumulator >= SIM_STEP) {
+        this.accumulator -= SIM_STEP
+        this.session.tick(SIM_STEP, [this.localPlayer])
+      }
+    }
+    this.renderer.hurtRecent = this.hurtLocal
+    this.renderer.update(this.session.sim.mobs, this.session.sim.items, delta)
+    // a raid's bar (multiplayer: the server sends it)
+    if ((this.raidTimer -= delta) <= 0) {
+      this.raidTimer = 0.5
+      const p = this.camera.position
+      const info = this.session.sim.raidNear(p.x, p.z)
+      const json = info ? JSON.stringify({ ...info, left: Math.round(info.left * 50) / 50 }) : ''
+      if (json !== this.raidShown) {
+        this.raidShown = json
+        this.onRaid?.(info ? JSON.parse(json) : null)
+      }
+      const boss = this.session.sim.bossNear(p.x, p.z)
+      const bj = boss ? JSON.stringify({ name: boss.name, left: Math.round(boss.left * 100) / 100 }) : ''
+      if (bj !== this.bossShown) {
+        this.bossShown = bj
+        this.onBoss?.(boss ? JSON.parse(bj) : null)
+      }
+    }
+  }
+}

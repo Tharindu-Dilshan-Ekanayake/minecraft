@@ -1,9 +1,30 @@
 import * as THREE from 'three'
+import { RemoteAvatar, type AvatarPose } from '../bloxity/avatar'
+import { boxity } from '../bloxity'
+import { quality } from '../bloxity/quality'
+import { ACT_SNEAK, EYE_HEIGHT as SHARED_EYE, SNEAK_EYE_HEIGHT } from '../../../server/src/sim/constants.ts'
+import NameTags from './nameTags'
 
-// rendering for other players: 2 instanced meshes (body + head) = 2 draw calls
-const MAX_PLAYERS = 16
-const BODY_HEIGHT = 1.3
-const HEAD_SIZE = 0.5
+// Rendering for other players.
+//  - Everybody: 2 instanced meshes (body + head) = 2 draw calls, always.
+//  - The nearest N players (N from the quality preset) get a fully dressed
+//    Boxity avatar instead; the box instance is hidden for them.
+// Each player also owns a lightweight Group (no draw call) at their feet that
+// carries the rig and chat bubbles.
+const MAX_PLAYERS = 25
+const BODY_HEIGHT = 1.35
+const HEAD_SIZE = 0.45
+const EYE_HEIGHT = SHARED_EYE
+/** a sneaking player's eye is this much lower: their feet stay on the ground */
+const SNEAK_DROP = SHARED_EYE - SNEAK_EYE_HEIGHT
+// re-evaluate who gets a dressed avatar this often
+const LOD_INTERVAL = 1000
+/** name tags: within this distance (blocks; they fade out before it, nameTags.ts) */
+const NAME_FAR = 48
+/** dressed players further than this (blocks) keep their last pose (walking legs are too small to see) */
+const ANIMATE_FAR = 40
+/** the tag floats this far above the eye (over the head) */
+const NAME_UP = 0.48
 
 // shared, module-level resources
 const bodyGeometry = new THREE.BoxGeometry(0.6, BODY_HEIGHT, 0.3)
@@ -13,13 +34,63 @@ const headMaterial = new THREE.MeshLambertMaterial({ color: 0xe0b48a })
 
 // scratch objects reused every frame (no allocation in the render loop)
 const dummy = new THREE.Object3D()
+const hidden = new THREE.Matrix4().makeScale(0, 0, 0)
+const ndc = new THREE.Vector3()
 
-export type PlayerSnapshot = { x: number; y: number; z: number; ry: number }
+export type PlayerSnapshot = {
+  x: number
+  y: number
+  z: number
+  ry: number
+  playerId?: string
+  username?: string
+  displayName?: string
+  equipped?: string
+  proportions?: string
+  emote?: string
+  emoteAt?: number
+  rx?: number
+  held?: string
+  off?: string
+  act?: number
+  swing?: number
+}
 
-type Smoothed = PlayerSnapshot & { seen: number }
+type Tracked = {
+  x: number
+  y: number
+  z: number
+  ry: number
+  seen: number
+  root: THREE.Group
+  avatar: RemoteAvatar | null
+  dist: number
+  equipped: string
+  proportions: string
+  emote: string
+  emoteAt: number
+  playerId: string
+  moving: boolean
+  /** the name over the head: its cell in the name tag atlas (-1 none), the name drawn there */
+  cell: number
+  name: string
+  /** what the dressed avatar shows (walk, look, actions, held items); filled every frame */
+  pose: AvatarPose
+}
+
+const parseJson = (s: string | undefined): Record<string, never> => {
+  if (!s) return {}
+  try {
+    return JSON.parse(s)
+  } catch {
+    return {}
+  }
+}
 
 export default class RemotePlayers {
-  constructor(scene: THREE.Scene) {
+  constructor(scene: THREE.Scene, camera: THREE.Camera) {
+    this.scene = scene
+    this.camera = camera
     this.body = new THREE.InstancedMesh(bodyGeometry, bodyMaterial, MAX_PLAYERS)
     this.head = new THREE.InstancedMesh(headGeometry, headMaterial, MAX_PLAYERS)
     this.body.count = 0
@@ -27,16 +98,29 @@ export default class RemotePlayers {
     // instances move around the whole world, skip per-mesh frustum culling
     this.body.frustumCulled = false
     this.head.frustumCulled = false
+    // the instances are placed: the meshes stay at the origin (no matrix work per frame)
+    this.body.matrixAutoUpdate = this.head.matrixAutoUpdate = false
     scene.add(this.body, this.head)
+    this.tags = new NameTags(scene)
   }
 
+  /** every player's name over their head: one draw call */
+  tags: NameTags
+
+  scene: THREE.Scene
+  camera: THREE.Camera
   body: THREE.InstancedMesh
   head: THREE.InstancedMesh
-  smoothed = new Map<string, Smoothed>()
+  tracked = new Map<string, Tracked>()
   frame = 0
   index = 0
   alpha = 0
+  delta = 0
   selfId = ''
+  now = 0
+  lastLod = 0
+  // sorted scratch list for LOD selection (reused)
+  private byDistance: Tracked[] = []
 
   /**
    * Smoothly move every remote player toward its latest server position.
@@ -50,15 +134,24 @@ export default class RemotePlayers {
     this.frame++
     this.index = 0
     this.selfId = selfId
+    this.now = performance.now()
+    this.delta = delta
     // frame-rate independent smoothing
     this.alpha = 1 - Math.exp(-delta * 12)
+    this.tags.begin()
     players.forEach(this.updateOne)
+    this.tags.end()
 
     // forget players that left
-    if (this.smoothed.size > this.index) {
-      for (const [id, s] of this.smoothed) {
-        if (s.seen !== this.frame) this.smoothed.delete(id)
+    if (this.tracked.size > this.index) {
+      for (const [id, s] of this.tracked) {
+        if (s.seen !== this.frame) this.remove(id, s)
       }
+    }
+
+    if (this.now - this.lastLod > LOD_INTERVAL) {
+      this.lastLod = this.now
+      this.chooseDressed()
     }
 
     this.body.count = this.index
@@ -71,45 +164,180 @@ export default class RemotePlayers {
   updateOne = (p: PlayerSnapshot, id: string) => {
     if (id === this.selfId || this.index >= MAX_PLAYERS) return
 
-    let s = this.smoothed.get(id)
+    let s = this.tracked.get(id)
     if (!s) {
-      s = { x: p.x, y: p.y, z: p.z, ry: p.ry, seen: 0 }
-      this.smoothed.set(id, s)
+      const root = new THREE.Group()
+      this.scene.add(root)
+      s = {
+        x: p.x, y: p.y, z: p.z, ry: p.ry, seen: 0, root, avatar: null, dist: Infinity,
+        equipped: '', proportions: '', emote: '', emoteAt: 0, playerId: p.playerId || id, moving: false,
+        cell: -1, name: '',
+        pose: { speed: 0, pitch: 0, act: 0, swing: 0, crouch: 0, held: '', off: '' }
+      }
+      this.tracked.set(id, s)
     }
     s.seen = this.frame
+    s.playerId = p.playerId || id
 
     const a = this.alpha
-    s.x += (p.x - s.x) * a
-    s.y += (p.y - s.y) * a
-    s.z += (p.z - s.z) * a
+    const dx = p.x - s.x
+    const dy = p.y - s.y
+    const dz = p.z - s.z
+    s.moving = dx * dx + dy * dy + dz * dz > 0.0004
+    s.x += dx * a
+    s.y += dy * a
+    s.z += dz * a
+    // walking speed (blocks / s, eased) and the sneak (eased like the eye's own drop)
+    const pose = s.pose
+    const run = this.delta > 0 ? Math.hypot(dx * a, dz * a) / this.delta : 0
+    pose.speed += (Math.min(8, run) - pose.speed) * a
+    pose.crouch += ((p.act ?? 0) & ACT_SNEAK ? 1 - pose.crouch : -pose.crouch) * a
+    const lift = pose.crouch * SNEAK_DROP
     // shortest-path yaw interpolation
     let d = p.ry - s.ry
     d = Math.atan2(Math.sin(d), Math.cos(d))
     s.ry += d * a
 
-    // positions are the remote camera (eye); build the body below it
-    dummy.rotation.set(0, s.ry, 0)
-    dummy.position.set(s.x, s.y - HEAD_SIZE - BODY_HEIGHT / 2, s.z)
-    dummy.updateMatrix()
-    this.body.setMatrixAt(this.index, dummy.matrix)
+    // squared distance to the local camera (for LOD)
+    const cx = this.camera.position.x - s.x
+    const cy = this.camera.position.y - s.y
+    const cz = this.camera.position.z - s.z
+    s.dist = cx * cx + cy * cy + cz * cz
 
-    dummy.position.set(s.x, s.y - HEAD_SIZE / 2, s.z)
-    dummy.updateMatrix()
-    this.head.setMatrixAt(this.index, dummy.matrix)
+    // feet-anchored root carries the rig and the chat bubbles
+    s.root.position.set(s.x, s.y - EYE_HEIGHT + lift, s.z)
+    s.root.rotation.y = s.ry
+    // a dressed avatar out of view is not drawn (its skeleton is not worked out either)
+    ndc.set(s.x, s.y - 0.8, s.z).project(this.camera)
+    s.root.visible = s.dist < 9 || (ndc.z < 1 && ndc.x > -1.3 && ndc.x < 1.3 && ndc.y > -1.4 && ndc.y < 1.4)
+    this.nameTag(s, p)
+
+    // look / emote replication (ids only)
+    if (s.avatar) {
+      if (p.equipped !== s.equipped || p.proportions !== s.proportions) {
+        s.equipped = p.equipped || ''
+        s.proportions = p.proportions || ''
+        s.avatar.setLook(parseJson(s.equipped), parseJson(s.proportions))
+      }
+      const emote = p.emote || ''
+      const emoteAt = p.emoteAt || 0
+      if (emote !== s.emote || emoteAt !== s.emoteAt) {
+        s.emote = emote
+        s.emoteAt = emoteAt
+        if (emote) s.avatar.playEmote(emote, this.now)
+        else s.avatar.stopEmote()
+      }
+      s.avatar.update(this.now, s.moving)
+      if (s.root.visible && s.dist < ANIMATE_FAR * ANIMATE_FAR) {
+        pose.pitch = p.rx ?? 0
+        pose.act = p.act ?? 0
+        pose.swing = p.swing ?? 0
+        pose.held = p.held ?? ''
+        pose.off = p.off ?? ''
+        s.avatar.animate(this.delta, this.now, pose)
+      }
+    }
+
+    // positions are the remote camera (eye); build the body below it
+    if (s.avatar && s.avatar.model) {
+      // dressed: hide the box instance
+      this.body.setMatrixAt(this.index, hidden)
+      this.head.setMatrixAt(this.index, hidden)
+    } else {
+      dummy.rotation.set(0, s.ry, 0)
+      dummy.position.set(s.x, s.y + lift - HEAD_SIZE - BODY_HEIGHT / 2, s.z)
+      dummy.updateMatrix()
+      this.body.setMatrixAt(this.index, dummy.matrix)
+
+      dummy.position.set(s.x, s.y - HEAD_SIZE / 2, s.z)
+      dummy.updateMatrix()
+      this.head.setMatrixAt(this.index, dummy.matrix)
+    }
 
     this.index++
   }
 
+  /** the name over a player's head (the GPU places, sizes and fades it) */
+  private nameTag(s: Tracked, p: PlayerSnapshot) {
+    const name = p.displayName || p.username || ''
+    if (name !== s.name) {
+      s.name = name
+      if (!name) {
+        this.tags.release(s.cell)
+        s.cell = -1
+      } else if (s.cell < 0) s.cell = this.tags.take(name)
+      else this.tags.rename(s.cell, name)
+    }
+    if (s.cell >= 0 && s.dist < NAME_FAR * NAME_FAR) this.tags.add(s.cell, s.x, s.y + NAME_UP, s.z)
+  }
+
+  /** Nearest N players within the preset's distance get a dressed avatar. */
+  private chooseDressed() {
+    const preset = quality.get()
+    const dressed = quality.dressedNow(this.now)
+    const maxDist = preset.avatarDistance * preset.avatarDistance
+    // building a rig is the costly part: at most one new avatar per second
+    let built = 0
+    const list = this.byDistance
+    list.length = 0
+    for (const s of this.tracked.values()) list.push(s)
+    list.sort((a, b) => a.dist - b.dist)
+    for (let i = 0; i < list.length; i++) {
+      const s = list[i]
+      const want = i < dressed && s.dist <= maxDist * 1.2
+      if (want && !s.avatar && built < 1) {
+        built++
+        s.avatar = new RemoteAvatar(s.root)
+        s.equipped = ''
+        s.proportions = ''
+        s.emote = ''
+      } else if (!want && s.avatar && (dressed === 0 || i >= dressed + 1 || s.dist > maxDist * 1.5)) {
+        // hysteresis: only undress when clearly out of range (a preset without avatars undresses everyone)
+        s.avatar.dispose()
+        s.avatar = null
+      }
+    }
+  }
+
+  /** Chat: bubble above the sender's head (keyed by Boxity account id). */
+  showChat(m: LegionChatMessage) {
+    const wanted = `legion_${m.userId}`
+    for (const s of this.tracked.values()) {
+      if (s.playerId === wanted || s.playerId === m.userId) {
+        boxity.attachBubble(THREE, s.root, m)
+        return
+      }
+    }
+  }
+
+  /** a world chat line over the speaker's head (session id; Boxity draws the bubble) */
+  showLine(sessionId: string, name: string, text: string) {
+    const s = this.tracked.get(sessionId)
+    if (!s) return
+    boxity.attachBubble(THREE, s.root, { userId: '', username: name, text, isGif: false, at: Date.now(), isLocalPlayer: false })
+  }
+
+  private remove(id: string, s: Tracked) {
+    s.avatar?.dispose()
+    this.tags.release(s.cell)
+    this.scene.remove(s.root)
+    this.tracked.delete(id)
+  }
+
   clear() {
-    this.smoothed.clear()
+    for (const [id, s] of this.tracked) this.remove(id, s)
     this.body.count = 0
     this.head.count = 0
+    this.tags.begin()
+    this.tags.end()
   }
 
   dispose() {
+    this.clear()
     this.body.parent?.remove(this.body)
     this.head.parent?.remove(this.head)
     this.body.dispose()
     this.head.dispose()
+    this.tags.dispose()
   }
 }
