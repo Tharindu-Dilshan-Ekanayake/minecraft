@@ -2673,13 +2673,18 @@ body:has(.chat.hidden) #tc-chat {
 body:has(.menu:not(.hidden), .options:not(.hidden)) .minimap {
   display: none;
 }
-/* phones in landscape: the minimap goes left of the map / inventory / menu buttons, smaller, so the
-   Use / Attack buttons below never cover it */
+/* phones in landscape: the minimap in the top right corner (smaller, clear of the Use / Attack buttons
+   below), and the chat / map / inventory / menu buttons in a row to its left. Without a minimap (turned
+   off, the Cinderlands, the Drift) the buttons take the corner again. */
 body.mobile:not(.portrait) .minimap {
   top: calc(10px + var(--safe-t));
-  right: calc(20px + var(--safe-r) + 3 * 46px * var(--tc) + 2 * 8px * var(--tc));
+  right: calc(12px + var(--safe-r));
 }
 body.mobile:not(.portrait) .minimap canvas {
   width: 88px;
   height: 88px;
+}
+body.mobile:not(.portrait):not(.realm-cinder):not(.realm-drift):has(.minimap:not(.hidden)) .tc-top {
+  /* the map (88 px + its 2 px border and 2 px frame each side) and a gap */
+  right: calc(12px + var(--safe-r) + 96px + 10px);
 }
