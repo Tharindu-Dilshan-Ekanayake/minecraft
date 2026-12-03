@@ -941,7 +941,9 @@ sound or music files (the font is the only downloaded asset).
   Nothing moves and nothing is drawn behind it: on the title the game renders no 3D scene and
   generates no terrain. Until the photo has decoded, a hill town painted in code at 480 x 270
   shows (about 25-60 ms once), and the photo fades in over it. The player's name badge sits in
-  the top-right corner. Favicon: `client/src/static/favicon.svg`.
+  the top-right corner. On a phone in landscape (a screen under 500 px high) the title packs in:
+  a smaller logo and slimmer buttons, centred, so every button shows down to 568 x 260 (and the
+  page scrolls rather than cut anything off). Favicon: `client/src/static/favicon.svg`.
   - Dev tool: `?titleworld=1` (development only, not in the production bundle) puts the live
     world back behind the menu, to re-take the photo (`node title-capture.mjs`-style screenshot of
     the canvas with `sweep: 0`).

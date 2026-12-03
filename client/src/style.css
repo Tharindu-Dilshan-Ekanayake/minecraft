@@ -2688,3 +2688,41 @@ body.mobile:not(.portrait):not(.realm-cinder):not(.realm-drift):has(.minimap:not
   /* the map (88 px + its 2 px border and 2 px frame each side) and a gap */
   right: calc(12px + var(--safe-r) + 96px + 10px);
 }
+
+/* ---- the title on a phone in landscape (a short screen): everything fits without scrolling ---- */
+@media (max-height: 500px) and (orientation: landscape) {
+  .menu.start {
+    box-sizing: border-box;
+    height: 100%;
+    padding: calc(10px + var(--safe-t)) 0 calc(28px + var(--safe-b));
+    justify-content: center;
+    /* too tall anyway: from the top and scroll (never cut off above) */
+    justify-content: safe center;
+    overflow-y: auto;
+  }
+  .menu.start .title-logo { margin: 0 0 12px; }
+  .menu.start .logo {
+    font-size: clamp(30px, 11vh, 54px);
+    text-shadow: 0 2px 0 #2c2c2c, 0 4px 0 #222, 0 6px 0 #161616, 0 10px 14px rgba(0, 0, 0, 0.45);
+  }
+  .menu.start .tagline { margin-top: 6px; padding: 3px 12px; font-size: 12px; }
+  .menu.start .button { padding: 5px 6px; margin-bottom: 7px; font-size: 1rem; }
+  .menu.start #play { padding: 8px 10px; font-size: 1.15rem; }
+  .menu.start .menu-row .button { margin-bottom: 0; }
+  .menu-foot { bottom: calc(6px + var(--safe-b)); font-size: 11px; }
+  /* the name badge: smaller, in the corner, clear of the logo */
+  .player-badge {
+    top: calc(8px + var(--safe-t));
+    right: calc(8px + var(--safe-r));
+    max-width: min(220px, 32vw);
+    padding: 4px 10px;
+    gap: 8px;
+    font-size: 0.8rem;
+  }
+  .player-badge .player-pfp { width: 24px; height: 24px; }
+}
+/* tiny landscape screens: no footer line under the buttons */
+@media (max-height: 290px) and (orientation: landscape) {
+  .menu-foot { display: none; }
+  .menu.start { padding-bottom: calc(8px + var(--safe-b)); }
+}
