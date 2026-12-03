@@ -421,6 +421,30 @@ body.title-photo .menu.start::after {
 .player-gems {
   color: #7fe0ff;
 }
+/* no picture: the first letter of the name */
+.player-initial {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  flex: none;
+  background: #4a6b2f;
+  color: #e8f5d0;
+  font-size: 1.1rem;
+}
+.player-initial.hidden { display: none; }
+/* a guest (no Bloxity account): a small mark after the name */
+.player-guest {
+  display: none;
+  padding: 1px 6px;
+  font-size: 0.7rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #d8d8d8;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+}
+.player-badge.guest .player-guest { display: inline-block; }
 
 /* ---- survival HUD ---- */
 .bag {

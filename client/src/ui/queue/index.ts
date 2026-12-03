@@ -158,7 +158,7 @@ export default class QueueManager {
         this.onMessage?.(`${this.name} is inactive (nobody played for 14 days): only its members can join.`)
         await this.stop(true)
       } else if (e instanceof ApiError && e.kind === 'signin') {
-        this.onMessage?.('Sign in to wait for a seat.')
+        this.onMessage?.('Sign in to Bloxity to wait for a seat.')
         await this.stop(true)
       } else {
         // server unreachable for a moment: keep the place, try again

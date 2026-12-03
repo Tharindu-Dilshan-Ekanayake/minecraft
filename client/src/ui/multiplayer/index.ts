@@ -3,8 +3,10 @@ import {
   ApiError,
   browseWorlds,
   displayName,
+  forgetWorld,
   myWorlds,
   parseWorldCode,
+  recentWorlds,
   roomWorlds,
   updateMyWorld,
   worldInfo,
@@ -18,6 +20,8 @@ const MAX_NAME = 32
 const REFRESH_MS = 10_000
 
 type Panel = 'list' | 'rename' | 'create' | 'code' | 'friends'
+/** a world this device played, as a guest sees it in My Worlds */
+type GuestWorld = WorldInfo & { at: number; invite?: string }
 type FriendRow = { name: string; world: (WorldInfo & { roomId: string }) | null }
 
 const ago = (t: number) => {
@@ -138,6 +142,8 @@ export default class MultiplayerScreen {
   private panel: Panel = 'list'
   private mine: MyWorld[] = []
   private browse: WorldInfo[] = []
+  /** a guest's worlds: the ones this device played (no account to keep them on) */
+  private guestWorlds: GuestWorld[] = []
   private maxOnline = 25
   private publicSeats = 20
   /** null = not signed in (no list kept for them) */
@@ -197,10 +203,11 @@ export default class MultiplayerScreen {
     this.sub.textContent = user
       ? `Signed in as ${user.displayName || user.username}: your worlds follow your account`
       : token
-        ? 'Playing as a guest: sign in to keep your worlds on every device'
-        : 'Not signed in: sign in to keep a list of your worlds and see friends'
-    const [mine, browse] = await Promise.allSettled([myWorlds(), browseWorlds()])
+        ? `Playing as ${boxity.guestName()}: sign in to Bloxity to keep your worlds on every device`
+        : `Playing as ${boxity.guestName()}: your worlds are kept on this device. Sign in to Bloxity to keep them everywhere and see friends`
+    const [mine, browse, guest] = await Promise.allSettled([myWorlds(), browseWorlds(), this.loadGuestWorlds()])
     if (gen !== this.generation) return
+    this.guestWorlds = guest.status === 'fulfilled' ? guest.value : []
     if (mine.status === 'fulfilled') {
       this.mine = mine.value.worlds
       this.maxOnline = mine.value.maxOnline
@@ -221,6 +228,14 @@ export default class MultiplayerScreen {
     this.loaded = true
     await this.updateContinue(gen)
     if (this.panel === 'list') this.renderList()
+  }
+
+  /** the worlds this device played, with their names and who is online (unknown ids are left out) */
+  private async loadGuestWorlds(): Promise<GuestWorld[]> {
+    const recent = recentWorlds()
+    if (!recent.length) return []
+    const info = new Map((await worldInfo(recent.map(w => w.worldId))).worlds.map(w => [w.worldId, w]))
+    return recent.filter(r => info.has(r.worldId)).map(r => ({ ...info.get(r.worldId)!, at: r.at, ...(r.invite ? { invite: r.invite } : {}) }))
   }
 
   /**
@@ -254,7 +269,9 @@ export default class MultiplayerScreen {
     }
     const mineInfo = this.mine.find(w => w.worldId === id)
     const name = displayName({ worldId: id, publicName: info?.publicName, nickname: mineInfo?.nickname })
-    this.continueTarget = { worldId: id }
+    // a private server a guest played: its code lets them back in
+    const code = this.signedIn ? undefined : recentWorlds().find(w => w.worldId === id)?.invite
+    this.continueTarget = code ? { worldId: id, invite: code } : { worldId: id }
     this.continueText = name
     this.continueBtn.textContent = `Continue: ${name} (${info?.online ?? 0}/${this.maxOnline})`
     this.continueBtn.disabled = this.joining
@@ -314,7 +331,7 @@ export default class MultiplayerScreen {
   }
 
   private why(e: unknown) {
-    if (e instanceof ApiError) return e.kind === 'signin' ? 'Sign in to do this' : e.kind === 'offline' ? 'Could not reach the server' : e.message
+    if (e instanceof ApiError) return e.kind === 'signin' ? 'Sign in to Bloxity to do this' : e.kind === 'offline' ? 'Could not reach the server' : e.message
     return 'Something went wrong'
   }
 
@@ -387,7 +404,11 @@ export default class MultiplayerScreen {
       return
     }
     if (this.tab === 'mine') {
-      if (!this.signedIn) return this.empty('Sign in to keep a list of the worlds you play. Continue still takes you back to your last world.')
+      if (!this.signedIn) {
+        if (!this.guestWorlds.length) return this.empty('No worlds on this device yet. Quick Play, Browse Worlds, create one, or join by code: the worlds you play show up here.')
+        for (const w of this.guestWorlds) this.list.appendChild(this.guestRow(w))
+        return
+      }
       if (!this.mine.length) return this.empty('No worlds yet. Browse Worlds, create one, or join a friend.')
       for (const w of this.mine) this.list.appendChild(this.myRow(w))
     } else {
@@ -502,6 +523,24 @@ export default class MultiplayerScreen {
         this.button(w.pinned ? 'Unpin' : 'Pin', () => void this.togglePin(w), 'mp-pin')
       ],
       w.pinned
+    )
+  }
+
+  /** a world a guest played on this device: Play, or take it off the list */
+  private guestRow(w: GuestWorld) {
+    const name = displayName(w)
+    const target: WorldTarget = w.invite ? { worldId: w.worldId, invite: w.invite } : { worldId: w.worldId }
+    return this.row(
+      name,
+      [this.idTag(w.worldId), this.online(w), `played ${ago(w.at)}`],
+      [
+        this.button('Play', () => void this.join(target, name), 'mp-play'),
+        this.button('Remove', () => {
+          forgetWorld(w.worldId)
+          this.guestWorlds = this.guestWorlds.filter(g => g.worldId !== w.worldId)
+          this.renderList()
+        }, 'mp-pin')
+      ]
     )
   }
 

@@ -66,6 +66,13 @@ const TERMINAL = 78.4
 const WALK = 4.317
 const SPRINT = 5.612
 const SNEAK = 1.31
+/** the longest physics step (s): longer frames run several */
+const MAX_STEP = 0.05
+/** how deep inside blocks the body must be to count as stuck (a brush against a wall is not) */
+const UNSTICK_INSET = 0.05
+/** small push-out distances tried first, shortest first, and their directions (up first) */
+const NUDGES = [0.06, 0.12, 0.2, 0.3, 0.45, 0.6]
+const NUDGE_DIRS = [[0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]] as const
 const FLY = 10.92
 const FLY_SPRINT = 21.6
 const REACH = 4.5
@@ -909,6 +916,7 @@ export default class Control {
       if ((this.digTimer -= dt) <= 0) {
         this.digTimer = 0.25
         this.audio.playDig(def.sound)
+        this.highlight.pulse()
       }
       // chips fly off the face being dug
       if ((this.chipTimer -= dt) <= 0) {
@@ -1161,10 +1169,24 @@ export default class Control {
     if (isCampfire(this.terrain.getBlock(Math.floor(b.x), Math.floor(b.y), Math.floor(b.z))) && fire > 0.5) this.survival.damage(1)
   }
 
-  /** stuck inside blocks (placed by someone else, loaded late): push out sideways, else up */
+  /**
+   * Really stuck inside blocks (placed by someone else, loaded late): push out the shortest way (a
+   * few centimetres up to half a block, sideways or up), else to a free cell beside, else up. A body
+   * touching a wall by a rounding error is not stuck (that used to teleport the player a block).
+   */
   private unstick() {
     const b = this.body
-    if (!boxBlocked(this.terrain, b.x, b.y, b.z)) return
+    const t = this.terrain
+    if (!boxBlocked(t, b.x, b.y, b.z, UNSTICK_INSET)) return
+    for (const d of NUDGES) {
+      for (const [dx, dy, dz] of NUDGE_DIRS) {
+        if (boxBlocked(t, b.x + dx * d, b.y + dy * d, b.z + dz * d)) continue
+        b.x += dx * d
+        b.y += dy * d
+        b.z += dz * d
+        return
+      }
+    }
     const y = Math.floor(b.y)
     const cx = Math.floor(b.x) + 0.5
     const cz = Math.floor(b.z) + 0.5
@@ -1188,7 +1210,11 @@ export default class Control {
 
   update = () => {
     const now = performance.now()
-    const dt = Math.min((now - this.lastTime) / 1000, 0.05)
+    // the whole frame's time (a long stall, a hidden tab: at most a quarter second); physics runs it in
+    // steps of at most 1/20 s, so a slow frame (a busy village, a weak phone) moves the player as far
+    // as fast frames do: no slow motion where the frame rate drops
+    const dt = Math.min((now - this.lastTime) / 1000, 0.25)
+    const steps = Math.max(1, Math.ceil(dt / MAX_STEP))
     this.lastTime = now
     if (!this.active || this.paused) return
     // wait until the chunks around the player are loaded
@@ -1225,9 +1251,11 @@ export default class Control {
       this.survival.tick(dt)
       return
     }
-    this.unstick()
-    this.updateBody(dt)
-    this.updateHazards(dt)
+    for (let i = 0; i < steps; i++) {
+      this.unstick()
+      this.updateBody(dt / steps)
+      this.updateHazards(dt / steps)
+    }
     this.updateTarget()
     this.updateMining(dt)
     this.updateUse(dt)

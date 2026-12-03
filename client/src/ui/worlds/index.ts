@@ -122,7 +122,7 @@ export default class WorldsScreen {
     if (!this.isOpen) return
     const scope = this.scope()
     const who = this.who()
-    this.subEl.textContent = who ? `${who}'s worlds, saved on this device` : 'Guest worlds, saved on this device (sign in to keep your own)'
+    this.subEl.textContent = who ? `${who}'s worlds, saved on this device` : 'Guest worlds, saved on this device (sign in to Bloxity to keep your own)'
     this.list.textContent = 'Loading...'
     const worlds = await this.saves.list(scope)
     // the account may have changed while loading: only the latest answer counts
