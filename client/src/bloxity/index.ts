@@ -20,8 +20,13 @@ export const GAME_SLUG = 'minebuild'
  * "not hosted on Boxity": the client then connects to a local dev server.
  * The game socket never goes to host.bloxity.io (the matchmaker hands out
  * endpoints); only the menu's HTTP API calls do (network/api.ts).
+ * The dev server (npm run dev) always plays on the local server (ws://<page host>:2567): there the
+ * SDK's matchmaker points at localhost and would only fail (404) and retry for a minute. The built
+ * game (deployed to Legion) uses the hosted server.
  */
-export const HOSTING_ID = 'minebuild'
+export const HOSTING_ID = import.meta.env.DEV ? '' : 'minebuild'
+/** where a guest's made-up name is kept (this device) */
+const GUEST_NAME_KEY = 'minebuild.guestName'
 
 export const SETTING_KEYS = [
   'master_volume',
@@ -193,15 +198,25 @@ class Boxity {
     }
   }
 
-  /** Only a game running OUTSIDE Boxity shows its own Log in button. */
-  async login() {
-    if (!this.sdk || this.isEmbedded()) return null
-    return this.sdk.auth.showAuthPopup()
-  }
-
-  logout() {
-    if (!this.sdk || this.isEmbedded()) return
-    this.sdk.auth.logout()
+  /**
+   * The name a player without a Bloxity account plays under: Boxity's guest name, else one made up
+   * once and kept on this device ("Guest 4821"). (The game has no sign in / out of its own: a player
+   * is signed in with their Bloxity account, or plays as a guest.)
+   */
+  guestName() {
+    const g = this.getGuest()
+    const name = g?.displayName || g?.username
+    if (name) return name
+    try {
+      let saved = localStorage.getItem(GUEST_NAME_KEY)
+      if (!saved) {
+        saved = `Guest ${1000 + Math.floor(Math.random() * 9000)}`
+        localStorage.setItem(GUEST_NAME_KEY, saved)
+      }
+      return saved
+    } catch {
+      return 'Guest'
+    }
   }
 
   getEquipped(): LegionEquipped {

@@ -147,5 +147,38 @@ export const parseWorldCode = (text: string): { worldId: string; invite?: string
   return m[2] ? { worldId: m[1], invite: m[2] } : { worldId: m[1] }
 }
 
+/** worlds this device played (newest first): a guest's My Worlds (no account to keep them on) */
+export type RecentWorld = { worldId: string; at: number; invite?: string }
+const RECENT_KEY = 'mc-recent-worlds'
+/** as many as the info call takes at once */
+const RECENT_MAX = 20
+
+export const recentWorlds = (): RecentWorld[] => {
+  try {
+    const list = JSON.parse(localStorage.getItem(RECENT_KEY) ?? '[]') as RecentWorld[]
+    return Array.isArray(list) ? list.filter(w => w && /^W\d{2,6}$/.test(w.worldId) && typeof w.at === 'number').slice(0, RECENT_MAX) : []
+  } catch {
+    return []
+  }
+}
+
+const saveRecent = (list: RecentWorld[]) => {
+  try {
+    localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, RECENT_MAX)))
+  } catch {
+    /* no storage */
+  }
+}
+
+/** a world joined on this device (a private server keeps its invite code: guests need it to come back) */
+export const rememberWorld = (worldId: string, invite?: string) => {
+  const old = recentWorlds().find(w => w.worldId === worldId)
+  const code = invite ?? old?.invite
+  saveRecent([{ worldId, at: Date.now(), ...(code ? { invite: code } : {}) }, ...recentWorlds().filter(w => w.worldId !== worldId)])
+}
+
+/** take a world off this device's list */
+export const forgetWorld = (worldId: string) => saveRecent(recentWorlds().filter(w => w.worldId !== worldId))
+
 /** what a world is called for this player: their private name, else its public name, else its id */
 export const displayName = (w: { worldId: string; publicName?: string; nickname?: string }) => w.nickname || w.publicName || w.worldId

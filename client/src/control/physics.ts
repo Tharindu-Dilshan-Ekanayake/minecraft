@@ -60,13 +60,17 @@ const collect = (w: BlockSource, x0: number, y0: number, z0: number, x1: number,
       }
 }
 
-/** any collision box overlapping the body box with feet at (x, y, z)? */
-export const boxBlocked = (w: BlockSource, x: number, y: number, z: number) => {
+/**
+ * any collision box overlapping the body box with feet at (x, y, z)? `inset` shrinks the body first:
+ * a body brushing a wall overlaps it by a rounding error, which is not being stuck in it
+ */
+export const boxBlocked = (w: BlockSource, x: number, y: number, z: number, inset = 0) => {
   collect(w, x - HW, y, z - HW, x + HW, y + H, z + HW)
+  const e = EPS + inset
   for (let k = 0; k < boxes.length; k += 6) {
-    if (boxes[k] >= x + HW - EPS || boxes[k + 3] <= x - HW + EPS) continue
-    if (boxes[k + 2] >= z + HW - EPS || boxes[k + 5] <= z - HW + EPS) continue
-    if (boxes[k + 1] >= y + H - EPS || boxes[k + 4] <= y + EPS) continue
+    if (boxes[k] >= x + HW - e || boxes[k + 3] <= x - HW + e) continue
+    if (boxes[k + 2] >= z + HW - e || boxes[k + 5] <= z - HW + e) continue
+    if (boxes[k + 1] >= y + H - e || boxes[k + 4] <= y + e) continue
     return true
   }
   return false
@@ -123,10 +127,13 @@ const moveFlat = (w: BlockSource, b: Body, delta: number, axis: 0 | 2, canStep: 
     if (delta > 0 && boxes[k + lo] >= px + HW - EPS) lim = boxes[k + lo] - (px + HW) - EPS
     else if (delta < 0 && boxes[k + lo + 3] <= px - HW + EPS) lim = boxes[k + lo + 3] - (px - HW) + EPS
     else continue
-    if (Math.abs(lim) >= Math.abs(delta)) continue
+    // farther than this move: not in the way. Signed, not by size: a body already touching the box
+    // (closer than EPS) gets a limit against the move, which backs it off to EPS; comparing sizes let
+    // it slip into the wall, and once inside, walls are not seen any more (stuck, then pushed out)
+    if (delta > 0 ? lim >= delta : lim <= delta) continue
     // the highest box in the way decides whether the body can step up
     if (boxes[k + 4] > top) top = boxes[k + 4]
-    if (Math.abs(lim) < Math.abs(d)) d = lim
+    if (delta > 0 ? lim < d : lim > d) d = lim
   }
   if (d === delta) {
     if (axis === 0) b.x += d

@@ -122,12 +122,21 @@ const handState: HandState = {
 // two render passes a frame (world, hand): the draw call / triangle counters cover both
 renderer.info.autoReset = false
 
-// bits fly off broken blocks (none on LOW; Options: Particles All / Fewer / OFF)
+// crumbs fall off broken blocks on every preset (HIGH 64, MEDIUM 48, LOW 32: one draw call, 2 triangles
+// each); sparks, hearts, splashes and motes on MEDIUM / HIGH only. Options: Particles All / Fewer / OFF
 const PARTICLE_SHARE = { all: 1, fewer: 0.4, off: 0 } as const
-const particles = new BlockParticles(scene, (x, y, z) => terrain.getBlock(x, y, z), () => {
-  const q = quality.get().name
-  return Math.round((q === 'LOW' ? 0 : q === 'MEDIUM' ? 8 : 14) * PARTICLE_SHARE[options.get().particles])
-})
+const particles = new BlockParticles(
+  scene,
+  (x, y, z) => terrain.getBlock(x, y, z),
+  () => {
+    const q = quality.get().name
+    return Math.round((q === 'LOW' ? 32 : q === 'MEDIUM' ? 48 : 64) * PARTICLE_SHARE[options.get().particles])
+  },
+  () => {
+    const q = quality.get().name
+    return Math.round((q === 'LOW' ? 0 : q === 'MEDIUM' ? 8 : 14) * PARTICLE_SHARE[options.get().particles])
+  }
+)
 control.onBroken = (x, y, z, id) => particles.burst(x, y, z, id)
 // chips fly off the face being dug
 control.onDig = (x, y, z, id, nx, ny, nz) => particles.chips(x, y, z, id, nx, ny, nz)

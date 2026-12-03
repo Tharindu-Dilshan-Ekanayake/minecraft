@@ -406,15 +406,14 @@ export default class UI {
     })
 
     // ---- Boxity auth: the ONE subscription drives the whole auth UI
-    const embedded = boxity.isEmbedded()
     boxity.onUser.on(user => {
-      this.renderPlayer(user, embedded)
+      this.renderPlayer(user)
       // signed in / out on the title screen: the world lists show that account's worlds
       void this.worldsScreen.refresh()
       void this.mpScreen.refresh()
     })
-    this.login?.addEventListener('click', () => void boxity.login())
-    this.logout?.addEventListener('click', () => boxity.logout())
+    // no Boxity at all (no SDK): no user event ever comes; the tag shows the guest name now
+    this.renderPlayer(boxity.getUser())
 
     // ---- Boxity menu "Reset Character": instant respawn at the spawn point
     boxity.onRespawn.on(() => {
@@ -718,8 +717,6 @@ export default class UI {
   multiplayer = document.querySelector('#multiplayer')
   privateBtn = document.querySelector('#private-server')
   addressEl = document.querySelector('#server-address')
-  login = document.querySelector('#login')
-  logout = document.querySelector('#logout')
 
   // player badge (Boxity identity)
   badge = document.querySelector('#player-badge')
@@ -877,7 +874,7 @@ export default class UI {
         : isBadInvite(e)
           ? ['That invite code is not valid (check it with the world creator)', 'Invalid Code']
           : isWorldFull(e)
-            ? ['That world is full. Sign in to wait for a seat.', 'World Full']
+            ? ['That world is full. Sign in to Bloxity to wait for a seat.', 'World Full']
             : isWorldInactive(e)
               ? ['That world is inactive (nobody played for 14 days): only its members can join', 'World Inactive']
               : isWorldPrivate(e)
@@ -1278,26 +1275,27 @@ export default class UI {
     !isMobile && this.control.control.lock()
   }
 
-  /** Auth UI from onUserChanged. Inside Boxity no Log in / Log out buttons. */
-  private renderPlayer(user: LegionUser | null, embedded: boolean) {
+  /**
+   * The name tag at the top right of the title screen (from onUserChanged): the Bloxity account's
+   * name and picture, or the guest name with a GUEST mark. There is no Log in / Log out: the game
+   * plays as whoever is signed in to Bloxity, else as a guest.
+   */
+  private renderPlayer(user: LegionUser | null) {
     const guest = user ? null : boxity.getGuest()
-    const name = user ? user.displayName || user.username : guest?.displayName || guest?.username
+    const name = user ? user.displayName || user.username : boxity.guestName()
     const pfp = user ? user.pfp : guest?.pfp
-
-    if (name) {
-      this.badge?.classList.remove('hidden')
-      this.badgeName && (this.badgeName.textContent = user ? name : `${name} (guest)`)
-      if (this.badgePfp) {
-        this.badgePfp.src = pfp || ''
-        this.badgePfp.classList.toggle('hidden', !pfp)
-      }
-    } else {
-      this.badge?.classList.add('hidden')
+    this.badge?.classList.remove('hidden')
+    this.badge?.classList.toggle('guest', !user)
+    this.badgeName && (this.badgeName.textContent = name)
+    if (this.badgePfp) {
+      this.badgePfp.src = pfp || ''
+      this.badgePfp.classList.toggle('hidden', !pfp)
     }
-
-    if (!embedded) {
-      this.login?.classList.toggle('hidden', !!user || this.playing)
-      this.logout?.classList.toggle('hidden', !user || this.playing)
+    // no picture: the name's first letter in its place
+    const initial = this.badge?.querySelector<HTMLElement>('#player-initial')
+    if (initial) {
+      initial.textContent = (name.replace(/^guest\s*/i, '')[0] || name[0] || '?').toUpperCase()
+      initial.classList.toggle('hidden', !!pfp)
     }
 
     if (user) {
@@ -1328,8 +1326,6 @@ export default class UI {
     this.multiplayer?.classList.add('hidden')
     this.privateBtn?.classList.add('hidden')
     this.refreshTitleButtons()
-    this.login?.classList.add('hidden')
-    this.logout?.classList.add('hidden')
     this.hotbar.setVisible(true)
     this.hud.setVisible(true)
     this.minimap.setShown(true)
@@ -1381,11 +1377,6 @@ export default class UI {
     this.hud.setVisible(false)
     this.crossHair.classList.add('hidden')
     this.refreshTitleButtons()
-    if (!boxity.isEmbedded()) {
-      const user = boxity.getUser()
-      this.login?.classList.toggle('hidden', !!user)
-      this.logout?.classList.toggle('hidden', !user)
-    }
     boxity.gameplayEnd()
     boxity.screen('menu')
   }

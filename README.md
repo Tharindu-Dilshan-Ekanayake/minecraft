@@ -58,17 +58,19 @@ id the client connects to `ws://<page host>:2567` (the local server above).
   above 3 blocks, regeneration when hunger is 18+, starvation down to half a heart.
 - Player physics follow Java: walk 4.3 blocks/s, sprint (hold Shift, or double-tap W) 5.6, sneak
   (C) 1.3
-  without falling off edges, 1.25-block jump.
+  without falling off edges, 1.25-block jump. The same speed at any frame rate: a slow frame (a busy
+  village, a weak phone) runs its physics in steps of at most 1/20 s instead of being cut short.
+  Walls hold exactly: a body touching one (closer than 1 mm) never slips into it, and only a body
+  really inside blocks (5 cm or more: a block placed on it) is pushed out, the shortest way first, so
+  walking along walls and jumping at ledges never jerks the player a block sideways or up.
 - Hold left-click to mine: the outline and the cracks fit the block's own shape (a slab, a torch, a
-  lantern). The cracks are pixel art on the block's own 16 x 16 grid: dark crack pixels grow out from
-  the middle over 10 stages, the pixels beside them darken a stage later and the face goes mottled
-  near the end; pieces chip off the face being dug (MEDIUM / HIGH). When it breaks the block is simply
-  gone and a shower of small flat squares, each a piece of its own texture (a grass block's top gives
-  green bits), drifts out, falls and heaps where it stood, thinning out within a second or two: 64 on
-  HIGH, 32 on MEDIUM, half that with Fewer particles, none on LOW. With them a cloud of dust in the
-  block's colour scatters out low along the ground, drifts up, swells and fades in about a second
-  (digging puffs a wisp now and then). One instanced draw for the pieces (2 triangles a piece, a pool
-  of 320), one more only while dust is in the air (a pool of 96). Break times use Java hardness and tool tiers;
+  lantern). Crack lines branch out from near the middle and grow with each stage (a dark line with a
+  faint light edge), swelling a little with each dig; a crumb or two chips off the face being dug.
+  When it breaks the block is simply gone and a shower of tiny crumbs (much smaller than the block you
+  pick up), each 3 x 3 pixels of its own texture (a grass block's top gives green bits), drifts out,
+  falls and heaps where it stood, thinning out within a second or two. On every graphics level: 64 on
+  HIGH, 48 on MEDIUM, 32 on LOW (half that with Fewer particles, none with Particles OFF); one instanced
+  draw, 2 triangles a crumb, a pool of 320. No dust. Break times use Java hardness and tool tiers;
   stone needs a wooden pickaxe, iron a stone one, gold and diamond an iron one. Drops fall as
   item entities that you pick up by walking over them.
 - `E` opens the inventory with 2x2 crafting; right-click a crafting table for 3x3 and a
@@ -993,7 +995,9 @@ Like the rest of the game's art, their textures and icons are original pixel art
   - **My Worlds**: every world you have played, pinned ones first (with a star), then by last
     played. Each row shows the name, the world id small under it (so friends can find the same
     world), the online count, a **member** tag, and when you last played (or visited), with
-    **Play**, **Rename** and **Pin**.
+    **Play**, **Rename** and **Pin**. A guest (no Bloxity account) gets the worlds this device
+    played instead (the last 20, kept in the browser, with a private server's invite code so they
+    can get back in), each with **Play** and **Remove**.
     Rename is private: only you see your name for a world ("TT"); everyone else still sees
     the public name. A world is shown as your name, else its public name, else its id.
   - **Browse Worlds**: worlds played in the last 14 days, most online first (full ones say so).

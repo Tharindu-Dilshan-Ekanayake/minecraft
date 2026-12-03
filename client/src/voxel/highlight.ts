@@ -1,9 +1,8 @@
 /**
  * Block selection outline + mining crack overlay (2 draw calls at most).
  * The outline and the cracks fit the block's own shape (a slab, a torch, a lantern on its stand), not
- * always the whole cell. The cracks are pixel art on the block's own 16 x 16 grid: dark crack pixels
- * that grow out from the middle in 10 stages, the pixels around them darkening a stage later, and the
- * whole face going mottled near the end. When the block breaks it is simply gone (its pieces are the
+ * always the whole cell. Crack lines branch out from near the middle and grow with each stage; they
+ * swell a little with each dig. When the block breaks it is simply gone (its pieces are the
  * particles'). The crack stages are drawn procedurally (no texture files).
  */
 import * as THREE from 'three'
@@ -11,79 +10,71 @@ import { COLLIDE_TOP, RENDER, RENDER_CROP, RENDER_CROSS, RENDER_LOW, RENDER_SHAP
 import { SHAPE_KIND, shapeBoxes } from '../../../server/src/sim/shapes.ts'
 
 const STAGES = 10
-/** how dark: a crack pixel, a pixel next to one, a mottled pixel (alpha of near-black) */
-const CRACK = 0.66
-const NEAR = 0.3
-const MOTTLE = 0.2
+/** a dig's pulse: how much the cracks swell, and how fast it settles (s) */
+const PULSE = 0.035
+const PULSE_TIME = 0.14
 
 /**
- * the crack stages (one 16 x 16 tile per stage, stacked): every pixel gets the stage it darkens at,
- * from crack paths that branch out from near the middle (deterministic), so each stage holds the last
+ * the crack stages: crack lines branch out from near the middle of the face (deterministic) and grow
+ * longer with each stage, more branches joining; a dark line with a faint light edge so it reads on
+ * dark and light blocks alike
  */
 const crackCanvas = () => {
   const c = document.createElement('canvas')
   c.width = 16
   c.height = 16 * STAGES
   const g = c.getContext('2d')!
-  let s = 7654321
+  let s = 1234567
   const rnd = () => {
     s = (s * 1103515245 + 12345) & 0x7fffffff
     return s / 0x7fffffff
   }
-  // the stage each pixel cracks at (STAGES: never)
-  const at = new Uint8Array(256).fill(STAGES)
-  let paths = 0
+  // each path: the pixels it walks through, and the stage it starts growing at
+  type Path = { px: [number, number][]; from: number }
+  const paths: Path[] = []
   const walk = (x: number, y: number, a: number, len: number, from: number) => {
-    paths++
+    const px: [number, number][] = []
     let fx = x + 0.5
     let fy = y + 0.5
     for (let k = 0; k < len; k++) {
-      a += (rnd() - 0.5) * 1.1
+      a += (rnd() - 0.5) * 0.9
       fx += Math.cos(a)
       fy += Math.sin(a)
       const ix = Math.floor(fx)
       const iy = Math.floor(fy)
       if (ix < 0 || iy < 0 || ix > 15 || iy > 15) break
-      const stage = Math.min(STAGES - 1, from + Math.floor((k / len) * (STAGES - from)))
-      const i = iy * 16 + ix
-      at[i] = Math.min(at[i], stage)
-      if (k > 0 && rnd() < 0.2 && paths < 34) walk(ix, iy, a + (rnd() < 0.5 ? 1 : -1) * (0.7 + rnd() * 0.7), 3 + Math.floor(rnd() * 5), Math.min(STAGES - 2, stage + 1))
+      px.push([ix, iy])
+      // a branch now and then, starting a little later
+      if (k > 1 && rnd() < 0.16 && paths.length < 22) walk(ix, iy, a + (rnd() < 0.5 ? 1 : -1) * (0.6 + rnd() * 0.6), 2 + Math.floor(rnd() * 5), from + 2 + Math.floor(rnd() * 3))
     }
+    paths.push({ px, from })
   }
   const cx = 7 + Math.floor(rnd() * 2)
   const cy = 7 + Math.floor(rnd() * 2)
-  at[cy * 16 + cx] = 0
-  const arms = 6
-  for (let i = 0; i < arms; i++) walk(cx, cy, (i / arms) * Math.PI * 2 + rnd() * 0.7, 7 + Math.floor(rnd() * 6), i % 3)
-  // the mottling: a random stage (late) for every pixel, nearer the cracks sooner
-  const mottle = new Uint8Array(256)
-  for (let i = 0; i < 256; i++) mottle[i] = 5 + Math.floor(rnd() * 9)
-  const img = g.createImageData(16, 16 * STAGES)
-  for (let stage = 0; stage < STAGES; stage++)
+  const arms = 5
+  for (let i = 0; i < arms; i++) walk(cx, cy, (i / arms) * Math.PI * 2 + rnd() * 0.8, 6 + Math.floor(rnd() * 5), i % 2)
+  for (let stage = 0; stage < STAGES; stage++) {
+    const y0 = stage * 16
+    const on = new Uint8Array(256)
+    for (const p of paths) {
+      // how far along this path has cracked by this stage
+      const grown = (stage - p.from + 1) / (STAGES - p.from)
+      const n = Math.ceil(Math.max(0, Math.min(1, grown)) * p.px.length)
+      for (let k = 0; k < n; k++) on[p.px[k][1] * 16 + p.px[k][0]] = 1
+    }
+    on[cy * 16 + cx] = 1
     for (let i = 0; i < 256; i++) {
+      if (!on[i]) continue
       const x = i & 15
       const y = i >> 4
-      let a = 0
-      if (at[i] <= stage) a = CRACK
-      else {
-        // next to a crack pixel that is a stage old
-        let near = false
-        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-          const nx = x + dx
-          const ny = y + dy
-          if (nx >= 0 && ny >= 0 && nx < 16 && ny < 16 && at[ny * 16 + nx] + 1 <= stage) near = true
-        }
-        if (near) a = NEAR
-        else if (mottle[i] <= stage) a = MOTTLE
-      }
-      if (!a) continue
-      const o = ((stage * 16 + y) * 16 + x) * 4
-      img.data[o] = 18
-      img.data[o + 1] = 14
-      img.data[o + 2] = 10
-      img.data[o + 3] = Math.round(a * 255)
+      // the light edge below / right of the crack (where no crack is)
+      g.fillStyle = 'rgba(255,255,255,0.16)'
+      if (x < 15 && !on[i + 1]) g.fillRect(x + 1, y0 + y, 1, 1)
+      if (y < 15 && !on[i + 16]) g.fillRect(x, y0 + y + 1, 1, 1)
     }
-  g.putImageData(img, 0, 0)
+    g.fillStyle = 'rgba(16,13,10,0.72)'
+    for (let i = 0; i < 256; i++) if (on[i]) g.fillRect(i & 15, y0 + (i >> 4), 1, 1)
+  }
   return c
 }
 
@@ -139,6 +130,7 @@ export default class BlockHighlight {
       new THREE.MeshBasicMaterial({
         map: tex,
         transparent: true,
+        opacity: 0.8,
         depthWrite: false,
         polygonOffset: true,
         polygonOffsetFactor: -1,
@@ -155,6 +147,7 @@ export default class BlockHighlight {
   crackTexture: THREE.CanvasTexture
   private key = ''
   private bounds: number[] = [0, 0, 0, 1, 1, 1]
+  private pulseAt = -1e9
 
   /** show the outline around block (x, y, z), or hide it (its bounds are worked out when it changes) */
   set(x: number, y: number, z: number, visible: boolean) {
@@ -178,6 +171,11 @@ export default class BlockHighlight {
     this.crack.updateMatrix()
   }
 
+  /** a dig: the cracks swell a little and settle */
+  pulse() {
+    this.pulseAt = performance.now()
+  }
+
   /** mining progress 0..1 (0 hides the cracks) */
   setProgress(p: number) {
     if (p <= 0 || !this.outline.visible) {
@@ -187,5 +185,10 @@ export default class BlockHighlight {
     const stage = Math.min(STAGES - 1, Math.floor(p * STAGES))
     this.crackTexture.offset.y = stage / STAGES
     this.crack.visible = true
+    const since = (performance.now() - this.pulseAt) / 1000
+    const k = since < PULSE_TIME ? 1 + PULSE * Math.sin((since / PULSE_TIME) * Math.PI) : 1
+    const b = this.bounds
+    this.crack.scale.set((b[3] - b[0] + 0.004) * k, (b[4] - b[1] + 0.004) * k, (b[5] - b[2] + 0.004) * k)
+    this.crack.updateMatrix()
   }
 }

@@ -6,7 +6,7 @@ import type { ChatLine } from '../../../server/src/sim/chat.ts'
 import RemotePlayers from './remotePlayers'
 import { boxity, HOSTING_ID } from '../bloxity'
 import { getBloxityEnv } from '../bloxity/env'
-import { localServerUrl } from './api'
+import { localServerUrl, rememberWorld } from './api'
 
 import type { InvOp, InvSnapshot } from '../../../server/src/sim/inventory.ts'
 
@@ -203,7 +203,7 @@ export default class Network {
     const t = this.target
     return {
       token: boxity.getToken() ?? undefined,
-      guestName: guest?.username,
+      guestName: guest?.username || boxity.guestName(),
       equipped: boxity.getEquipped(),
       proportions: boxity.getProportions(),
       ...(t.create ? { createWorld: true, publicName: t.publicName, ...(t.private ? { privateWorld: true } : {}) } : { worldId: t.worldId || defaultWorld(), ...(t.invite ? { invite: t.invite } : {}) }),
@@ -318,6 +318,8 @@ export default class Network {
           /* no storage */
         }
       }
+      // this device's list (a guest's My Worlds)
+      rememberWorld(w.world, invite)
     }
 
     const s = room.state

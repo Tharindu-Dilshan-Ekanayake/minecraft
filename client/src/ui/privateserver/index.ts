@@ -138,7 +138,7 @@ export default class PrivateServerScreen {
     const gen = this.generation
     if (!boxity.getToken()) {
       this.worlds = []
-      this.mine.innerHTML = `<div class="worlds-empty">Sign in to keep a list of your servers here. As a guest, note your server's address when you create it.</div>`
+      this.mine.innerHTML = `<div class="worlds-empty">Sign in to Bloxity to keep a list of your servers here. As a guest, note your server's address when you create it.</div>`
       return
     }
     if (!this.worlds.length) this.mine.innerHTML = `<div class="worlds-empty">Loading...</div>`
