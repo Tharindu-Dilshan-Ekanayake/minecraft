@@ -47,10 +47,13 @@ export default class Core {
     document.body.appendChild(this.renderer.domElement)
 
     // pixel ratio follows the quality preset (LOW = 1)
-    quality.onChange(p => {
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, p.dpr))
+    // and the adaptive resolution scale (a weak GPU draws fewer pixels, the page stretches them)
+    const pixels = () => {
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, quality.get().dpr) * quality.scale)
       this.renderer.setSize(window.innerWidth, window.innerHeight)
-    })
+    }
+    quality.onChange(pixels)
+    quality.onScale(pixels)
 
     window.addEventListener('resize', () => {
       this.renderer.setSize(window.innerWidth, window.innerHeight)

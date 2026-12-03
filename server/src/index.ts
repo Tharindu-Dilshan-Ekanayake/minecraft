@@ -6,12 +6,23 @@ import {
   createEndpoint
 } from 'colyseus'
 import { WorldRoom } from './rooms/WorldRoom.ts'
+import { menuEndpoints } from './api/menu.ts'
+import { statsEndpoints } from './api/stats.ts'
+import { checkContent, contentSummary } from './sim/checkContent.ts'
 import {
   BLOXITY_API_URL,
   BLOXITY_ENV,
   BLOXITY_GAME_SLUG,
   BLOXITY_WEBHOOK_SECRET
 } from './bloxity/env.ts'
+
+// content is data (sim/content): every recipe, drop and item reference must resolve, or nothing starts
+const contentProblems = checkContent()
+if (contentProblems.length) {
+  console.error(`[content] ${contentProblems.length} problem(s):\n  ${contentProblems.join('\n  ')}`)
+  process.exit(1)
+}
+console.log(`[content] ${contentSummary()}: all references check out`)
 
 const port = Number(process.env.PORT) || 2567
 
@@ -55,9 +66,12 @@ const webhook = createEndpoint(
 
 const server = defineServer({
   rooms: {
-    world: defineRoom(WorldRoom)
+    // 1 world = 1 room: joinOrCreate({ worldId }) joins that world's live room or opens it
+    world: defineRoom(WorldRoom).filterBy(['worldId'])
   },
-  routes: createRouter({ health, webhook })
+  // the multiplayer menu (My Worlds, Browse, rename, pin, Join Friend) reads the shared store over HTTP
+  // GET /api/stats answers only when STATS_KEY is set (load tests)
+  routes: createRouter({ health, webhook, ...menuEndpoints, ...statsEndpoints })
 })
 
 listen(server, port).then(() => {

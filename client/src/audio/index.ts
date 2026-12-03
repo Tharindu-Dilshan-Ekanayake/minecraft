@@ -1,83 +1,187 @@
 import * as THREE from 'three'
-import hal3 from './musics/hal3.ogg'
 import type { SoundGroup } from '../../../server/src/sim/blocks.ts'
-
-import grass1 from './blocks/grass1.ogg'
-import grass2 from './blocks/grass2.ogg'
-import grass3 from './blocks/grass3.ogg'
-import grass4 from './blocks/grass4.ogg'
-
-import sand1 from './blocks/sand1.ogg'
-import sand2 from './blocks/sand2.ogg'
-import sand3 from './blocks/sand3.ogg'
-import sand4 from './blocks/sand4.ogg'
-
-import stone1 from './blocks/stone1.ogg'
-import stone2 from './blocks/stone2.ogg'
-import stone3 from './blocks/stone3.ogg'
-import stone4 from './blocks/stone4.ogg'
-
-import dirt1 from './blocks/dirt1.ogg'
-import dirt2 from './blocks/dirt2.ogg'
-import dirt3 from './blocks/dirt3.ogg'
-import dirt4 from './blocks/dirt4.ogg'
-
-import tree1 from './blocks/tree1.ogg'
-import tree2 from './blocks/tree2.ogg'
-import tree3 from './blocks/tree3.ogg'
-import tree4 from './blocks/tree4.ogg'
-
-import leaf1 from './blocks/leaf1.ogg'
-import leaf2 from './blocks/leaf2.ogg'
-import leaf3 from './blocks/leaf3.ogg'
-import leaf4 from './blocks/leaf4.ogg'
 import { isMobile } from '../utils'
+import { Ambient, type Place } from './ambient'
+import { EFFECT_NAMES, makeEffect, type EffectName } from './effects'
+import { Music } from './music'
+import { VARIANTS, makeSound } from './sfx'
+import SynthWorker from './synth.worker?worker'
+import type { SynthJob, SynthRequest, SynthResult } from './synth.worker'
 
-const BGM_BASE = 0.1
+/**
+ * Game audio: original block sounds (sfx.ts) for breaking, placing, footsteps and digging, effect
+ * sounds (effects.ts: doors, pickups, clicks), the world's ambience (ambient.ts: birds, crickets, cave
+ * drips and wind) and generative music (music.ts). No audio files; everything is made in idle time.
+ * Browsers need a gesture first: the pointer-lock click on desktop, the first tap on phones.
+ */
+/** the old background track was mixed very quietly; the generated music matches its loudness */
+const MUSIC_BASE = 0.06
+const SFX_VOLUME = 0.15
+const STEP_VOLUME = 0.05
+const DIG_VOLUME = 0.07
+const EFFECT_VOLUME: Record<EffectName, number> = {
+  open: 0.2,
+  close: 0.22,
+  pop: 0.12,
+  click: 0.08,
+  hit: 0.22,
+  crit: 0.24,
+  munch: 0.16,
+  draw: 0.14,
+  shoot: 0.2,
+  thunk: 0.16,
+  block: 0.24,
+  equip: 0.14,
+  snap: 0.22,
+  hurt: 0.18,
+  moo: 0.2,
+  oink: 0.18,
+  baa: 0.16,
+  cluck: 0.14,
+  snort: 0.14,
+  bark: 0.2,
+  growl: 0.2,
+  groan: 0.2,
+  rattle: 0.16,
+  hiss: 0.22,
+  chitter: 0.15,
+  squelch: 0.18,
+  // content phase 8
+  xp: 0.1,
+  levelup: 0.2,
+  enchant: 0.2,
+  anvil: 0.18,
+  grind: 0.16,
+  fireball: 0.22,
+  splash: 0.2,
+  crackle: 0.14,
+  wail: 0.18,
+  // content phase 10
+  hmm: 0.16,
+  trade: 0.18,
+  deny: 0.16,
+  horn: 0.3,
+  fanfare: 0.22,
+  fangs: 0.22,
+  cackle: 0.16,
+  roar: 0.24,
+  grunt: 0.18,
+  // content phase 11
+  piston: 0.2,
+  launch: 0.18,
+  craft: 0.16,
+  fizz: 0.14,
+  // content phase 12
+  blink: 0.16,
+  shatter: 0.24,
+  brush: 0.14,
+}
+/** each creature's sound (by mob type); a hurt one sounds the same, higher */
+const MOB_SOUND: Record<number, EffectName> = { 0: 'groan', 1: 'rattle', 2: 'squelch', 3: 'moo', 4: 'oink', 5: 'baa', 6: 'cluck', 7: 'snort', 8: 'bark', 9: 'chitter', 10: 'squelch', 11: 'squelch', 12: 'groan', 13: 'rattle', 14: 'crackle', 15: 'wail', 16: 'squelch', 17: 'squelch', 18: 'groan', 19: 'hmm', 20: 'groan', 21: 'grunt', 22: 'grunt', 23: 'grunt', 24: 'cackle', 25: 'roar', 26: 'hmm', 30: 'blink', 31: 'roar', 32: 'groan' }
+/** creature sounds fade out over this distance (blocks) */
+const MOB_HEARING = 18
+// scratch
+const earPos = new THREE.Vector3()
+
+/** creature sounds (a third copy each: several creatures may call at once) */
+const MOB_SOUNDS = new Set<EffectName>(['moo', 'oink', 'baa', 'cluck', 'snort', 'bark', 'growl', 'groan', 'rattle', 'hiss', 'chitter', 'squelch', 'crackle', 'wail', 'hmm', 'grunt', 'cackle', 'roar'])
 
 export default class Audio {
   constructor(camera: THREE.PerspectiveCamera) {
-    if (isMobile) return
-
+    this.camera = camera
     const listener = new THREE.AudioListener()
-    const audioLoader = new THREE.AudioLoader()
     camera.add(listener)
     this.listener = listener
 
-    // load bgm
-    const bgm = new THREE.Audio(listener)
-    bgm.autoplay = false
-    this.bgm = bgm
-    audioLoader.load(hal3, buffer => {
-      bgm.setBuffer(buffer)
-      bgm.setVolume(BGM_BASE * this.musicVolume)
-      bgm.setLoop(true)
-      if (bgm.isPlaying) {
-        bgm.pause()
-        bgm.play()
-      }
-    })
+    this.music = new Music(listener.context, listener.getInput())
+    this.music.setVolume(MUSIC_BASE * this.musicVolume)
+    // block sounds, effects and the ambience go through one gain: the Sound Effects volume (Options)
+    this.sfx = listener.context.createGain()
+    this.sfx.connect(listener.getInput())
+    this.ambient = new Ambient(listener.context, this.sfx)
+    const route = (a: THREE.Audio) => {
+      a.gain.disconnect()
+      a.gain.connect(this.sfx)
+      return a
+    }
 
-    // play / pause bgm (audio is only unlocked by the pointer-lock click)
+    // play / pause music and ambience (audio is only unlocked by a gesture)
     document.addEventListener('pointerlockchange', () => this.syncBgm())
+    const unlock = () => {
+      const ctx = listener.context
+      if (ctx.state === 'suspended') void ctx.resume()
+      this.syncBgm()
+    }
+    window.addEventListener('pointerdown', unlock, { passive: true })
+    window.addEventListener('touchend', unlock, { passive: true })
 
-    // load sound effect
-    for (const types of this.sourceSet) {
-      const audios: THREE.Audio[] = []
-      for (const type of types) {
-        audioLoader.load(type, buffer => {
-          const audio = new THREE.Audio(listener!)
-          audio.setBuffer(buffer)
-          audio.setVolume(0.15)
-          audios.push(audio)
-        })
+    // block sounds (4 variants per group, for breaking / placing and, quieter, for steps and digging)
+    // and the effects: made in a worker (plain sample math), each installed as it arrives
+    this.soundSet = this.groups.map(() => [])
+    this.stepSet = this.groups.map(() => [])
+    const installSound = (g: number, buffer: AudioBuffer) => {
+      const audio = route(new THREE.Audio(listener))
+      audio.setBuffer(buffer)
+      audio.setVolume(SFX_VOLUME)
+      this.soundSet[g].push(audio)
+      const step = route(new THREE.Audio(listener))
+      step.setBuffer(buffer)
+      step.setVolume(STEP_VOLUME)
+      this.stepSet[g].push(step)
+    }
+    const installEffect = (name: EffectName, buffer: AudioBuffer) => {
+      this.effects[name] = (MOB_SOUNDS.has(name) ? [0, 1, 2] : [0, 1]).map(() => {
+        const a = route(new THREE.Audio(listener))
+        a.setBuffer(buffer)
+        a.setVolume(EFFECT_VOLUME[name])
+        return a
+      })
+    }
+    const jobs: SynthJob[] = []
+    this.groups.forEach((group, g) => {
+      for (let v = 0; v < VARIANTS; v++) jobs.push({ id: g * VARIANTS + v, kind: 'sound', group, variant: v })
+    })
+    EFFECT_NAMES.forEach((name, i) => jobs.push({ id: this.groups.length * VARIANTS + i, kind: 'effect', name }))
+    const install = (job: SynthJob, buffer: AudioBuffer) => {
+      if (job.kind === 'sound') installSound(this.groups.indexOf(job.group), buffer)
+      else installEffect(job.name, buffer)
+    }
+    const ctx = listener.context
+    let worker: Worker | null = null
+    try {
+      worker = new SynthWorker()
+    } catch {
+      worker = null
+    }
+    if (worker) {
+      worker.onmessage = (e: MessageEvent<SynthResult>) => {
+        const job = jobs[e.data.id]
+        const buffer = ctx.createBuffer(1, e.data.samples.length, ctx.sampleRate)
+        buffer.copyToChannel(e.data.samples, 0)
+        install(job, buffer)
+        if (e.data.id === jobs.length - 1) worker?.terminate()
       }
-      this.soundSet.push(audios)
+      worker.postMessage({ sampleRate: ctx.sampleRate, jobs } satisfies SynthRequest)
+    } else {
+      // no workers: one small buffer per idle slot on the main thread
+      const idle = (fn: () => void) =>
+        typeof requestIdleCallback === 'function' ? requestIdleCallback(fn, { timeout: 2000 }) : setTimeout(fn, 50)
+      const next = (i: number) => {
+        const job = jobs[i]
+        if (!job) return
+        install(job, job.kind === 'sound' ? makeSound(ctx, job.group, job.variant) : makeEffect(ctx, job.name))
+        idle(() => next(i + 1))
+      }
+      idle(() => next(0))
     }
   }
 
-  listener: THREE.AudioListener | null = null
-  bgm: THREE.Audio | null = null
+  listener: THREE.AudioListener
+  camera: THREE.PerspectiveCamera
+  music: Music
+  ambient: Ambient
+  /** the Sound Effects volume: block sounds, effects, creatures and the ambience */
+  private sfx: GainNode
 
   /** music slider in the game's own settings (0 = off) */
   disabled = false
@@ -86,29 +190,40 @@ export default class Audio {
   musicVolume = 0.8
   /** true during Boxity ad breaks: everything muted */
   muted = false
+  /** the player is in a world (not in the menus) */
+  playing = false
 
   // one sound set per block sound group (see server/src/sim/blocks.ts)
   groups: SoundGroup[] = ['grass', 'sand', 'wood', 'leaf', 'dirt', 'stone', 'glass']
-  sourceSet = [
-    [grass1, grass2, grass3, grass4],
-    [sand1, sand2, sand3, sand4],
-    [tree1, tree2, tree3, tree4],
-    [leaf1, leaf2, leaf3, leaf4],
-    [dirt1, dirt2, dirt3, dirt4],
-    [stone1, stone2, stone3, stone4],
-    [stone1, stone2, stone3, stone4]
-  ]
 
   soundSet: THREE.Audio[][] = []
+  stepSet: THREE.Audio[][] = []
+  effects: Partial<Record<EffectName, THREE.Audio[]>> = {}
 
   index = 0
+  private stepIndex = 0
 
   private syncBgm() {
-    const bgm = this.bgm
-    if (!bgm) return
-    const wantPlaying = !!document.pointerLockElement && !this.disabled && !this.muted
-    if (wantPlaying && !bgm.isPlaying && bgm.buffer) bgm.play()
-    else if (!wantPlaying && bgm.isPlaying) bgm.pause()
+    // desktop: while the game holds the pointer; phones: while in a world
+    const inGame = this.playing && (isMobile || !!document.pointerLockElement)
+    const ctx = this.listener.context
+    if (inGame && !this.muted && ctx.state === 'suspended') void ctx.resume()
+    if (inGame && !this.disabled && !this.muted) this.music.start()
+    else this.music.stop()
+    if (inGame && !this.muted) this.ambient.start()
+    else this.ambient.stop()
+  }
+
+  /** in a world or in the menus (the UI tells it) */
+  setPlaying(playing: boolean) {
+    if (playing === this.playing) return
+    this.playing = playing
+    this.syncBgm()
+  }
+
+  /** where the player is: the ambience follows (birds by day, crickets at night, caves) */
+  setPlace(place: Place) {
+    this.ambient.setPlace(place)
   }
 
   setMasterVolume(v: number) {
@@ -118,7 +233,12 @@ export default class Audio {
 
   setMusicVolume(v: number) {
     this.musicVolume = Math.max(0, Math.min(1, v))
-    this.bgm?.setVolume(BGM_BASE * this.musicVolume)
+    this.music.setVolume(MUSIC_BASE * this.musicVolume)
+  }
+
+  /** the Sound Effects volume (0..1) */
+  setEffectsVolume(v: number) {
+    this.sfx.gain.value = Math.max(0, Math.min(1, v))
   }
 
   /** ad break: mute everything; restore afterwards */
@@ -134,14 +254,61 @@ export default class Audio {
   }
 
   private applyMaster() {
-    this.listener?.setMasterVolume(this.muted ? 0 : this.masterVolume)
+    this.listener.setMasterVolume(this.muted ? 0 : this.masterVolume)
   }
 
   playSound(group: SoundGroup) {
-    if (this.disabled || this.muted || isMobile) return
+    if (this.muted) return
     this.index = (this.index + 1) & 3
     const set = this.soundSet[this.groups.indexOf(group)]
-    const sound = set?.[this.index]
+    const sound = set?.[this.index % (set.length || 1)]
     if (sound && !sound.isPlaying) sound.play()
+  }
+
+  /** a footstep (quiet, a little different each time) */
+  playStep(group: SoundGroup, volume = STEP_VOLUME) {
+    if (this.muted) return
+    this.stepIndex = (this.stepIndex + 1) & 3
+    const set = this.stepSet[this.groups.indexOf(group)]
+    const sound = set?.[this.stepIndex % (set.length || 1)]
+    if (!sound || sound.isPlaying) return
+    sound.setVolume(volume)
+    // the detune applies when it starts (setDetune needs a playing source)
+    sound.detune = (Math.random() - 0.5) * 300
+    sound.play()
+  }
+
+  /** a tick while digging at a block */
+  playDig(group: SoundGroup) {
+    this.playStep(group, DIG_VOLUME)
+  }
+
+  /**
+   * A creature's sound at (x, y, z): quieter with distance (silent beyond MOB_HEARING), a little
+   * different each time; hurt ones higher, a boomer's fuse hisses.
+   */
+  playMobSound(type: number, kind: 'idle' | 'hurt' | 'fuse', x: number, y: number, z: number) {
+    if (this.muted || !this.playing) return
+    const name: EffectName | undefined = kind === 'fuse' ? 'hiss' : type === 8 && kind === 'hurt' ? 'growl' : MOB_SOUND[type]
+    if (!name) return
+    this.camera.getWorldPosition(earPos)
+    const d = Math.hypot(x - earPos.x, y - earPos.y, z - earPos.z)
+    if (d > MOB_HEARING) return
+    const sound = this.effects[name]?.find(a => !a.isPlaying)
+    if (!sound) return
+    const near = 1 - d / MOB_HEARING
+    sound.setVolume(EFFECT_VOLUME[name] * near * near * (kind === 'hurt' ? 1.2 : 1))
+    sound.detune = (kind === 'hurt' ? 350 : 0) + (Math.random() - 0.5) * 240
+    sound.play()
+  }
+
+  /** play a short effect; detune in cents (experience orbs chime at random pitches) */
+  playEffect(name: EffectName, detune = 0) {
+    if (this.muted) return
+    const list = this.effects[name]
+    const sound = list?.find(a => !a.isPlaying)
+    if (!sound) return
+    sound.detune = detune
+    sound.play()
   }
 }

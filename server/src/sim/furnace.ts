@@ -1,10 +1,16 @@
 /**
  * Furnaces (block entities) shared by the server and single player.
  * Java timings: 10 s per item, coal lasts 80 s (8 items), planks / logs 15 s.
+ *
+ * Kinds (content phase 5): a smoker cooks only food, twice as fast; a blast furnace smelts only ores
+ * and raw metal, twice as fast; a campfire cooks food slowly (30 s) without fuel, up to 4 at once,
+ * and drops what it cooked. Every furnace remembers its kind (saved with it).
  */
-import { TOOLS } from './blocks.ts'
+import { ITEM_REGISTRY, SMELTING_RECIPES, resolveIngredient } from './content/index.ts'
+import { BACKPACK, isKnownItem, maxStackOf } from './items.ts'
 
 export type Stack = { id: string; count: number }
+export type FurnaceKind = 'furnace' | 'smoker' | 'blast' | 'campfire'
 export type FurnaceSlot = 'input' | 'fuel' | 'output'
 export type FurnaceData = {
   input: Stack | null
@@ -15,49 +21,58 @@ export type FurnaceData = {
   burnMax: number
   /** seconds into smelting the current item */
   cook: number
+  /** furnace (default), smoker, blast furnace or campfire */
+  kind?: FurnaceKind
+  /** experience earned by what it smelted, paid when someone takes the output */
+  xp?: number
 }
 
 export const COOK_TIME = 10
 
-export const SMELTING: Record<string, Stack> = {
-  iron_ore: { id: 'iron_ingot', count: 1 },
-  gold_ore: { id: 'gold_ingot', count: 1 },
-  sand: { id: 'glass', count: 1 },
-  cobblestone: { id: 'stone', count: 1 },
-  oak_log: { id: 'charcoal', count: 1 },
-  birch_log: { id: 'charcoal', count: 1 },
-  spruce_log: { id: 'charcoal', count: 1 },
-  beef: { id: 'cooked_beef', count: 1 },
-  porkchop: { id: 'cooked_porkchop', count: 1 },
-  mutton: { id: 'cooked_mutton', count: 1 }
+/** input item -> what it smelts into (smelting recipes, content/data/recipes.ts) */
+export const SMELTING: Record<string, Stack> = {}
+/** input item -> seconds per item when its recipe says (else COOK_TIME) */
+const SMELT_SECONDS: Record<string, number> = {}
+for (const r of SMELTING_RECIPES) {
+  for (const id of resolveIngredient(r.input)) {
+    SMELTING[id] = { id: r.result.item, count: r.result.count ?? 1 }
+    if (r.seconds) SMELT_SECONDS[id] = r.seconds
+  }
 }
+export const smeltSeconds = (inputId: string) => SMELT_SECONDS[inputId] ?? COOK_TIME
 
-export const FUEL: Record<string, number> = {
-  coal: 80,
-  charcoal: 80,
-  coal_block: 800,
-  oak_log: 15,
-  birch_log: 15,
-  spruce_log: 15,
-  oak_planks: 15,
-  birch_planks: 15,
-  spruce_planks: 15,
-  crafting_table: 15,
-  stick: 5,
-  wooden_pickaxe: 10,
-  wooden_axe: 10,
-  wooden_shovel: 10,
-  wooden_sword: 10
-}
+/** experience per item smelted: the recipe's, else food 0.35, metal ingots 0.7 (gold 1), the rest 0.1 */
+export const SMELT_XP: Record<string, number> = {}
+for (const r of SMELTING_RECIPES)
+  for (const id of resolveIngredient(r.input)) {
+    const out = r.result.item
+    SMELT_XP[id] = r.xp ?? (ITEM_REGISTRY.get(out)?.food ? 0.35 : out === 'gold_ingot' ? 1 : out.endsWith('_ingot') ? 0.7 : 0.1)
+  }
 
-const ITEM_RE = /^[a-z_]{1,32}$/
-export const maxStackOf = (id: string) => (TOOLS[id] ? 1 : 64)
+/** how fast each kind works (a campfire takes 30 s per item) */
+export const KIND_SPEED: Record<FurnaceKind, number> = { furnace: 1, smoker: 2, blast: 2, campfire: 1 / 3 }
+/** a campfire holds this many items at once */
+export const CAMPFIRE_ITEMS = 4
+/** inputs whose result is food (smokers and campfires cook these), and ores / raw metal (blast furnaces) */
+const FOOD_INPUT = new Set(Object.keys(SMELTING).filter(id => ITEM_REGISTRY.get(SMELTING[id].id)?.food))
+const ORE_INPUT = new Set(Object.keys(SMELTING).filter(id => id.endsWith('_ore') || id.startsWith('raw_')))
+/** does a furnace of this kind smelt this item? */
+export const smeltsIn = (kind: FurnaceKind, inputId: string) =>
+  !!SMELTING[inputId] && (kind === 'furnace' || (kind === 'blast' ? ORE_INPUT.has(inputId) : FOOD_INPUT.has(inputId)))
+/** seconds one item takes in a furnace of this kind */
+export const cookSeconds = (kind: FurnaceKind, inputId: string) => smeltSeconds(inputId) / KIND_SPEED[kind]
+const KINDS = new Set<FurnaceKind>(['furnace', 'smoker', 'blast', 'campfire'])
+
+/** item -> seconds it burns (item data) */
+export const FUEL: Record<string, number> = Object.fromEntries([...ITEM_REGISTRY.values()].filter(i => i.fuel).map(i => [i.id, i.fuel!]))
+
+export { maxStackOf }
 
 /** clean up a stack that came from a client */
 export const sanitizeStack = (s: unknown): Stack | null => {
   if (!s || typeof s !== 'object') return null
   const { id, count } = s as { id?: unknown; count?: unknown }
-  if (typeof id !== 'string' || !ITEM_RE.test(id)) return null
+  if (!isKnownItem(id)) return null
   if (typeof count !== 'number' || !Number.isInteger(count) || count < 1) return null
   return { id, count: Math.min(count, maxStackOf(id)) }
 }
@@ -70,15 +85,18 @@ export class FurnaceStore {
   onLit: ((key: string, lit: boolean) => void) | null = null
   /** contents or progress changed (server mirrors it to clients) */
   onChange: ((key: string, data: FurnaceData | null) => void) | null = null
+  /** a campfire finished cooking an item: it pops out (the session spawns it) */
+  onDrop: ((key: string, stack: Stack) => void) | null = null
 
   get(key: string) {
     return this.furnaces.get(key) ?? null
   }
 
-  ensure(key: string) {
+  ensure(key: string, kind: FurnaceKind = 'furnace') {
     let f = this.furnaces.get(key)
     if (!f) {
       f = empty()
+      if (kind !== 'furnace') f.kind = kind
       this.furnaces.set(key, f)
       this.onChange?.(key, f)
     }
@@ -112,8 +130,9 @@ export class FurnaceStore {
       return cursor
     }
     const current = f[slot]
-    // the fuel slot only takes fuel
+    // the fuel slot only takes fuel; backpacks never go in (their contents travel with the stack)
     if (slot === 'fuel' && cursor && !FUEL[cursor.id]) return cursor
+    if (cursor && cursor.id === BACKPACK) return cursor
     if (!cursor) {
       if (!current) return null
       if (right) {
@@ -150,21 +169,36 @@ export class FurnaceStore {
   /** shift-click from the inventory: smeltables go in, fuel goes to fuel; returns the leftover */
   insert(key: string, stackIn: Stack): Stack | null {
     const f = this.ensure(key)
+    const kind = f.kind ?? 'furnace'
     const stack = { ...stackIn }
-    const slot: FurnaceSlot | null = SMELTING[stack.id] ? 'input' : FUEL[stack.id] ? 'fuel' : null
+    const slot: FurnaceSlot | null = smeltsIn(kind, stack.id) ? 'input' : kind !== 'campfire' && FUEL[stack.id] ? 'fuel' : null
     if (!slot) return stack
+    // a campfire holds 4 items
+    const cap = kind === 'campfire' && slot === 'input' ? CAMPFIRE_ITEMS : maxStackOf(stack.id)
     const current = f[slot]
     if (!current) {
-      f[slot] = stack
+      const n = Math.min(stack.count, cap)
+      f[slot] = { id: stack.id, count: n }
+      stack.count -= n
       this.onChange?.(key, f)
-      return null
+      return stack.count > 0 ? stack : null
     }
     if (current.id !== stack.id) return stack
-    const n = Math.min(stack.count, maxStackOf(stack.id) - current.count)
+    const n = Math.max(0, Math.min(stack.count, cap - current.count))
     current.count += n
     stack.count -= n
     this.onChange?.(key, f)
     return stack.count > 0 ? stack : null
+  }
+
+  /** the experience earned so far, paid out (whole points; a fraction is a chance of one more) */
+  takeXp(key: string, random: () => number = Math.random) {
+    const f = this.furnaces.get(key)
+    if (!f?.xp) return 0
+    const whole = Math.floor(f.xp)
+    const n = whole + (random() < f.xp - whole ? 1 : 0)
+    f.xp = 0
+    return n
   }
 
   /** shift-click on a furnace slot: take the whole stack */
@@ -177,26 +211,48 @@ export class FurnaceStore {
     return s
   }
 
+  /** put a stack back into a slot that a take emptied (inventory was full) */
+  putBack(key: string, slot: FurnaceSlot, stack: Stack) {
+    const f = this.furnaces.get(key)
+    if (!f) return
+    const cur = f[slot]
+    if (!cur) f[slot] = stack
+    else if (cur.id === stack.id) cur.count = Math.min(maxStackOf(cur.id), cur.count + stack.count)
+    this.onChange?.(key, f)
+  }
+
   tick(dt: number) {
     for (const [key, f] of this.furnaces) {
-      const recipe = f.input ? SMELTING[f.input.id] : undefined
-      const canSmelt = !!recipe && (!f.output || (f.output.id === recipe.id && f.output.count + recipe.count <= maxStackOf(recipe.id)))
+      const kind = f.kind ?? 'furnace'
+      // a campfire burns without fuel and drops what it cooks (no output slot to fill up)
+      const campfire = kind === 'campfire'
+      const recipe = f.input && smeltsIn(kind, f.input.id) ? SMELTING[f.input.id] : undefined
+      const canSmelt = !!recipe && (campfire || !f.output || (f.output.id === recipe.id && f.output.count + recipe.count <= maxStackOf(recipe.id)))
       const wasLit = f.burn > 0
       const before = f.cook
-      if (f.burn > 0) f.burn = Math.max(0, f.burn - dt)
-      if (f.burn <= 0 && canSmelt && f.fuel && FUEL[f.fuel.id]) {
-        f.burnMax = FUEL[f.fuel.id]
-        f.burn = f.burnMax
-        f.fuel.count--
-        if (f.fuel.count <= 0) f.fuel = null
+      if (!campfire) {
+        if (f.burn > 0) f.burn = Math.max(0, f.burn - dt)
+        if (f.burn <= 0 && canSmelt && f.fuel && FUEL[f.fuel.id]) {
+          f.burnMax = FUEL[f.fuel.id]
+          f.burn = f.burnMax
+          f.fuel.count--
+          if (f.fuel.count <= 0) f.fuel = null
+        }
       }
-      if (f.burn > 0 && canSmelt && recipe) {
-        f.cook += dt
-        if (f.cook >= COOK_TIME) {
+      if ((campfire || f.burn > 0) && canSmelt && recipe) {
+        f.cook += dt * KIND_SPEED[kind]
+        if (f.cook >= smeltSeconds(f.input!.id)) {
           f.cook = 0
-          f.output = f.output ? { id: f.output.id, count: f.output.count + recipe.count } : { ...recipe }
-          f.input!.count--
-          if (f.input!.count <= 0) f.input = null
+          if (campfire) {
+            // everything on a campfire cooks together
+            this.onDrop?.(key, { id: recipe.id, count: recipe.count * f.input!.count })
+            f.input = null
+          } else {
+            f.output = f.output ? { id: f.output.id, count: f.output.count + recipe.count } : { ...recipe }
+            f.xp = Math.min(10_000, (f.xp ?? 0) + (SMELT_XP[f.input!.id] ?? 0.1))
+            f.input!.count--
+            if (f.input!.count <= 0) f.input = null
+          }
         }
       } else if (!canSmelt) {
         f.cook = 0
@@ -204,7 +260,7 @@ export class FurnaceStore {
         f.cook = Math.max(0, f.cook - 2 * dt)
       }
       const lit = f.burn > 0
-      if (lit !== wasLit) this.onLit?.(key, lit)
+      if (lit !== wasLit && !campfire) this.onLit?.(key, lit)
       if (lit || wasLit || f.cook !== before) this.onChange?.(key, f)
     }
   }
@@ -225,7 +281,9 @@ export class FurnaceStore {
         output: sanitizeStack(d.output),
         burn: Number(d.burn) || 0,
         burnMax: Number(d.burnMax) || 0,
-        cook: Number(d.cook) || 0
+        ...(Number(d.xp) > 0 ? { xp: Math.min(10_000, Number(d.xp)) } : {}),
+        cook: Number(d.cook) || 0,
+        ...(d.kind && d.kind !== 'furnace' && KINDS.has(d.kind) ? { kind: d.kind } : {})
       })
     }
   }

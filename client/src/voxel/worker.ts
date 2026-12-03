@@ -2,18 +2,22 @@
  * Terrain worker: generates chunk data (shared world generator) and builds
  * chunk meshes (mesher.ts) off the main thread.
  *
- * Main -> worker: init {seed, gen}, centre {cx, cz},
- *   want {chunks: [{cx, cz, mesh, edits}]}, drop {keys}, edit {x, y, z, id}
+ * Main -> worker: init {seed, gen, version, cut, grass, lod}, centre {cx, cz},
+ *   want {chunks: [{cx, cz, mesh, edits}]}, drop {keys}, edit {x, y, z, id}, grass {show}, flowers {on}, lod {chunks}
  * Worker -> main: data {cx, cz, data}, mesh {cx, cz, opaque, water, minY, maxY}
  */
 import { generateChunk } from '../../../server/src/sim/worldgen.ts'
 import { CHUNK_VOLUME, chunkKey, blockIndex } from '../../../server/src/sim/voxel.ts'
 import { CHUNK } from '../../../server/src/sim/constants.ts'
-import { meshChunk, type MeshArrays } from './mesher'
+import { meshChunk, setCutoutTiles, setHideGrass, shapeOf, type MeshArrays } from './mesher'
+import { sectionVisibility } from './sections'
 
 type Want = { cx: number; cz: number; mesh: boolean }
 type Msg =
-  | { type: 'init'; seed: number; gen: number }
+  | { type: 'init'; seed: number; gen: number; version: number; cut?: Uint8Array; grass?: boolean; flowers?: boolean; lod?: number }
+  | { type: 'grass'; show: boolean }
+  | { type: 'flowers'; on: boolean }
+  | { type: 'lod'; chunks: number }
   | { type: 'centre'; cx: number; cz: number }
   | { type: 'want'; chunks: { cx: number; cz: number; mesh: boolean; edits: [number, number][] }[] }
   | { type: 'drop'; keys: number[] }
@@ -22,14 +26,56 @@ type Msg =
 const APRON = 8
 let seed = 0
 let gen = 0
-const data = new Map<number, Uint8Array>()
+/** world generation options: its generation version (1: worlds made before content phase 7) */
+let genOptions = { version: 1 }
+const data = new Map<number, Uint16Array>()
 const wanted = new Map<number, Want>()
 const meshed = new Set<number>()
 const dirty = new Set<number>()
+/**
+ * A chunk remeshed this recently (ms) waits before it is remeshed again for an edit: circuits change
+ * blocks every step (0.1 s: wires, then lamps, torches...), and each remesh costs the game thread a
+ * region merge and upload. The first edit still shows at once; the rest of a burst comes in one.
+ */
+const REMESH_GAP_MS = 150
+const lastMeshed = new Map<number, number>()
+let wakeTimer: ReturnType<typeof setTimeout> | 0 = 0
 const pendingEdits = new Map<number, [number, number][]>()
 let centreX = 0
 let centreZ = 0
 let scheduled = false
+/**
+ * far meshes (LOD, mesher.ts) from this many chunks away (the quality preset). A chunk turns far at
+ * lod + 1 chunks and near again under lod: walking to and fro over a chunk border remeshes nothing.
+ */
+let lod = 99
+const farChunks = new Set<number>()
+const wantsFar = (key: number, w: Want) => {
+  const d = dist(w)
+  if (!meshed.has(key)) return d >= lod * lod
+  return farChunks.has(key) ? d >= lod * lod : d >= (lod + 1) * (lod + 1)
+}
+/**
+ * 3D flowers (quality MEDIUM / HIGH) only within FLOWER_NEAR chunks: past that they look the same
+ * flat, and a hilly view on HIGH at 8 chunks went from 246k to 286k triangles with every flower 3D.
+ * The same give as the far meshes: 3D under FLOWER_NEAR, flat again from FLOWER_NEAR + 1.
+ */
+const FLOWER_NEAR = 3
+let flowersOn = false
+const flowerChunks = new Set<number>()
+const wants3d = (key: number, w: Want) => {
+  if (!flowersOn) return false
+  const d = dist(w)
+  if (!meshed.has(key) || !flowerChunks.has(key)) return d < FLOWER_NEAR * FLOWER_NEAR
+  return d < (FLOWER_NEAR + 1) * (FLOWER_NEAR + 1)
+}
+/** the player moved / the preset changed: chunks crossing a line are meshed again */
+const recheckFar = () => {
+  for (const key of meshed) {
+    const w = wanted.get(key)
+    if (w && (wantsFar(key, w) !== farChunks.has(key) || wants3d(key, w) !== flowerChunks.has(key))) dirty.add(key)
+  }
+}
 
 const post = (msg: unknown, transfer: Transferable[] = []) =>
   (self as unknown as { postMessage(m: unknown, t: Transferable[]): void }).postMessage(msg, transfer)
@@ -37,16 +83,25 @@ const post = (msg: unknown, transfer: Transferable[] = []) =>
 self.onmessage = (e: MessageEvent<Msg>) => {
   const m = e.data
   if (m.type === 'init') {
+    if (m.cut) setCutoutTiles(m.cut)
+    if (m.grass !== undefined) setHideGrass(!m.grass)
+    if (m.flowers !== undefined) flowersOn = m.flowers
+    if (m.lod !== undefined) lod = m.lod
+    farChunks.clear()
+    flowerChunks.clear()
     seed = m.seed
     gen = m.gen
+    genOptions = { version: m.version || 1 }
     data.clear()
     wanted.clear()
     meshed.clear()
     dirty.clear()
+    lastMeshed.clear()
     pendingEdits.clear()
   } else if (m.type === 'centre') {
     centreX = m.cx
     centreZ = m.cz
+    recheckFar()
   } else if (m.type === 'want') {
     for (const c of m.chunks) {
       const key = chunkKey(c.cx, c.cz)
@@ -61,10 +116,23 @@ self.onmessage = (e: MessageEvent<Msg>) => {
       wanted.delete(key)
       meshed.delete(key)
       dirty.delete(key)
+      lastMeshed.delete(key)
       pendingEdits.delete(key)
+      farChunks.delete(key)
+      flowerChunks.delete(key)
     }
   } else if (m.type === 'edit') {
     applyEdit(m.x, m.y, m.z, m.id)
+  } else if (m.type === 'grass') {
+    // the quality preset changed: every chunk already meshed is meshed again (nearest first)
+    setHideGrass(!m.show)
+    for (const key of meshed) dirty.add(key)
+  } else if (m.type === 'flowers') {
+    flowersOn = m.on
+    recheckFar()
+  } else if (m.type === 'lod') {
+    lod = m.chunks
+    recheckFar()
   }
   schedule()
 }
@@ -107,8 +175,8 @@ const neighboursReady = (cx: number, cz: number) => {
 }
 
 const generate = (key: number, w: Want) => {
-  const d = new Uint8Array(CHUNK_VOLUME)
-  generateChunk(seed, w.cx, w.cz, d)
+  const d = new Uint16Array(CHUNK_VOLUME)
+  generateChunk(seed, w.cx, w.cz, d, genOptions)
   const edits = pendingEdits.get(key)
   if (edits) {
     for (const [i, id] of edits) d[i] = id
@@ -120,15 +188,28 @@ const generate = (key: number, w: Want) => {
 }
 
 const transferOf = (m: MeshArrays | null): Transferable[] =>
-  m ? [m.position.buffer, m.uv.buffer, m.color.buffer, m.light.buffer, m.index.buffer] : []
+  m ? [m.position.buffer, m.uv.buffer, m.rep.buffer, m.kind.buffer, m.color.buffer, m.light.buffer, m.index.buffer, m.cutIndex.buffer] : []
 
 const mesh = (key: number, w: Want) => {
-  const r = meshChunk(seed, w.cx, w.cz, (dx, dz) => data.get(chunkKey(w.cx + dx, w.cz + dz)))
+  const isFar = wantsFar(key, w)
+  const flowers = !isFar && wants3d(key, w)
+  const r = meshChunk(seed, w.cx, w.cz, (dx, dz) => data.get(chunkKey(w.cx + dx, w.cz + dz)), isFar, flowers)
+  // (the game thread compares shapes by this: a circuit's colour / light change is patched in place)
+  if (r.opaque) r.opaque.shape = shapeOf(r.opaque)
+  if (r.water) r.water.shape = shapeOf(r.water)
+  if (isFar) farChunks.add(key)
+  else farChunks.delete(key)
+  if (flowers) flowerChunks.add(key)
+  else flowerChunks.delete(key)
   meshed.add(key)
   dirty.delete(key)
+  lastMeshed.set(key, performance.now())
+  // cave culling: which faces of each section connect (from the chunk's blocks, edits included)
+  const d = data.get(key)
+  const vis = d ? sectionVisibility(d) : undefined
   post(
-    { type: 'mesh', gen, cx: w.cx, cz: w.cz, opaque: r.opaque, water: r.water, minY: r.minY, maxY: r.maxY },
-    [...transferOf(r.opaque), ...transferOf(r.water)]
+    { type: 'mesh', gen, cx: w.cx, cz: w.cz, opaque: r.opaque, water: r.water, minY: r.minY, maxY: r.maxY, vis },
+    [...transferOf(r.opaque), ...transferOf(r.water), ...(vis ? [vis.buffer] : [])]
   )
 }
 
@@ -136,10 +217,18 @@ const mesh = (key: number, w: Want) => {
 const step = () => {
   let best: [number, Want] | null = null
   let bestD = Infinity
+  const now = performance.now()
+  let wake = Infinity
   for (const key of dirty) {
     const w = wanted.get(key)
     if (!w || !w.mesh) {
       dirty.delete(key)
+      continue
+    }
+    // remeshed a moment ago: later (one remesh for the rest of the burst)
+    const last = lastMeshed.get(key)
+    if (last !== undefined && now - last < REMESH_GAP_MS) {
+      wake = Math.min(wake, last + REMESH_GAP_MS)
       continue
     }
     const d = dist(w)
@@ -148,6 +237,11 @@ const step = () => {
       best = [key, w]
     }
   }
+  if (wake < Infinity && !wakeTimer)
+    wakeTimer = setTimeout(() => {
+      wakeTimer = 0
+      schedule()
+    }, wake - now + 1)
   if (best) {
     mesh(best[0], best[1])
     return true

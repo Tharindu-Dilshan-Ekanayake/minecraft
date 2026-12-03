@@ -26,8 +26,10 @@ export default class PointerLockControls extends THREE.EventDispatcher {
   isLocked = false
   minPolarAngle = 0
   maxPolarAngle = Math.PI
-  /** look sensitivity multiplier (Boxity camera_sensitivity 0.1 - 5) */
+  /** look sensitivity multiplier (Options: Sensitivity; Boxity camera_sensitivity 0.1 - 5) */
   pointerSpeed = 1
+  /** Options: Invert Mouse (moving the mouse up looks down) */
+  invertY = false
 
   private onMouseMove = (event: MouseEvent) => {
     if (!this.isLocked) return
@@ -35,7 +37,7 @@ export default class PointerLockControls extends THREE.EventDispatcher {
     const movementY = event.movementY || 0
     _euler.setFromQuaternion(this.camera.quaternion)
     _euler.y -= movementX * 0.002 * this.pointerSpeed
-    _euler.x -= movementY * 0.002 * this.pointerSpeed
+    _euler.x -= movementY * 0.002 * this.pointerSpeed * (this.invertY ? -1 : 1)
     _euler.x = Math.max(
       _PI_2 - this.maxPolarAngle,
       Math.min(_PI_2 - this.minPolarAngle, _euler.x)

@@ -2,36 +2,116 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" href="/src/static/mc.ico" />
+    <link rel="icon" type="image/svg+xml" href="/src/static/favicon.svg" />
     <meta
       name="viewport"
-      content="width=device-width,initial-scale=1,maximum-scale=1"
+      content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"
     />
     <meta
       name="description"
-      content="Minecraft clone made with Three.js + TypeScript, play minecraft in your own browser!"
+      content="MineBuild: an original voxel survival game made with Three.js + TypeScript. Build, mine and survive in your browser!"
     />
-    <title>Minecraft - Three.js</title>
-    <!-- Boxity SDK: must load before the game's own code (same script on prod / stage / local) -->
-    <script src="https://sdk.bloxity.io/legion-sdk.min.js"></script>
+    <title>MineBuild</title>
+    <!-- Boxity SDK: must load before the game's own code (deferred: it still runs before the module script below, in document order, without blocking the first paint) -->
+    <script defer src="https://sdk.bloxity.io/legion-sdk.min.js"></script>
+    <!-- the boot screen: styled from the first byte (the game's stylesheet comes with its script), nothing unstyled shows -->
+    <style>
+      html, body { margin: 0; height: 100%; background: #0d1426; }
+      body:not(.ready) > :not(#boot):not(script) { visibility: hidden !important; }
+      #boot {
+        position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px;
+        color: #f2f2f2; font-family: 'Pixelify Sans', 'Trebuchet MS', Verdana, sans-serif; user-select: none; overflow: hidden;
+        background: radial-gradient(ellipse at 50% 120%, #f0a15a 0%, #b45a6e 22%, #3b3a78 48%, #141c3a 75%, #0b1022 100%);
+        transition: opacity 0.6s ease;
+      }
+      #boot.gone { opacity: 0; pointer-events: none; }
+      #boot .stars { position: absolute; inset: 0; background-image:
+        radial-gradient(1px 1px at 12% 18%, #fff 50%, transparent), radial-gradient(1px 1px at 72% 12%, #fff 50%, transparent),
+        radial-gradient(2px 2px at 34% 30%, #fff8 50%, transparent), radial-gradient(1px 1px at 86% 34%, #fff 50%, transparent),
+        radial-gradient(1px 1px at 52% 8%, #fffc 50%, transparent), radial-gradient(2px 2px at 22% 44%, #fff6 50%, transparent),
+        radial-gradient(1px 1px at 64% 40%, #fff 50%, transparent), radial-gradient(1px 1px at 92% 20%, #fffa 50%, transparent);
+        animation: boot-twinkle 4s ease-in-out infinite alternate; }
+      #boot .hills { position: absolute; left: 0; right: 0; bottom: 0; height: 22vh; background:
+        linear-gradient(#0000, #0000 30%, #1b2a1e 30%) , repeating-linear-gradient(90deg, #22361f 0 48px, #1d301b 48px 96px);
+        clip-path: polygon(0 60%, 8% 60%, 8% 45%, 18% 45%, 18% 55%, 30% 55%, 30% 35%, 40% 35%, 40% 50%, 55% 50%, 55% 40%, 66% 40%, 66% 58%, 78% 58%, 78% 42%, 90% 42%, 90% 52%, 100% 52%, 100% 100%, 0 100%); opacity: 0.9; }
+      #boot .scene { perspective: 600px; height: 120px; display: flex; align-items: center; z-index: 1; }
+      #boot .cube { width: 72px; height: 72px; position: relative; transform-style: preserve-3d; animation: boot-spin 6s linear infinite; }
+      #boot .cube i { position: absolute; inset: 0; image-rendering: pixelated; box-shadow: inset 0 0 0 2px #0002; }
+      #boot .cube .t { transform: rotateX(90deg) translateZ(36px); background:
+        conic-gradient(from 90deg at 25% 25%, #6fbf3f 25%, #5aa833 0 50%, #7ccc48 0 75%, #63b23a 0) 0 0 / 18px 18px; }
+      #boot .cube .s { background:
+        linear-gradient(#5fae38 0 14px, #4a8a2c 14px 20px, #0000 20px), conic-gradient(from 90deg at 25% 25%, #8a5a36 25%, #7a4e2e 0 50%, #95633c 0 75%, #6e4528 0) 0 0 / 18px 18px; }
+      #boot .cube .f { transform: translateZ(36px); }
+      #boot .cube .b { transform: rotateY(180deg) translateZ(36px); }
+      #boot .cube .l { transform: rotateY(-90deg) translateZ(36px); filter: brightness(0.8); }
+      #boot .cube .r { transform: rotateY(90deg) translateZ(36px); filter: brightness(0.9); }
+      #boot h1 { margin: 0; z-index: 1; font-size: clamp(34px, 7vw, 64px); letter-spacing: 4px; color: #e8e8e8;
+        text-shadow: 3px 3px 0 #3c3c3c, 6px 6px 0 #1e1e1e, 0 0 24px #8ab4ff55; }
+      #boot .bar { z-index: 1; width: min(360px, 76vw); height: 14px; background: #1a1a1a; border: 2px solid #000; box-shadow: 0 0 0 2px #6b6b6b; position: relative; overflow: hidden; }
+      #boot .bar > div { height: 100%; width: 4%; background: linear-gradient(#8be06b, #4fa83a 60%, #3d8a2c); transition: width 0.35s ease; }
+      #boot .bar::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, #0000, #fff3, #0000); animation: boot-shine 1.4s linear infinite; }
+      #boot .step { z-index: 1; font-size: 15px; color: #d8d8e8; min-height: 18px; text-shadow: 1px 1px 0 #000; }
+      #boot .tip { position: absolute; bottom: 4vh; z-index: 1; font-size: 13px; color: #cfd6c8; text-shadow: 1px 1px 0 #000; padding: 0 16px; text-align: center; }
+      @keyframes boot-spin { from { transform: rotateX(-24deg) rotateY(0deg); } to { transform: rotateX(-24deg) rotateY(360deg); } }
+      @keyframes boot-shine { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+      @keyframes boot-twinkle { from { opacity: 0.55; } to { opacity: 1; } }
+      @media (prefers-reduced-motion: reduce) { #boot .cube, #boot .bar::after, #boot .stars { animation: none; } }
+    </style>
   </head>
   <body>
+    <div id="boot" aria-live="polite">
+      <div class="stars"></div>
+      <div class="hills"></div>
+      <div class="scene"><div class="cube"><i class="t"></i><i class="s f"></i><i class="s b"></i><i class="s l"></i><i class="s r"></i></div></div>
+      <h1>MINEBUILD</h1>
+      <div class="bar"><div></div></div>
+      <div class="step">Loading...</div>
+      <div class="tip"></div>
+    </div>
+    <script>
+      // a tip while it loads, and the bar creeping on until the game takes it over (src/boot.ts)
+      ;(function () {
+        var tips = [
+          'Tip: a townsperson takes the work of a workstation near them',
+          'Tip: jade buys almost anything in a village',
+          'Tip: torches keep monsters from spawning near you',
+          'Tip: sneak at an edge and you will not fall off',
+          'Tip: a gilded apple and a splash of Frailty can cure a hollow townsperson',
+          'Tip: sleep in a bed to skip the night and set your respawn point',
+          'Tip: an Ember Gate leads to the Cinderlands',
+          'Tip: beware the banner on a marauder\'s back'
+        ]
+        var b = document.getElementById('boot')
+        b.querySelector('.tip').textContent = tips[Math.floor(Math.random() * tips.length)]
+        var bar = b.querySelector('.bar > div'), w = 4
+        window.__bootTimer = setInterval(function () { w += (70 - w) * 0.06; bar.style.width = w.toFixed(1) + '%' }, 120)
+      })()
+    </script>
     <script type="module" src="./src/main.ts"></script>
     <div class="menu start">
+      <div class="title-logo">
+        <h1 class="logo" data-text="MINEBUILD">MINEBUILD</h1>
+        <div class="tagline">Villages, trading &amp; raids!</div>
+      </div>
       <div id="player-badge" class="player-badge hidden">
         <img id="player-pfp" class="player-pfp" alt="" />
         <span id="player-name"></span>
         <span id="player-gems" class="player-gems hidden"></span>
       </div>
-      <button id="play" class="button">Play</button>
+      <button id="play" class="button">Singleplayer</button>
       <button id="multiplayer" class="button">Multiplayer</button>
-      <button id="save" class="button">Load Game</button>
-      <button id="setting" class="button">Setting</button>
-      <button id="feature" class="button">Guide</button>
+      <button id="private-server" class="button">Private Server</button>
+      <div id="server-address" class="server-address hidden"></div>
+      <button id="save" class="button hidden">Save and Exit</button>
+      <div class="menu-row">
+        <button id="setting" class="button">Options...</button>
+        <button id="feature" class="button">Guide</button>
+      </div>
       <!-- shown only when the game runs OUTSIDE Boxity (Boxity's toolbar signs players in) -->
       <button id="login" class="button hidden">Log in</button>
       <button id="logout" class="button hidden">Log out</button>
       <button id="exit" class="button">Exit</button>
+      <div class="menu-foot"><span>Update 10: Villages &amp; Raids</span><span>An original voxel survival game</span></div>
     </div>
 
     <div class="features hidden">
@@ -40,6 +120,10 @@
         <b> Right-Click:</b> place, eat, open table / furnace <br />
         <b> Wheel / 1-9: </b>select hotbar slot <br />
         <b> E: </b>inventory and 2x2 crafting <br />
+        <b> Right-Click a chest or a held backpack: </b>open its 27 slots (two chests side by side: 54) <br />
+        <b> Right-Click a bed: </b>respawn point; at night sleep until morning <br />
+        <b> Hoe on grass / dirt: </b>farmland; plant seeds (from grass), bone meal grows them <br />
+        <b> M: </b>world map and waypoints, <b>B:</b> waypoint here, <b>N:</b> minimap on / off <br />
         <b> WASD: </b>move, <b>Ctrl / double-tap W:</b> sprint <br />
         <b> Space: </b>jump / swim / fly up<br />
         <b> Shift:</b> sneak (no falling off edges) <br />
@@ -48,35 +132,6 @@
         <b> Multiplayer: </b>play the shared world with other players <br />
       </p>
       <button id="back" class="button">Back</button>
-    </div>
-
-    <div class="settings hidden">
-      <p id="distance">Render Distance: 4 chunks</p>
-      <input
-        type="range"
-        id="distance-input"
-        min="2"
-        max="8"
-        value="4"
-        step="1"
-      />
-
-      <p id="fov">Field of View: 70</p>
-      <input
-        type="range"
-        id="fov-input"
-        min="40"
-        max="100"
-        value="70"
-        step="1"
-      />
-
-      <p id="music">Music: 80</p>
-      <input type="range" id="music-input" min="0" max="100" value="80" step="1" />
-
-      <br />
-      <br />
-      <button id="setting-back" class="button">Apply</button>
     </div>
 
     <div class="save-modal hidden">Game Saved!</div>

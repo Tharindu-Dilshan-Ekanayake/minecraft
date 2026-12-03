@@ -1,34 +1,88 @@
 import { boxity } from './bloxity'
+import { bootDone, bootStep } from './boot'
 import Core from './core'
 import Control from './control'
 import Player from './player'
 import VoxelTerrain from './voxel'
-import { atlasReady, renderBlockIcons } from './voxel/atlas'
+import { blockIcon } from './voxel/atlas'
+import { setWaterView } from './voxel/material'
 import Sky from './sky'
 import UI from './ui'
 import Audio from './audio'
-import Network from './network'
+import Network, { preloadMultiplayer } from './network'
+import FirstPersonHand, { type HandState } from './hand'
+import BlockParticles from './particles'
+import Beams from './beams'
+import type { EffectName } from './audio/effects'
+import { isCinder } from '../../server/src/sim/cinder.ts'
+import { isDrift } from '../../server/src/sim/drift.ts'
+import { OPAQUE } from '../../server/src/sim/blocks.ts'
+import { ACT_BOW, ACT_EAT, ACT_GUARD, ACT_MINE, ACT_SNEAK, ACT_SPRINT, HEIGHT, SEA_LEVEL } from '../../server/src/sim/constants.ts'
+import { isDaytime } from '../../server/src/sim/time.ts'
 import GameWorld from './world'
-import { setBlockIcons } from './items'
+import { setBlockIconPainter, warmIcons } from './items'
+import { quality } from './bloxity/quality'
+import { setHeldModels } from './bloxity/avatar'
+import { options } from './ui/options/store'
 
+// the UI font: Pixelify Sans (SIL Open Font License 1.1), ~8 KB woff2 for Latin
+import '@fontsource/pixelify-sans/400.css'
 import './style.css'
+import { paintTitleBackground, showTitlePhoto } from './ui/titlebg'
+import { isMobile } from './utils'
+
+// boot timeline (performance marks 'mb:*': read by the load-time test; a handful, once)
+performance.mark('mb:main')
+paintTitleBackground()
+// the title picture: a still photo of the most beautiful spot in the world (the game's own render);
+// the smaller one on phones, LOW and small screens
+showTitlePhoto(isMobile || quality.get().name === 'LOW' || Math.max(screen.width, screen.height) * devicePixelRatio < 1500)
+// block item icons: drawn from the atlas when first shown (none at boot)
+setBlockIconPainter(blockIcon)
+
+// content is data (server/src/sim/content): every recipe, drop and item reference must resolve.
+// Checked in dev only (and by the server at every start): left out of the production bundle.
+if (import.meta.env.DEV) {
+  void import('../../server/src/sim/checkContent.ts').then(({ checkContent, contentSummary }) => {
+    const problems = checkContent()
+    if (problems.length) console.error(`[content] ${problems.length} problem(s):` + ['', ...problems].join(String.fromCharCode(10) + '  '))
+    else console.log(`[content] ${contentSummary()}`)
+  })
+}
 
 // Boxity first: init() once, before any other SDK namespace is used
 boxity.init()
 boxity.loadingStep('Starting engine...')
+bootStep('Starting engine...', 75)
+// boot yields to the browser between its big steps: the loading bar moves, and the terrain worker
+// (which can only start loading once the page yields) generates the title world while the menu is built
+const nextTask = () => new Promise<void>(resolve => setTimeout(resolve, 0))
+await nextTask()
 
 const core = new Core()
 const camera = core.camera
 const scene = core.scene
 const renderer = core.renderer
+performance.mark('mb:engine')
 
 const player = new Player()
 const audio = new Audio(camera)
 
 boxity.loadingStep('Preparing the world...')
+bootStep('Preparing the world...', 85)
 const terrain = new VoxelTerrain(scene, camera)
 const sky = new Sky(scene, camera, core.ambient, core.sun)
 const control = new Control(scene, camera, player, terrain, audio)
+
+// the title screen shows a still photo (above). The live world behind the menu that the photo was
+// taken from is dev tooling only now (?titleworld=1: re-taking the photo, A/B checks): in a real
+// game nothing is generated or drawn until a world is entered.
+const liveTitle = import.meta.env.DEV && new URLSearchParams(location.search).has('titleworld')
+const titleWorld = liveTitle
+  ? new (await import('./ui/titleworld')).default(terrain, camera, () => !ui.playing && !!ui.menu?.classList.contains('start') && !ui.menu.classList.contains('hidden'))
+  : null
+if (titleWorld && !new URLSearchParams(location.search).get('roomId')) titleWorld.preload()
+await nextTask()
 
 // multiplayer (Colyseus through the Boxity matchmaker)
 const network = new Network(scene, camera)
@@ -36,13 +90,172 @@ const network = new Network(scene, camera)
 const world = new GameWorld(scene, camera, terrain, control, network)
 
 boxity.loadingStep('Preparing menu...')
+bootStep('Preparing menu...', 95)
 const ui = new UI(terrain, control, network, world, renderer)
+performance.mark('mb:ui')
 
-// block item icons are rendered from the texture atlas once it has loaded
-void atlasReady.then(() => {
-  setBlockIcons(renderBlockIcons())
-  control.inventory.changed()
+// the first-person hand: the avatar's own arm and the held item, drawn over the world
+const hand = new FirstPersonHand(renderer, (x, y, z) => terrain.getBlock(x, y, z), { ambient: core.ambient, sun: core.sun })
+// other players hold the same item models as the first-person hand
+setHeldModels(id => hand.heldModel(id))
+control.onSwing = () => {
+  hand.swingOnce()
+  // others see the swing (a counter, mod 256)
+  network.swings = (network.swings + 1) & 255
+}
+const handState: HandState = {
+  visible: false,
+  heldId: null,
+  mining: false,
+  speed: 0,
+  onGround: false,
+  eye: camera.position,
+  yaw: 0,
+  pitch: 0,
+  use: '',
+  useTime: 0,
+  draw: 0,
+  offId: null
+}
+// two render passes a frame (world, hand): the draw call / triangle counters cover both
+renderer.info.autoReset = false
+
+// bits fly off broken blocks (none on LOW; Options: Particles All / Fewer / OFF)
+const PARTICLE_SHARE = { all: 1, fewer: 0.4, off: 0 } as const
+const particles = new BlockParticles(scene, (x, y, z) => terrain.getBlock(x, y, z), () => {
+  const q = quality.get().name
+  return Math.round((q === 'LOW' ? 0 : q === 'MEDIUM' ? 8 : 14) * PARTICLE_SHARE[options.get().particles])
 })
+control.onBroken = (x, y, z, id) => particles.burst(x, y, z, id)
+// content phase 12: star beacon beams
+const beams = new Beams(scene, terrain)
+world.onHitMob = (x, y, z, crit) => crit && particles.sparks(x, y, z)
+// creatures: hearts when in love, their sounds near the player
+world.renderer.onHearts = (x, y, z) => particles.hearts(x, y, z)
+// content phase 9: splash potions and fireballs burst (drops of colour, a sound near the player)
+world.renderer.onBurst = (x, y, z, color, big, potion) => {
+  particles.splash(x, y, z, color, big)
+  const p = camera.position
+  if ((x - p.x) ** 2 + (y - p.y) ** 2 + (z - p.z) ** 2 < 24 * 24) audio.playEffect(potion ? 'splash' : 'fireball')
+}
+// content phase 10: townsfolk and raids (glints, fangs, cures; a raid's horn and fanfare carry far)
+const SPELLS: Record<string, [string, number, boolean, EffectName | null]> = {
+  fangs: ['#8a8a96', 10, true, 'fangs'],
+  drink: ['#b060d0', 6, false, 'munch'],
+  cure: ['#f0c040', 10, false, 'enchant'],
+  cured: ['#44e070', 14, false, 'levelup'],
+  work: ['#44e070', 6, false, null],
+  levelup: ['#44e070', 14, false, 'levelup'],
+  convert: ['#3a6a30', 10, false, 'groan'],
+  peddler: ['#5a7ad0', 8, false, 'hmm'],
+  // content phase 11: machines
+  piston: ['#9a9a9a', 0, false, 'piston'],
+  click: ['#9a9a9a', 0, false, 'click'],
+  launch: ['#9a9a9a', 0, false, 'launch'],
+  craft: ['#84b0ec', 6, false, 'craft'],
+  fizz: ['#606870', 8, false, 'fizz'],
+  // content phase 12
+  blink: ['#b070ff', 10, false, 'blink'],
+  crystal: ['#f0a0ff', 16, true, 'shatter'],
+  brush: ['#d8c890', 6, false, 'brush'],
+  roar_wyrm: ['#a060ff', 0, false, 'roar'],
+  roar_revenant: ['#ff7a30', 12, true, 'roar']
+}
+world.onSpell = (kind, x, y, z) => {
+  if (kind === 'horn' || kind === 'victory') {
+    audio.playEffect(kind === 'horn' ? 'horn' : 'fanfare')
+    return
+  }
+  const s = SPELLS[kind]
+  if (!s) return
+  if (s[1]) particles.motes(x, y, z, s[0], s[1], s[2])
+  const p = camera.position
+  if (s[3] && (x - p.x) ** 2 + (y - p.y) ** 2 + (z - p.z) ** 2 < 24 * 24) audio.playEffect(s[3])
+}
+/** what the realm and the player's eyes do to the sky (no allocation per frame) */
+const skyMood = { cinder: false, vision: false, dark: false, drift: false }
+world.renderer.onSound = (type, kind, x, y, z) => audio.playMobSound(type, kind, x, y, z)
+/** the ambience follows the place: a cave (no sky above, below sea level), else day or night */
+let placeTimer = 0
+const updatePlace = () => {
+  const x = Math.floor(camera.position.x)
+  const y = Math.floor(camera.position.y)
+  const z = Math.floor(camera.position.z)
+  let open = true
+  for (let k = y + 1; k < HEIGHT; k++)
+    if (OPAQUE[terrain.getBlock(x, k, z)]) {
+      open = false
+      break
+    }
+  audio.setPlace(!open && y < SEA_LEVEL + 2 ? 'cave' : !open ? 'none' : isDaytime(world.time) ? 'day' : 'night')
+}
+/**
+ * Every preset keeps under its triangle budget (on screen: LOW 100k, MEDIUM / HIGH 300k): a view
+ * that stays heavy for a second (hilly worlds, the Cinderlands' caverns, big builds) pulls the render
+ * distance in by half a chunk, again each second while it stays heavy (the fog follows). It steps back
+ * out half a chunk at a time once the larger view would fit well (80 % of the budget, for 4 s), up to
+ * the player's own distance. It lets go when anything else changes the distance or the preset.
+ */
+const TRI_BUDGET = { LOW: 100_000, MEDIUM: 300_000, HIGH: 300_000 } as const
+const TRI_FLOOR = 2
+let triHeavy = 0
+let triLight = 0
+/** the player's distance before the guard pulled in (0: the guard holds nothing) */
+let trimmedFrom = 0
+let trimmedPreset = ''
+/** the distance the guard set */
+let guardRadius = 0
+const guardTriangles = (dt: number) => {
+  const preset = quality.get()
+  if (trimmedFrom && (preset.name !== trimmedPreset || terrain.radius !== guardRadius)) {
+    // the preset or the distance changed: the guard lets go (and gives the distance back if it still holds it)
+    if (terrain.radius === guardRadius) terrain.setRadius(trimmedFrom)
+    trimmedFrom = 0
+  }
+  if (!ui.playing) return
+  const budget = TRI_BUDGET[preset.name]
+  const tris = renderer.info.render.triangles
+  const r = terrain.radius
+  triHeavy = tris > budget * 0.9 ? triHeavy + dt : 0
+  // near the budget for a second, or past it in any frame (a turn towards a busy view): trim
+  if ((triHeavy > 1 || tris > budget) && r > TRI_FLOOR) {
+    if (!trimmedFrom) {
+      trimmedFrom = r
+      trimmedPreset = preset.name
+    }
+    guardRadius = Math.max(TRI_FLOOR, r - 0.5)
+    terrain.setRadius(guardRadius)
+    triHeavy = 0
+    triLight = 0
+    return
+  }
+  if (!trimmedFrom) return
+  // what the view would cost half a chunk further out (the area grows with the square)
+  const grown = tris * ((r + 0.5) / r) ** 2
+  triLight = grown < budget * 0.8 ? triLight + dt : 0
+  if (triLight > 4) {
+    guardRadius = Math.min(trimmedFrom, r + 0.5)
+    terrain.setRadius(guardRadius)
+    if (guardRadius === trimmedFrom) trimmedFrom = 0
+    triLight = 0
+  }
+}
+
+// the world list shows a small picture of where the player was (one extra frame, at save time only)
+const thumb = document.createElement('canvas')
+thumb.width = 160
+thumb.height = 90
+ui.snapshot = () => {
+  renderer.render(scene, camera)
+  const src = renderer.domElement
+  const g = thumb.getContext('2d')!
+  // centre crop to 16:9
+  const h = Math.min(src.height, (src.width * 9) / 16)
+  const w = (h * 16) / 9
+  g.drawImage(src, (src.width - w) / 2, (src.height - h) / 2, w, h, 0, 0, thumb.width, thumb.height)
+  return thumb.toDataURL('image/jpeg', 0.7)
+}
+
 
 // Boxity ad breaks: freeze the simulation and mute; resume afterwards
 boxity.onAdBreak.on(active => {
@@ -59,17 +272,27 @@ boxity.onEmote.on(id => {
 boxity.onAvatar.on(() => network.sendAvatar())
 boxity.onProportions.on(() => network.sendAvatar())
 
-// chat bubbles above the sender's head (Boxity draws the chat box)
+// chat bubbles above the sender's head (Boxity draws the chat box; Options: Chat Bubbles)
 boxity.onChat.on(m => {
-  if (!m.isLocalPlayer) network.remotePlayers.showChat(m)
+  if (!m.isLocalPlayer && options.get().bubbles) network.remotePlayers.showChat(m)
 })
+
+// the options the world draws (the rest: ui/index.ts)
+const applyWorldOptions = () => {
+  const o = options.get()
+  sky.cloudsOn = o.clouds
+  hand.bobbing = o.bobbing
+  network.remotePlayers.tags.hidden = !o.nameTags
+}
+applyWorldOptions()
+options.onChange(applyWorldOptions)
 
 // mid-game sign-in: rejoin the same room with the new identity
 boxity.onUser.on(() => void network.onUserChanged())
 
 // dev-only handle for local tooling (perf readouts, headless tests); stripped from production builds
 if (import.meta.env.DEV) {
-  ;(window as unknown as { __game: unknown }).__game = { renderer, scene, camera, terrain, control, network, ui, world, sky }
+  ;(window as unknown as { __game: unknown }).__game = { renderer, scene, camera, terrain, control, network, ui, world, sky, quality, hand, titleWorld, boxity, options }
 }
 
 let loadingEnded = false
@@ -87,16 +310,79 @@ let lastFrame = performance.now()
   lastFrame = now
 
   control.update()
+  titleWorld?.update(delta, core.contextLost)
   terrain.update()
   network.update()
   world.update(delta)
-  sky.update(world.time, terrain.radius, control.eyeInWater ? 'water' : control.eyeInLava ? 'lava' : 'air')
+  if (ui.playing) world.effects.tick(delta)
+  const cinder = isCinder(camera.position.x)
+  // the map draws the land under the sky: none in the Cinderlands (only its stone sky)
+  if (cinder !== skyMood.cinder) {
+    document.body.classList.toggle('realm-cinder', cinder)
+    ui.setRealm(cinder)
+  }
+  skyMood.cinder = cinder
+  // content phase 12: the Drift's own sky (and no minimap there)
+  const drift = !cinder && isDrift(camera.position.z)
+  if (drift !== skyMood.drift) document.body.classList.toggle('realm-drift', drift)
+  skyMood.drift = drift
+  skyMood.vision = world.effects.level('night_vision') > 0
+  skyMood.dark = world.effects.level('darkness') > 0
+  sky.update(titleWorld?.active ? titleWorld.view.time : world.time, terrain.radius, control.eyeInWater ? 'water' : control.eyeInLava ? 'lava' : 'air', skyMood)
+  setWaterView(control.eyeInWater)
+  ui.setBurning(world.effects.burning)
   ui.update()
 
-  renderer.render(scene, camera)
+  particles.update(delta)
+  beams.update(delta, camera.position.x, camera.position.z)
+  audio.setPlaying(ui.playing && !control.survival.dead)
+  if ((placeTimer -= delta) <= 0) {
+    placeTimer = 0.5
+    updatePlace()
+  }
+
+  renderer.info.reset()
+  // on the title (no world, no live title world) there is nothing to draw behind the photo
+  const idleTitle = !ui.playing && !terrain.active && !titleWorld?.active
+  if (!idleTitle) renderer.render(scene, camera)
+  guardTriangles(delta)
+
+  const b = control.body
+  handState.visible = ui.playing && !control.survival.dead && !ui.sleeping && !ui.anyScreenOpen()
+  handState.heldId = control.inventory.held?.id ?? null
+  handState.mining = control.mining
+  handState.speed = Math.hypot(b.vx, b.vz)
+  handState.onGround = b.onGround
+  handState.yaw = camera.rotation.y
+  handState.pitch = camera.rotation.x
+  handState.use = control.using
+  handState.useTime = control.useTime
+  handState.draw = control.bowDraw
+  handState.offId = control.inventory.offhand?.id ?? null
+  hand.update(delta, handState)
+  // what others see this player doing (sent with the position)
+  network.act =
+    (control.keys.sneak ? ACT_SNEAK : 0) |
+    (control.sprinting ? ACT_SPRINT : 0) |
+    (control.mining ? ACT_MINE : 0) |
+    (control.using === 'eat' ? ACT_EAT : 0) |
+    (control.using === 'bow' ? ACT_BOW : 0) |
+    (control.using === 'shield' ? ACT_GUARD : 0)
+  if (!idleTitle) hand.render()
 
   if (!loadingEnded) {
     loadingEnded = true
+    performance.mark('mb:frame')
+    // the icons and creature models nobody has shown yet: built in idle moments once the title has settled
+    setTimeout(() => {
+      // in the menus (title, pause); in play only when a frame leaves plenty of idle time (a fast
+      // computer): one model or a few icons take longer than a frame on a slow phone
+      const mayWarm = (idle?: IdleDeadline) => !ui.playing || ui.menuOpen || (!!idle && !idle.didTimeout && idle.timeRemaining() >= 10)
+      warmIcons(mayWarm)
+      world.renderer.warmModels(mayWarm)
+      preloadMultiplayer()
+    }, 3000)
     boxity.loadingEnd()
+    bootDone()
   }
 })()

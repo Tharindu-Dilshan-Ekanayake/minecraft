@@ -1,0 +1,182 @@
+/**
+ * What the server keeps between restarts, and the storage interface both
+ * back ends (MongoDB on Boxity hosting, files locally) implement.
+ *
+ * Block edits are stored per chunk (3 bytes per edit, see VoxelWorld.packChunkEdits)
+ * and only chunks that changed are written, so saving a big world stays cheap.
+ */
+import type { FurnaceData } from '../sim/furnace.ts'
+import type { Waypoint } from '../sim/waypoints.ts'
+import type { SavedMob } from '../sim/mobs.ts'
+
+export type WorldRecord = {
+  seed: number
+  /** world generation version: 2 = the finer biomes and structures (content phase 7); missing = 1 */
+  gen?: number
+  /** world time in seconds */
+  time: number
+  furnaces: [string, FurnaceData][]
+  /** fed, bred and tamed animals (they never despawn) */
+  mobs?: SavedMob[]
+  updatedAt: number
+  version: 2
+  /** name the creator gave the world (shown when a player has no nickname for it) */
+  publicName?: string
+  /** account key of the player who created it (null = made by the server) */
+  creator?: string | null
+  createdAt?: number
+  /** last time anyone played in it (worlds idle 14 days drop out of Quick Play) */
+  lastActiveAt?: number
+  /** secret part of the creator's invite code ("W05-7KQ" -> "7KQ"); only the creator is shown it */
+  inviteCode?: string
+  /** a private server: never in Browse / Quick Play; only its creator, members and people with the
+   * invite code (its "server address", W05-7KQ) get in */
+  private?: boolean
+}
+
+/** invite secrets: 3 characters without look-alikes (no 0/O, 1/I) */
+export const INVITE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+export const newInviteCode = () => {
+  let s = ''
+  for (let i = 0; i < 3; i++) s += INVITE_ALPHABET[Math.floor(Math.random() * INVITE_ALPHABET.length)]
+  return s
+}
+
+/** what the menus show about a world; online counts only while its room holds the lease */
+export type WorldSummary = {
+  worldId: string
+  publicName: string
+  online: number
+  creator: string | null
+  inviteCode: string
+  /** a private server (see WorldRecord.private) */
+  private: boolean
+  lastActiveAt: number
+  /** when players last left (newest last, at most 10): the queue's wait estimate */
+  leaves: number[]
+}
+
+/** a queued player whose menu stopped asking for this long has left the queue */
+export const QUEUE_STALE_MS = 30_000
+
+/** one player waiting for a seat in a full world */
+export type QueueEntry = {
+  worldId: string
+  key: string
+  /** members go first */
+  member: boolean
+  /** when they started waiting */
+  since: number
+  /** when their menu last asked (they leave the queue when it stops) */
+  seen: number
+  /** a seat is held for them until then (0 = none) */
+  offerUntil: number
+}
+
+/** a player's own details of a world they played (private: only they see them) */
+export type PlayerWorldEntry = {
+  worldId: string
+  /** their private name for the world ('' = none) */
+  nickname: string
+  pinned: boolean
+  lastPlayed: number
+  playtime: number
+  /** invited by the creator (members also by playtime or as the creator: see rooms/seats.ts) */
+  member: boolean
+  /** last visit (while queued for another world); visits do not change lastPlayed */
+  lastVisited: number
+}
+/** what a player may change about their own entry */
+export type PlayerWorldPatch = { nickname?: string; pinned?: boolean }
+
+/** the room id part of a lease owner ("host|pid|room") */
+export const roomOfOwner = (owner: string) => owner.split('|')[2] ?? ''
+
+/** permanent multiplayer world ids: W01, W02, ... W100 */
+export const WORLD_ID_RE = /^W\d{2,6}$/
+export const worldIdOf = (n: number) => `W${String(n).padStart(2, '0')}`
+
+/** one chunk's edits, packed (3 bytes per edit) */
+export type ChunkEdits = { cx: number; cz: number; packed: Uint8Array }
+
+/** one chest's contents ("x,y,z" key; slots null = the chest is gone) */
+export type ChestRecord = { key: string; slots: unknown[] | null }
+
+export type PlayerRecord = {
+  inventory: { slots: unknown[]; selected: number }
+  survival: { health: number; hunger: number; saturation: number } | null
+  /** feet position */
+  pos: { x: number; y: number; z: number } | null
+  /** the player's waypoints in this world */
+  waypoints?: Waypoint[]
+  /** head block of the player's bed (respawn point) */
+  bed?: { x: number; y: number; z: number } | null
+  /** seconds played in this world (membership: 2 hours) */
+  playtime?: number
+  /** last time the player was in this world */
+  lastPlayed?: number
+  updatedAt: number
+  /** set when a guest's progress was handed to an account (never handed out twice) */
+  usedBy?: string
+  /** the player's private name for this world and whether it is pinned (set from the menu, never by the room) */
+  nickname?: string
+  pinned?: boolean
+  /** joined with the creator's invite code: a member of this world */
+  member?: boolean
+  /** last visit (lastPlayed stays: visiting does not change the world played last) */
+  lastVisited?: number
+}
+
+export interface Store {
+  readonly kind: 'mongo' | 'file'
+  /** Take the lease on a world (only one room may write it). True when this owner holds it now. */
+  tryClaim(worldId: string, owner: string, leaseMs: number): Promise<boolean>
+  /** Extend the lease; false when another owner took it over. */
+  renew(worldId: string, owner: string, leaseMs: number): Promise<boolean>
+  release(worldId: string, owner: string): Promise<void>
+  /** current lease owner (null when free) */
+  leaseHolder(worldId: string): Promise<string | null>
+  /** move a lease from `from` (a crashed process) to `to`, only if `from` still holds it */
+  takeOver(worldId: string, from: string, to: string, leaseMs: number): Promise<boolean>
+  loadWorld(worldId: string): Promise<WorldRecord | null>
+  /** Save only while holding the lease; false when the lease was lost. */
+  saveWorld(worldId: string, owner: string, rec: WorldRecord): Promise<boolean>
+  /** every edited chunk of a world */
+  loadChunks(worldId: string): Promise<ChunkEdits[]>
+  /** write these chunks (replacing them) while holding the lease; false when the lease was lost */
+  saveChunks(worldId: string, owner: string, chunks: ChunkEdits[]): Promise<boolean>
+  /** every chest of a world */
+  loadChests(worldId: string): Promise<ChestRecord[]>
+  /** write / delete these chests while holding the lease; false when the lease was lost */
+  saveChests(worldId: string, owner: string, chests: ChestRecord[]): Promise<boolean>
+  loadPlayer(worldId: string, key: string): Promise<PlayerRecord | null>
+  savePlayer(worldId: string, key: string, rec: PlayerRecord): Promise<void>
+  /** A new permanent world id (W01, W02, ...), never handed out twice. */
+  nextWorldId(): Promise<string>
+  /** Save a brand-new world record under this id (no lease: its first room claims it); false if the id is taken. */
+  createWorldRecord(worldId: string, rec: WorldRecord): Promise<boolean>
+  /** Hand a guest's progress to an account once: marks it used and returns it (null if none / used). */
+  claimGuest(worldId: string, guestKey: string, accountKey: string): Promise<PlayerRecord | null>
+  /** players online in a world (written by its room while it holds the lease); leftAt: a player just left */
+  setOnline(worldId: string, owner: string, online: number, leftAt?: number): Promise<void>
+  /** these worlds (unknown ids are left out) */
+  worldSummaries(ids: string[]): Promise<WorldSummary[]>
+  /** worlds played since `since` (ms), most recently active first */
+  activeWorlds(since: number, limit: number): Promise<WorldSummary[]>
+  /** the world each live room runs (rooms not found are left out) */
+  worldsOfRooms(roomIds: string[]): Promise<Map<string, WorldSummary>>
+  /** the worlds this player has progress in, with their private details */
+  playerWorlds(key: string, limit: number): Promise<PlayerWorldEntry[]>
+  /** change a player's private details of a world they played (null = they never played it) */
+  setPlayerWorld(worldId: string, key: string, patch: PlayerWorldPatch): Promise<PlayerWorldEntry | null>
+  /** join a world's queue or say "still waiting" (a player waits for one world at a time) */
+  queueTouch(worldId: string, key: string, member: boolean, now: number): Promise<QueueEntry>
+  /** who is waiting for a world; players gone quiet or with an expired offer are dropped */
+  queueActive(worldId: string, now: number): Promise<QueueEntry[]>
+  /** hold a seat for a queued player until `until` */
+  queueOffer(worldId: string, key: string, until: number): Promise<void>
+  queueRemove(worldId: string, key: string): Promise<void>
+  /** players waiting per world (worlds without a queue are left out) */
+  queueCounts(worldIds: string[], now: number): Promise<Map<string, number>>
+  close(): Promise<void>
+}

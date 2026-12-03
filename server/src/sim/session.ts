@@ -1,47 +1,202 @@
 /**
- * One game world's rules: block breaking / placing (with drops), furnaces,
- * mobs, item entities and the day cycle. The Colyseus room runs it for
- * multiplayer; the browser runs the same class for single player.
+ * One game world's rules: block breaking / placing (with drops), inventories,
+ * furnaces, mobs, item entities and the day cycle. The Colyseus room runs it
+ * for multiplayer (authoritative); the browser runs the same class for
+ * single player.
  */
+import { BALANCE } from './content/data/balance.ts'
 import {
   B,
   BLOCK_DEFS,
+  BLOCK_LIMIT,
+  BREAKS_INTO,
+  GROW,
+  HARDENS,
+  MERGE,
+  PARTNER_DY,
+  PARTNER_ID,
+  TOGGLE,
+  HARVEST,
+  LEAVES,
+  LIGHT_EMIT,
+  LOGS,
+  OPAQUE,
   REPLACEABLE,
+  SOIL,
   SOLID,
+  STRIP,
+  CHEST_RIGHT,
+  bedPartner,
   blockDrops,
+  canStand,
+  chestFacingOf,
+  chestPartner,
   furnaceVariant,
+  isBed,
+  isBedHead,
+  isChest,
+  isDoubleChest,
+  isFarmland,
   isFurnace,
-  isLitFurnace
+  isLitFurnace,
+  useAction,
+  ORE_XP,
+  canHarvest,
+  ATTACH,
+  COMPOST,
+  bucketUse,
+  PLACE_VARIANT,
+  POTTED,
+  POT_PLANT,
+  SUPPORT,
+  furnaceKindOf,
+  isCampfire,
+  isContainer,
+  containerSize,
+  canBoneMeal
 } from './blocks.ts'
+import { DIRS } from './shapes.ts'
+import { DIR6 } from './circuits.ts'
+import { EFFECT_REGISTRY, FLOWERS, ITEM_REGISTRY, MOB_DATA, WOODS, rollLoot } from './content/index.ts'
+import { buildTree } from './trees.ts'
+import { CHEST_SIZE, ChestStore } from './chests.ts'
+import { DAY_LENGTH } from './constants.ts'
+import { MOB_DEFS } from './mobs.ts'
 import { HEIGHT } from './constants.ts'
-import { FurnaceStore, sanitizeStack, type FurnaceData, type FurnaceSlot, type Stack } from './furnace.ts'
-import { MobSim, weaponDamage, type SimPlayer, type SimWorld } from './mobs.ts'
+import { FUEL, FurnaceStore, type FurnaceData, type FurnaceSlot } from './furnace.ts'
+import Inventory, { cleanStack, consumeForPlace, eatHeld, swapHeld, wearForAttack, wearForBreak, type ItemStack, type Slots } from './inventory.ts'
+import {
+  CRIT,
+  CRIT_CHARGE,
+  GUARD_DELAY,
+  OFFHAND,
+  afterArmor,
+  armorTotals,
+  armorWear,
+  arrowDamage,
+  bowPower,
+  chargeOf,
+  shieldIn,
+  shieldStops,
+  shieldWear,
+  strengthOf,
+  traceArrow,
+  type ArrowPath
+} from './combat.ts'
+import { MobSim, MobType, weaponDamage, type SimPlayer, type SimWorld } from './mobs.ts'
+import { CIRCUIT_KIND, Circuits, type Stack1 } from './circuits.ts'
+import { driftArrival, exitGate, isDrift } from './drift.ts'
+import { BEACON_BASE, BEACON_EFFECTS, BEACON_NEEDS } from './content/data/drift.ts'
+import { isRail, shapeRail } from './rails.ts'
+import { findRecipe } from './crafting.ts'
+import { EYE_HEIGHT } from './constants.ts'
+import { findSpawn, structureLootAt, villageAt } from './worldgen.ts'
+import { VILLAGE_RADIUS } from './villages.ts'
+import { PROFESSIONS, nextLevelXp, offersOf, tradeDone, tradeList, tradePrice, type Offer } from './townsfolk.ts'
+import { findCinderSpot, isCinder, toCinder, toWorld } from './cinder.ts'
+import { alembicAccepts, brewSecond, isAlembic, isHiddenItem } from './brewing.ts'
+import {
+  ANVIL_CHIP_CHANCE,
+  brambleLevel,
+  enchLevel,
+  enchantFinds,
+  longshotFactor,
+  meleeBonus,
+  protectionFactor,
+  countShelves
+} from './enchant.ts'
+import { XP_ORB, deathDrop, splitOrbs } from './xp.ts'
+import { addEffect, applyEffects, effectLevel, instantAmount, meleeEffectBonus, pruneEffects, resistanceFactor } from './effects.ts'
+import type { HurtKind } from './mobs.ts'
 import { START_TIME, isDaytime } from './time.ts'
-import { editKey, parseEditKey } from './voxel.ts'
+import { chunkOf, editKey, parseEditKey } from './voxel.ts'
 
 export type SessionWorld = SimWorld & {
+  /** reads any block, generating it if need be (an Ember Gate's far side); missing = getBlock */
+  probe?(x: number, y: number, z: number): number
   setBlock(x: number, y: number, z: number, id: number): void
+  /** the edit at a position (crops and farmland are always edits): no chunk generation needed */
+  editAt(x: number, y: number, z: number): number | undefined
+  /** is the chunk with this block loaded? (moisture checks only look at loaded ground) */
+  isLoaded(x: number, z: number): boolean
 }
+
+/** an open chest: one or two (double) chests, their slots side by side */
+export type ChestView = { keys: string[]; slots: Slots }
+export type SleepCheck = 'ok' | 'day' | 'monsters' | 'far'
+
+/** crops on dry farmland grow this many times slower than on wet (Java-like: ~6 min wet, ~12 min dry) */
+const DRY_SLOWDOWN = 2
+/** moisture: water within this many blocks (horizontal) of the farmland */
+const WATER_REACH = 4
+/** crops and saplings need light: open sky above, or a light source this close */
+const LIGHT_REACH = 4
+/** leaves farther than this (through leaves) from any log decay */
+const LEAF_REACH = 4
+/** a broken log makes the leaves this close check whether they still have a log */
+const DECAY_AREA = 5
 
 export type SessionEvents = {
   /** a block changed (multiplayer: broadcast it) */
   onBlock(x: number, y: number, z: number, id: number): void
-  onHurt(playerId: string, amount: number, x: number, z: number): void
+  /** a player was hit from (x, z) (after armour; blocked = a raised shield stopped it, amount 0) */
+  onHurt(playerId: string, amount: number, x: number, z: number, blocked?: boolean): void
+  /** a player picked items up (already added to their inventory) */
   onPickup(playerId: string, item: string, count: number): void
   onExplosion(x: number, y: number, z: number, blocks: { x: number; y: number; z: number; type: number }[]): void
-  onArrow(fx: number, fy: number, fz: number, tx: number, ty: number, tz: number): void
+  onArrow(fx: number, fy: number, fz: number, tx: number, ty: number, tz: number, t?: number): void
   onFurnace(key: string, data: FurnaceData | null): void
+  /** a chest's contents changed (null = the chest is gone) */
+  onChest?(key: string, slots: Slots | null): void
+  /** content phase 9: a splash potion flew from (fx..) and burst at (tx..) after t s, in this colour */
+  onSplash?(fx: number, fy: number, fz: number, tx: number, ty: number, tz: number, t: number, color: string): void
+  /** a player got an instant effect (healing / harming / saturation: the browser applies it to health) */
+  onInstant?(playerId: string, effect: string, amount: number): void
+  /** a player's effects changed (their inventory goes back to them) */
+  onEffects?(playerId: string): void
+  /** a fireball flies (a cinderwisp's, a wailer's big one) */
+  onFireball?(fx: number, fy: number, fz: number, tx: number, ty: number, tz: number, t: number, big: boolean): void
+  /** a player went through an Ember Gate: they stand at (x, y, z) now (feet) */
+  onTravel?(playerId: string, x: number, y: number, z: number): void
+  /** content phase 10: a player opened trading with a townsperson (or the trades changed after a trade) */
+  onTrade?(playerId: string, view: TradeView): void
+  /** something to see and hear in the world (fangs, a hag drinking, a cure, a raid's horn...) */
+  onSpell?(kind: string, x: number, y: number, z: number): void
+  /** content phase 11: a player got onto a cart (mobId) or off it (null) */
+  onRide?(playerId: string, mobId: number | null): void
+  /** a player opened a cart's chest / funnel (key: its container) */
+  onOpenCart?(playerId: string, key: string, size: number): void
+  /** a hag's potion flies */
+  onThrow?(fx: number, fy: number, fz: number, tx: number, ty: number, tz: number, t: number, color: string): void
 }
 
-/** blocks a client may place directly */
-const PLACEABLE = new Uint8Array(256)
-for (const d of BLOCK_DEFS) if (d && (d.item || (isFurnace(d.id) && !isLitFurnace(d.id)))) PLACEABLE[d.id] = 1
+/** what the trading screen shows: who, their level, experience, and the offers */
+export type TradeView = { mobId: number; name: string; level: number; xp: number; next: number; peddler: boolean; offers: Offer[] }
+
+/** finds a player's inventory (server: per connected player; browser: the local one) */
+export type InventoryLookup = (playerId: string) => Inventory | null
+
+/** blocks a client may place directly: block items, the blocks other items place (seeds...), facings */
+const PLACEABLE = new Uint8Array(BLOCK_LIMIT)
+for (const d of BLOCK_DEFS) if (d && (d.item || (isFurnace(d.id) && !isLitFurnace(d.id)) || isChest(d.id) || PLACE_VARIANT[d.id])) PLACEABLE[d.id] = 1
+for (const it of ITEM_REGISTRY.values()) if (it.block !== undefined) PLACEABLE[it.block] = 1
+for (let f = 0; f < 4; f++) PLACEABLE[B.bed_foot_n + f] = 1
+
+/** wood type by id (saplings grow its tree) */
+const WOOD_BY_ID = new Map(WOODS.map(w => [w.id, w]))
+const FLOWER_BLOCKS = FLOWERS.map(f => f.block)
 
 /** max distance from the player's eye to a block centre they edit (reach + latency) */
 const MAX_REACH = 7
 
+/** content phase 12: what a star beacon's pyramid may be built of */
+const BEACON_BLOCK = new Uint8Array(BLOCK_LIMIT)
+for (const d of BLOCK_DEFS) if (d && (BEACON_BASE as readonly string[]).includes(d.name)) BEACON_BLOCK[d.id] = 1
+
 /** what a removed block becomes: water flows into it from the sides or above */
 export const removalResult = (w: { getBlock(x: number, y: number, z: number): number }, x: number, y: number, z: number) => {
+  const into = BREAKS_INTO[w.getBlock(x, y, z)]
+  if (into >= 0) return into
   if (w.getBlock(x, y + 1, z) === B.water) return B.water
   if (w.getBlock(x + 1, y, z) === B.water || w.getBlock(x - 1, y, z) === B.water) return B.water
   if (w.getBlock(x, y, z + 1) === B.water || w.getBlock(x, y, z - 1) === B.water) return B.water
@@ -49,25 +204,81 @@ export const removalResult = (w: { getBlock(x: number, y: number, z: number): nu
 }
 
 export class GameSession {
-  constructor(world: SessionWorld, events: SessionEvents, random: () => number = Math.random) {
+  constructor(world: SessionWorld, events: SessionEvents, inventories: InventoryLookup, random: () => number = Math.random) {
     this.world = world
     this.events = events
+    this.inventories = inventories
     this.random = random
     this.sim = new MobSim(world, {
-      onHurt: (p, a, x, z) => events.onHurt(p, a, x, z),
+      onHurt: (p, a, x, z, kind, mobId) => this.defend(p, a, x, z, kind, mobId),
       onExplosion: (x, y, z, blocks) => {
         for (const b of blocks) {
+          if (isContainer(b.type)) this.lootFill(b.x, b.y, b.z)
           this.setBlock(b.x, b.y, b.z, B.air, true)
           // about a third of the blocks drop (no tool: stone etc. drop nothing)
           if (this.random() < 0.33) this.sim.spawnItems(b.x + 0.5, b.y + 0.3, b.z + 0.5, blockDrops(b.type, null, this.random), 0.5)
-          if (isFurnace(b.type)) this.dropFurnace(b.x, b.y, b.z)
+          if (isFurnace(b.type) || isCampfire(b.type)) this.dropFurnace(b.x, b.y, b.z)
+          if (isContainer(b.type)) this.dropChest(b.x, b.y, b.z, b.type)
+          if (isBed(b.type)) this.removeBedPartner(b.x, b.y, b.z, b.type)
         }
         events.onExplosion(x, y, z, blocks)
       },
-      onPickup: (p, item, n) => events.onPickup(p, item, n),
-      onArrow: (fx, fy, fz, tx, ty, tz) => events.onArrow(fx, fy, fz, tx, ty, tz)
+      // items go into the player's inventory as far as there is room
+      onPickup: (p, item, n, extra) => {
+        const inv = this.inventories(p)
+        if (!inv) return 0
+        if (item === XP_ORB) {
+          inv.xp += this.mend(inv, n)
+          inv.changed()
+          events.onPickup(p, item, n)
+          return n
+        }
+        const taken = extra ? n - inv.addStack({ id: item, count: n, ...extra }) : n - inv.add(item, Math.min(n, inv.room(item)))
+        if (taken > 0) events.onPickup(p, item, taken)
+        return taken
+      },
+      onArrow: (fx, fy, fz, tx, ty, tz, t) => events.onArrow(fx, fy, fz, tx, ty, tz, t),
+      onFireball: (fx, fy, fz, tx, ty, tz, t, big) => events.onFireball?.(fx, fy, fz, tx, ty, tz, t, big),
+      onEffect: (pid, effect, seconds, level = 0) => {
+        const inv = this.inventories(pid)
+        if (!inv) return
+        // an Ill Omen grows a level with each captain (at most V); a stronger effect replaces a weaker one
+        const amp = level < 0 ? Math.min(4, effectLevel(inv.effects, effect, this.time)) : level
+        if (level < 0) delete inv.effects[effect]
+        if (addEffect(inv.effects, effect, amp, seconds, this.time)) {
+          inv.changed()
+          events.onEffects?.(pid)
+        }
+      },
+      onSpell: (kind, x, y, z) => events.onSpell?.(kind, x, y, z),
+      onRide: (pid, mobId) => events.onRide?.(pid, mobId),
+      // the Wyrm fell: the exit gate and its egg rise in the middle of the main island; a great deal of experience
+      onWyrmDead: (x, y, z) => {
+        exitGate((bx, by, bz, id) => this.setBlock(bx, by, bz, id))
+        for (let k = 0; k < 12; k++) this.sim.spawnOrbs(x + (this.random() - 0.5) * 4, y, z + (this.random() - 0.5) * 4, 50)
+        events.onSpell?.('victory', x, y, z)
+      },
+      // a broken cart's chest / funnel spills
+      onCartGone: (key, x, y, z) => {
+        const stacks = this.chests.remove(key)
+        if (stacks.length) this.sim.spawnItems(x, y + 0.5, z, stacks, 0.5)
+      },
+      onThrow: (fx, fy, fz, tx, ty, tz, t, color) => events.onThrow?.(fx, fy, fz, tx, ty, tz, t, color)
     })
     this.furnaces.onChange = (key, data) => events.onFurnace(key, data)
+    // a campfire's cooked food pops out on top of it
+    this.furnaces.onDrop = (key, stack) => {
+      const [x, y, z] = parseEditKey(key)
+      this.sim.spawnItems(x + 0.5, y + 0.6, z + 0.5, [stack], 0.3)
+    }
+    this.chests.onChange = (key, slots) => {
+      events.onChest?.(key, slots)
+      // gauges read how full a container is
+      if (key[0] === 'c') return
+      const [cx, cy, cz] = parseEditKey(key)
+      this.circuits.containerChanged(cx, cy, cz)
+    }
+    this.circuits = new Circuits(this.circuitHost())
     this.furnaces.onLit = (key, lit) => {
       const [x, y, z] = parseEditKey(key)
       const id = this.world.getBlock(x, y, z)
@@ -77,22 +288,301 @@ export class GameSession {
 
   world: SessionWorld
   events: SessionEvents
+  inventories: InventoryLookup
   random: () => number
   sim: MobSim
+  /** content phase 11: spark power, pistons, machines, rails */
+  circuits: Circuits
   furnaces = new FurnaceStore()
+  chests = new ChestStore()
+  /** planted things ("x,y,z") that may still grow: crops, stems, bushes, saplings, reeds, cacti */
+  crops = new Set<string>()
+  private cropTimer = 0
+  /** which twentieth of the crops gets its moisture checked this second */
+  private cropPass = 0
+  /** leaves that lost their tree: "x,y,z" -> world time they fall */
+  private decay = new Map<string, number>()
   /** world time in seconds (0 = first sunrise) */
   time = START_TIME
+  /** the players of the last tick (where a hit came from, relative to them) */
+  private players: SimPlayer[] = []
+  /** alembics that may be brewing (checked once a second) */
+  brewing = new Set<string>()
+  /** players holding a shield up: since when (world time) */
+  private guards = new Map<string, number>()
+  /** each player's last swing at a mob (world time): the next one charges from there */
+  private lastSwing = new Map<string, number>()
+  /** each player's last bow shot (world time): a bow cannot be drawn further than the time since */
+  private lastShot = new Map<string, number>()
+  private arrowPath: ArrowPath = { hit: 'none', x: 0, y: 0, z: 0, t: 0, mobId: -1 }
 
   tick(dt: number, players: SimPlayer[]) {
     this.time += dt
+    this.players = players
     this.sim.tick(dt, players, isDaytime(this.time))
+    this.circuits.update(dt)
+    this.funnelCarts(dt)
     this.furnaces.tick(dt)
+    this.cropTimer += dt
+    if (this.cropTimer >= 1) {
+      this.growCrops(this.cropTimer)
+      this.cropTimer = 0
+      this.pruneAllEffects()
+      this.brewAll()
+      this.omens()
+      this.shrines()
+    }
+    if (this.decay.size) this.decayLeaves()
   }
 
   private setBlock(x: number, y: number, z: number, id: number, silent = false) {
+    const old = this.world.getBlock(x, y, z)
     this.world.setBlock(x, y, z, id)
+    // content phase 12: star beacons and tide hearts are watched
+    if (id >= B.star_beacon && id < B.star_beacon + 12) this.beacons.add(editKey(x, y, z))
+    if (id === B.tide_heart || id === B.tide_heart + 1) this.tideHearts.add(editKey(x, y, z))
+    // circuits look again near circuit parts (and at what a watcher sees)
+    if (old !== id) {
+      let near = CIRCUIT_KIND[old] || CIRCUIT_KIND[id]
+      for (let d = 0; d < 6 && !near; d++) near = CIRCUIT_KIND[this.world.getBlock(x + DIR6[d][0], y + DIR6[d][1], z + DIR6[d][2])]
+      if (near) this.circuits.changed(x, y, z, old, id)
+    }
+    const key = editKey(x, y, z)
+    if (GROW[id]) this.crops.add(key)
+    else this.crops.delete(key)
     if (!silent) this.events.onBlock(x, y, z, id)
   }
+
+  /** find the crops of a loaded world (they are always edits): call once after loading */
+  loadCrops(chunkEdits: Map<number, Map<number, number>>) {
+    this.crops.clear()
+    const parts: [number, number, number, number][] = []
+    for (const [key, list] of chunkEdits) {
+      const [cx, cz] = chunkOf(key)
+      for (const [i, id] of list) {
+        if (CIRCUIT_KIND[id]) parts.push([cx * 16 + (i & 15), i >> 8, cz * 16 + ((i >> 4) & 15), id])
+        if ((id >= B.star_beacon && id < B.star_beacon + 12) || id === B.tide_heart || id === B.tide_heart + 1)
+          (id >= B.star_beacon && id < B.star_beacon + 12 ? this.beacons : this.tideHearts).add(editKey(cx * 16 + (i & 15), i >> 8, cz * 16 + ((i >> 4) & 15)))
+        if (!GROW[id]) continue
+        this.crops.add(editKey(cx * 16 + (i & 15), i >> 8, cz * 16 + ((i >> 4) & 15)))
+      }
+    }
+    // content phase 11: plates, funnels, detector rails are watched again; everything looks once
+    this.circuits.loadEdits(parts)
+  }
+
+  /**
+   * Each planted thing grows now and then by its rule (content: grow). Crops are faster on wet
+   * farmland; moisture is re-checked for one crop in 20 each second (every crop every 20 s), so a big
+   * farm costs a little every second instead of a spike. Crops and saplings need light; the light
+   * check runs only when a plant is about to grow.
+   */
+  private growCrops(dt: number) {
+    const pass = this.cropPass++ % 20
+    let i = 0
+    for (const key of this.crops) {
+      const [x, y, z] = parseEditKey(key)
+      const id = this.world.editAt(x, y, z)
+      const rule = id === undefined ? undefined : GROW[id]
+      if (id === undefined || !rule) {
+        this.crops.delete(key)
+        continue
+      }
+      let wet = false
+      if (rule.kind === 'stage' && rule.farmland) {
+        let below = this.world.editAt(x, y - 1, z)
+        if (below === undefined || !isFarmland(below)) continue
+        // farmland gets wet / dries out as water comes and goes (loaded ground only)
+        if (i++ % 20 === pass && this.world.isLoaded(x, z)) {
+          const want = this.waterNear(x, y - 1, z) ? B.farmland_wet : B.farmland
+          if (want !== below) {
+            this.setBlock(x, y - 1, z, want)
+            below = want
+          }
+        }
+        wet = below === B.farmland_wet
+      }
+      const seconds = rule.seconds * (rule.kind === 'stage' && rule.farmland && !wet ? DRY_SLOWDOWN : 1)
+      if (this.random() >= dt / seconds) continue
+      this.growOnce(x, y, z, id)
+    }
+  }
+
+  /** one growth step of the plant at (x, y, z) (from time or bone meal); true when something changed */
+  private growOnce(x: number, y: number, z: number, id: number): boolean {
+    const rule = GROW[id]
+    if (!rule) return false
+    const loaded = this.world.isLoaded(x, z)
+    if (rule.kind === 'stage') {
+      if (rule.farmland && loaded && !this.lit(x, y, z)) return false
+      this.setBlock(x, y, z, rule.next)
+      return true
+    }
+    if (rule.kind === 'age') {
+      this.setBlock(x, y, z, rule.next)
+      return true
+    }
+    if (!loaded) return false
+    if (rule.kind === 'tree') {
+      if (!this.lit(x, y, z)) return false
+      return this.growTree(x, y, z, id, rule.wood)
+    }
+    if (rule.kind === 'fruit') {
+      // a gourd on a free block beside the stem, with soil under it
+      const [dx, dz] = [[1, 0], [-1, 0], [0, 1], [0, -1]][Math.floor(this.random() * 4)]
+      const at = this.world.getBlock(x + dx, y, z + dz)
+      if (at !== B.air && at !== B.short_grass) return false
+      if (!SOIL[this.world.getBlock(x + dx, y - 1, z + dz)]) return false
+      this.setBlock(x + dx, y, z + dz, rule.fruit)
+      return true
+    }
+    // tall: grow on top while the column is shorter than max
+    let base = y
+    while (this.world.getBlock(x, base - 1, z) === id) base--
+    let top = y
+    while (this.world.getBlock(x, top + 1, z) === id) top++
+    if (top - base + 1 >= rule.max || top + 1 >= HEIGHT || this.world.getBlock(x, top + 1, z) !== B.air) {
+      this.crops.delete(editKey(x, y, z))
+      return false
+    }
+    this.setBlock(x, top + 1, z, id)
+    if (top !== y) this.crops.delete(editKey(x, y, z))
+    return true
+  }
+
+  /** a sapling becomes its wood type's tree if the trunk has room (else it tries again later) */
+  private growTree(x: number, y: number, z: number, sapling: number, woodId: string) {
+    const wood = WOOD_BY_ID.get(woodId)
+    if (!wood) return false
+    const [lo, hi] = wood.height
+    const height = lo + Math.floor(this.random() * (hi - lo + 1))
+    if (y + height + 3 >= HEIGHT) return false
+    for (let k = 1; k < height; k++) {
+      const b = this.world.getBlock(x, y + k, z)
+      if (b !== B.air && !LEAVES[b] && !REPLACEABLE[b]) return false
+    }
+    const seed = Math.floor(this.random() * 2147483647)
+    this.setBlock(x, y, z, B.air, true)
+    buildTree(wood, x, y, z, height, seed, (bx, by, bz, block, overwrite) => {
+      if (by < 0 || by >= HEIGHT) return
+      const cur = this.world.getBlock(bx, by, bz)
+      const free = cur === B.air || (REPLACEABLE[cur] === 1 && !BLOCK_DEFS[cur]?.liquid) || (bx === x && by === y && bz === z)
+      if (free || (overwrite && LEAVES[cur])) this.setBlock(bx, by, bz, block)
+    })
+    void sapling
+    return true
+  }
+
+  /** light for plants: open sky above (nothing opaque) or a light source within LIGHT_REACH */
+  private lit(x: number, y: number, z: number) {
+    let open = true
+    for (let k = y + 1; k < HEIGHT; k++) {
+      if (OPAQUE[this.world.getBlock(x, k, z)]) {
+        open = false
+        break
+      }
+    }
+    if (open) return true
+    const r = LIGHT_REACH
+    for (let dy = -r; dy <= r; dy++)
+      for (let dz = -r; dz <= r; dz++)
+        for (let dx = -r; dx <= r; dx++) {
+          if (Math.abs(dx) + Math.abs(dy) + Math.abs(dz) > r) continue
+          if (LIGHT_EMIT[this.world.getBlock(x + dx, y + dy, z + dz)] >= 10) return true
+        }
+    return false
+  }
+
+  // ------------------------------------------------------------ leaf decay
+
+  /**
+   * A log is gone: leaves around it that no longer reach a log through leaves (LEAF_REACH steps)
+   * fall one by one over the next seconds, dropping what leaves drop (saplings, apples...).
+   */
+  private leavesLostLog(x: number, y: number, z: number) {
+    if (!this.world.isLoaded(x, z)) return
+    const R = DECAY_AREA
+    const S = R + LEAF_REACH
+    const size = 2 * S + 1
+    const idx = (dx: number, dy: number, dz: number) => ((dy + S) * size + (dz + S)) * size + (dx + S)
+    const dist = new Int8Array(size * size * size).fill(-1)
+    const queue: number[] = []
+    // every log in the wider box seeds the search
+    for (let dy = -S; dy <= S; dy++)
+      for (let dz = -S; dz <= S; dz++)
+        for (let dx = -S; dx <= S; dx++) {
+          if (!LOGS[this.world.getBlock(x + dx, y + dy, z + dz)]) continue
+          dist[idx(dx, dy, dz)] = 0
+          queue.push(dx, dy, dz)
+        }
+    for (let q = 0; q < queue.length; q += 3) {
+      const [dx, dy, dz] = [queue[q], queue[q + 1], queue[q + 2]]
+      const d = dist[idx(dx, dy, dz)]
+      if (d >= LEAF_REACH) continue
+      for (const [ox, oy, oz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+        const nx = dx + ox
+        const ny = dy + oy
+        const nz = dz + oz
+        if (Math.abs(nx) > S || Math.abs(ny) > S || Math.abs(nz) > S || dist[idx(nx, ny, nz)] >= 0) continue
+        if (!LEAVES[this.world.getBlock(x + nx, y + ny, z + nz)]) continue
+        dist[idx(nx, ny, nz)] = d + 1
+        queue.push(nx, ny, nz)
+      }
+    }
+    for (let dy = -R; dy <= R; dy++)
+      for (let dz = -R; dz <= R; dz++)
+        for (let dx = -R; dx <= R; dx++) {
+          if (dist[idx(dx, dy, dz)] >= 0 || !LEAVES[this.world.getBlock(x + dx, y + dy, z + dz)]) continue
+          const key = editKey(x + dx, y + dy, z + dz)
+          if (!this.decay.has(key) && this.decay.size < 4000) this.decay.set(key, this.time + 1 + this.random() * 14)
+        }
+  }
+
+  /** leaves whose time has come fall (re-checked: a new log nearby saves them) */
+  private decayLeaves() {
+    let n = 0
+    for (const [key, at] of this.decay) {
+      if (at > this.time) continue
+      this.decay.delete(key)
+      const [x, y, z] = parseEditKey(key)
+      const id = this.world.getBlock(x, y, z)
+      if (!LEAVES[id] || this.reachesLog(x, y, z)) continue
+      this.setBlock(x, y, z, B.air)
+      const drops = blockDrops(id, null, this.random)
+      if (drops.length) this.sim.spawnItems(x + 0.5, y + 0.3, z + 0.5, drops, 0.5)
+      if (++n >= 24) break
+    }
+  }
+
+  /** do these leaves reach a log within LEAF_REACH steps through leaves? */
+  private reachesLog(x: number, y: number, z: number) {
+    const seen = new Set<string>([editKey(x, y, z)])
+    let frontier: [number, number, number][] = [[x, y, z]]
+    for (let d = 0; d < LEAF_REACH && frontier.length; d++) {
+      const next: [number, number, number][] = []
+      for (const [fx, fy, fz] of frontier)
+        for (const [ox, oy, oz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+          const k = editKey(fx + ox, fy + oy, fz + oz)
+          if (seen.has(k)) continue
+          seen.add(k)
+          const b = this.world.getBlock(fx + ox, fy + oy, fz + oz)
+          if (LOGS[b]) return true
+          if (LEAVES[b]) next.push([fx + ox, fy + oy, fz + oz])
+        }
+      frontier = next
+    }
+    return false
+  }
+
+  /** is there water within reach of farmland at (x, y, z)? (same level or one up, like Java) */
+  private waterNear(x: number, y: number, z: number) {
+    for (let dy = 0; dy <= 1; dy++)
+      for (let dz = -WATER_REACH; dz <= WATER_REACH; dz++)
+        for (let dx = -WATER_REACH; dx <= WATER_REACH; dx++) if (this.world.getBlock(x + dx, y + dy, z + dz) === B.water) return true
+    return false
+  }
+
+
 
   private inReach(p: SimPlayer, x: number, y: number, z: number) {
     const dx = p.x - (x + 0.5)
@@ -106,57 +596,1263 @@ export class GameSession {
     if (stacks.length) this.sim.spawnItems(x + 0.5, y + 0.5, z + 0.5, stacks, 0.5)
   }
 
-  /** A player finished mining (x, y, z) with `tool` in hand. Returns the new block id or -1 if refused. */
-  breakBlock(p: SimPlayer, x: number, y: number, z: number, tool: string | null) {
+  /** a chest is gone: its contents drop; the other half of a double chest becomes a single chest */
+  private dropChest(x: number, y: number, z: number, id: number) {
+    // an alembic's brewing state is not an item to drop
+    const stacks = this.chests.remove(editKey(x, y, z)).filter(s => !isHiddenItem(s.id))
+    this.brewing.delete(editKey(x, y, z))
+    if (stacks.length) this.sim.spawnItems(x + 0.5, y + 0.5, z + 0.5, stacks, 0.5)
+    const partner = chestPartner(id, x, z)
+    if (partner) {
+      const pid = this.world.getBlock(partner[0], y, partner[1])
+      if (isDoubleChest(pid) && chestFacingOf(pid) === chestFacingOf(id)) this.setBlock(partner[0], y, partner[1], B.chest_n + chestFacingOf(pid))
+    }
+  }
+
+  /** a placed single chest joins a single chest beside it (same facing) into a double chest */
+  private joinChest(x: number, y: number, z: number, id: number) {
+    const f = chestFacingOf(id)
+    const [rx, rz] = CHEST_RIGHT[f]
+    const single = B.chest_n + f
+    if (this.world.getBlock(x + rx, y, z + rz) === single) {
+      this.setBlock(x, y, z, B.chest_l_n + f)
+      this.setBlock(x + rx, y, z + rz, B.chest_r_n + f)
+    } else if (this.world.getBlock(x - rx, y, z - rz) === single) {
+      this.setBlock(x, y, z, B.chest_r_n + f)
+      this.setBlock(x - rx, y, z - rz, B.chest_l_n + f)
+    }
+  }
+
+  /** the chest at `key` if the player can use it (a chest within reach): both halves of a double chest, left first */
+  openChest(p: SimPlayer, key: string): ChestView | null {
+    // a cart's chest or funnel: the cart within reach
+    if (key[0] === 'c') {
+      const cart = this.cartByKey(key)
+      if (!cart || (cart.x - p.x) ** 2 + (cart.y - p.y) ** 2 + (cart.z - p.z) ** 2 > 7 * 7) return null
+      return this.viewChest(key)
+    }
+    const [x, y, z] = parseEditKey(key)
+    if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(z) || !this.inReach(p, x, y, z)) return null
+    return this.viewChest(key)
+  }
+
+  /** the chest view at `key` (no reach check: for sending updates to viewers), null when no chest is there */
+  viewChest(key: string): ChestView | null {
+    if (key[0] === 'c') return this.cartByKey(key) ? { keys: [key], slots: this.chests.ensure(key) } : null
+    const [x, y, z] = parseEditKey(key)
+    if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(z)) return null
+    const id = this.world.getBlock(x, y, z)
+    if (!isContainer(id)) return null
+    this.lootFill(x, y, z)
+    const partner = chestPartner(id, x, z)
+    const pid = partner ? this.world.getBlock(partner[0], y, partner[1]) : 0
+    if (!partner || !isDoubleChest(pid) || chestFacingOf(pid) !== chestFacingOf(id)) return { keys: [key], slots: this.chests.ensure(key) }
+    const other = editKey(partner[0], y, partner[1])
+    const keys = id < B.chest_r_n ? [key, other] : [other, key]
+    return { keys, slots: [...this.chests.ensure(keys[0]), ...this.chests.ensure(keys[1])] }
+  }
+
+  /**
+   * A structure's chest (world generation version 2) gets its loot the first time anyone opens it,
+   * breaks it or blows it up. Rewriting the block as an edit marks it filled for good (saved with
+   * the world like any edit; a chest a player placed is an edit already, so it never fills).
+   */
+  private lootFill(x: number, y: number, z: number) {
+    const seed = this.world.seed
+    if (seed === undefined || this.world.editAt(x, y, z) !== undefined) return
+    const table = structureLootAt(seed, this.world.genVersion ?? 1, x, y, z)
+    if (!table) return
+    const id = this.world.getBlock(x, y, z)
+    if (!isContainer(id)) return
+    this.world.setBlock(x, y, z, id)
+    const key = editKey(x, y, z)
+    const slots = this.chests.ensure(key)
+    let rolled = rollLoot(table, this.random)
+    for (let tries = 0; tries < 3 && !rolled.length; tries++) rolled = rollLoot(table, this.random)
+    const loot = enchantFinds(rolled, this.random)
+    for (const s of loot) {
+      const stack = cleanStack(s)
+      if (!stack) continue
+      // each stack in a random free slot, so a chest looks rummaged rather than sorted
+      const free: number[] = []
+      for (let i = 0; i < slots.length; i++) if (!slots[i]) free.push(i)
+      if (!free.length) break
+      slots[free[Math.floor(this.random() * free.length)]] = stack
+    }
+    this.chests.touched(key)
+  }
+
+  /**
+   * A right-click on an Ember Gate: the player crosses to the other side (the world <-> the
+   * Cinderlands, 8 : 1), onto safe ground near the matching place; a gate is built beside the
+   * arrival when none stands near, so the way back is right there. Returns where they stand, or null.
+   */
+  useGate(p: SimPlayer, x: number, y: number, z: number, gen = 1) {
+    if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(z) || !this.inReach(p, x, y, z)) return null
+    const gate = this.world.getBlock(x, y, z)
+    if (gate !== B.ember_gate && gate !== B.drift_gate) return null
+    const get = (bx: number, by: number, bz: number) => (this.world.probe ? this.world.probe(bx, by, bz) : this.world.getBlock(bx, by, bz))
+    let dest: { x: number; y: number; z: number } | null
+    // content phase 12: a Drift Gate goes to the Drift's main island, and from the Drift back to the world's spawn
+    if (gate === B.drift_gate) {
+      if (isDrift(z)) {
+        const s = this.world.seed !== undefined ? findSpawn(this.world.seed, 0, 0, gen) : null
+        dest = s ? { x: Math.floor(s.x), y: Math.floor(s.y), z: Math.floor(s.z) } : null
+        if (dest) while (dest.y < HEIGHT - 3 && (SOLID[get(dest.x, dest.y, dest.z)] || SOLID[get(dest.x, dest.y + 1, dest.z)])) dest.y++
+      } else dest = driftArrival(get, id => SOLID[id] === 1)
+      if (!dest) return null
+      let back = false
+      for (let dx = -6; dx <= 6 && !back; dx++) for (let dz = -6; dz <= 6 && !back; dz++) for (let dy = -3; dy <= 3; dy++) if (get(dest.x + dx, dest.y + dy, dest.z + dz) === B.drift_gate) back = true
+      if (!back) {
+        const gx = dest.x + 2
+        this.setBlock(gx, dest.y, dest.z, B.drift_gate)
+        if (SOLID[get(gx, dest.y - 1, dest.z)] !== 1) this.setBlock(gx, dest.y - 1, dest.z, isDrift(dest.z) ? B.driftstone_bricks : B.cobblestone)
+        if (SOLID[get(gx, dest.y + 1, dest.z)] === 1) this.setBlock(gx, dest.y + 1, dest.z, B.air)
+      }
+      this.events.onTravel?.(p.id, dest.x + 0.5, dest.y, dest.z + 0.5)
+      return { x: dest.x + 0.5, y: dest.y, z: dest.z + 0.5 }
+    }
+    if (isCinder(x)) {
+      const [wx, wz] = toWorld(x, z)
+      const s = this.world.seed !== undefined ? findSpawn(this.world.seed, wx, wz, gen) : null
+      dest = s ? { x: Math.floor(s.x), y: Math.floor(s.y), z: Math.floor(s.z) } : null
+      // findSpawn reads the land as generated: step up over anything built since
+      if (dest) while (dest.y < HEIGHT - 3 && (SOLID[get(dest.x, dest.y, dest.z)] || SOLID[get(dest.x, dest.y + 1, dest.z)])) dest.y++
+    } else {
+      const [cx, cz] = toCinder(x, z)
+      dest = findCinderSpot(get, cx, cz, id => SOLID[id] === 1)
+    }
+    if (!dest) return null
+    // the way back: a gate beside the arrival unless one is close
+    let near = false
+    for (let dx = -6; dx <= 6 && !near; dx++) for (let dz = -6; dz <= 6 && !near; dz++) for (let dy = -3; dy <= 3; dy++) if (get(dest.x + dx, dest.y + dy, dest.z + dz) === B.ember_gate) near = true
+    if (!near) {
+      const gx = dest.x + 2
+      this.setBlock(gx, dest.y, dest.z, B.ember_gate)
+      if (SOLID[get(gx, dest.y - 1, dest.z)] !== 1) this.setBlock(gx, dest.y - 1, dest.z, isCinder(gx) ? B.cinder_bricks : B.cobblestone)
+      if (SOLID[get(gx, dest.y + 1, dest.z)] === 1) this.setBlock(gx, dest.y + 1, dest.z, B.air)
+    }
+    this.events.onTravel?.(p.id, dest.x + 0.5, dest.y, dest.z + 0.5)
+    return { x: dest.x + 0.5, y: dest.y, z: dest.z + 0.5 }
+  }
+
+  /** the slot rule of the container at `key` (the alembic's; others take anything) */
+  chestRuleAt(key: string) {
+    if (key[0] === 'c') {
+      const cart = this.cartByKey(key)
+      return cart?.type === MobType.funnel_cart ? (i: number) => i < 5 : undefined
+    }
+    const [x, y, z] = parseEditKey(key)
+    const id = this.world.getBlock(x, y, z)
+    if (isAlembic(id)) return alembicAccepts
+    const size = containerSize(id)
+    return size < CHEST_SIZE ? (i: number) => i < size : undefined
+  }
+
+  /** after a change to an open chest view: back into each chest, marked for saving / viewers */
+  commitChest(view: ChestView) {
+    if (view.keys.length === 1) {
+      this.chests.touched(view.keys[0])
+      if (view.keys[0][0] === 'c') return
+      // an alembic starts working when it has something to brew
+      const [x, y, z] = parseEditKey(view.keys[0])
+      if (isAlembic(this.world.getBlock(x, y, z))) this.brewing.add(view.keys[0])
+      return
+    }
+    view.keys.forEach((key, h) => {
+      const slots = this.chests.ensure(key)
+      for (let i = 0; i < CHEST_SIZE; i++) slots[i] = view.slots[h * CHEST_SIZE + i] ?? null
+      this.chests.touched(key)
+    })
+  }
+
+  // ------------------------------------------------------------ beds
+
+  /** removing one half of a bed removes the other (one bed drops, from the caller) */
+  private removeBedPartner(x: number, y: number, z: number, id: number) {
+    const [px, pz] = bedPartner(id, x, z)
+    const pid = this.world.getBlock(px, y, pz)
+    if (isBed(pid) && isBedHead(pid) !== isBedHead(id)) this.setBlock(px, y, pz, B.air)
+  }
+
+  /** the head block of the bed at (x, y, z), or null when there is no bed */
+  bedHead(x: number, y: number, z: number): [number, number, number] | null {
+    const id = this.world.getBlock(x, y, z)
+    if (!isBed(id)) return null
+    if (isBedHead(id)) return [x, y, z]
+    const [hx, hz] = bedPartner(id, x, z)
+    return isBedHead(this.world.getBlock(hx, y, hz)) ? [hx, y, hz] : null
+  }
+
+  /** can the player sleep in the bed at (x, y, z) now? (in reach, night, no monsters within 8 blocks) */
+  canSleep(p: SimPlayer, x: number, y: number, z: number): SleepCheck {
+    if (!this.bedHead(x, y, z) || !this.inReach(p, x, y, z)) return 'far'
+    if (isDaytime(this.time)) return 'day'
+    for (const m of this.sim.mobs.values()) {
+      if (!MOB_DEFS[m.type].hostile) continue
+      if (Math.abs(m.x - (x + 0.5)) <= 8 && Math.abs(m.z - (z + 0.5)) <= 8 && Math.abs(m.y - y) <= 5) return 'monsters'
+    }
+    return 'ok'
+  }
+
+  /** everyone slept: on to the next sunrise */
+  skipNight() {
+    const day = Math.floor(this.time / DAY_LENGTH)
+    let t = day * DAY_LENGTH + START_TIME * 0.5
+    if (t <= this.time) t += DAY_LENGTH
+    this.time = t
+  }
+
+  // ------------------------------------------------------------ hoe and bone meal
+
+  /**
+   * Right-click a block with the held item (blocks.ts useAction decides what happens): a hoe tills
+   * grass / dirt, an axe strips logs, bone meal grows plants (or flowers on grass), ripe berry bushes
+   * are picked. False when nothing happened.
+   */
+  useOn(p: SimPlayer, x: number, y: number, z: number, inv: Inventory) {
+    if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(z) || y < 0 || y >= HEIGHT - 1) return false
+    if (!this.inReach(p, x, y, z)) return false
+    const held = inv.held
+    const id = this.world.getBlock(x, y, z)
+    const action = useAction(id, held?.id, x, y, z, (bx, by, bz) => this.world.getBlock(bx, by, bz))
+    if (action === 'till') {
+      this.setBlock(x, y, z, this.waterNear(x, y, z) ? B.farmland_wet : B.farmland)
+      inv.damageHeld(1)
+      return true
+    }
+    if (action === 'brush') {
+      // the find comes out, the block settles into plain sand / gravel
+      const gravel = id === B.disturbed_gravel
+      this.setBlock(x, y, z, gravel ? B.gravel : B.sand)
+      const finds = enchantFinds(rollLoot(gravel ? 'archaeology/gravel' : 'archaeology/sand', this.random), this.random)
+      if (finds.length) this.sim.spawnItems(x + 0.5, y + 1.05, z + 0.5, finds, 0.2)
+      inv.damageHeld(1)
+      this.events.onSpell?.('brush', x + 0.5, y + 1, z + 0.5)
+      return true
+    }
+    if (action === 'strip') {
+      this.setBlock(x, y, z, STRIP[id])
+      inv.damageHeld(1)
+      return true
+    }
+    if (action === 'toggle') {
+      // doors swing both halves
+      this.setBlock(x, y, z, TOGGLE[id])
+      const dy = PARTNER_DY[id]
+      if (dy) {
+        const other = this.world.getBlock(x, y + dy, z)
+        if (other === PARTNER_ID[id]) this.setBlock(x, y + dy, z, TOGGLE[other])
+      }
+      return true
+    }
+    if (action === 'harvest') {
+      const h = HARVEST[id]!
+      this.setBlock(x, y, z, h.into)
+      const drops = rollLoot(h.loot, this.random)
+      if (drops.length) this.sim.spawnItems(x + 0.5, y + 0.5, z + 0.5, drops, 0.25)
+      return true
+    }
+    if (action === 'meal') {
+      inv.take(1)
+      if (id === B.grass_block) this.bloom(x, y, z)
+      else this.boneMeal(x, y, z, id)
+      return true
+    }
+    if (action === 'compost') {
+      // ready: bone meal pops out and it starts again; else the item goes in and may raise the level
+      if (id === B.composter_ready) {
+        this.setBlock(x, y, z, B.composter_0)
+        this.sim.spawnItems(x + 0.5, y + 1, z + 0.5, [{ id: 'bone_meal', count: 1 }], 0.25)
+        return true
+      }
+      const chance = COMPOST[held!.id]
+      inv.take(1)
+      if (this.random() < chance) this.setBlock(x, y, z, id + 1)
+      return true
+    }
+    if (action === 'pot') {
+      if (id === B.flower_pot) {
+        this.setBlock(x, y, z, POTTED.get(held!.id)!)
+        inv.take(1)
+      } else {
+        // the plant comes back out
+        const plant = POT_PLANT[id]!
+        this.setBlock(x, y, z, B.flower_pot)
+        if (inv.add(plant, 1) > 0) this.sim.spawnItems(x + 0.5, y + 0.6, z + 0.5, [{ id: plant, count: 1 }], 0.25)
+      }
+      return true
+    }
+    return false
+  }
+
+  /**
+   * A bucket used on cell (x, y, z): an empty one scoops up water or lava (or a full cauldron's
+   * water); a full one fills a cauldron or pours into the cell (air or a plant).
+   */
+  bucket(p: SimPlayer, x: number, y: number, z: number, inv: Inventory) {
+    if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(z) || y < 0 || y >= HEIGHT) return false
+    if (!this.inReach(p, x, y, z)) return false
+    const r = bucketUse(inv.held?.id, this.world.getBlock(x, y, z))
+    if (!r) return false
+    this.setBlock(x, y, z, r.block)
+    if (r.block === B.water) this.hardenAround(x, y, z)
+    this.spillNear(x, y, z, swapHeld(inv, r.into))
+    return true
+  }
+
+  private spillNear(x: number, y: number, z: number, stacks: ItemStack[]) {
+    if (stacks.length) this.sim.spawnItems(x + 0.5, y + 0.5, z + 0.5, stacks, 0.5)
+  }
+
+  /** bone meal on a plant: stage plants jump ahead (rule.meal, default 2..5), saplings may grow */
+  private boneMeal(x: number, y: number, z: number, id: number) {
+    const rule = GROW[id]
+    if (rule?.kind === 'tree') {
+      if (this.random() < 0.45) this.growOnce(x, y, z, id)
+      return
+    }
+    if (rule?.kind !== 'stage') return
+    const [lo, hi] = rule.meal ?? [2, 5]
+    let steps = lo + Math.floor(this.random() * (hi - lo + 1))
+    let cur = id
+    while (steps-- > 0) {
+      const r = GROW[cur]
+      if (r?.kind !== 'stage') break
+      cur = r.next
+    }
+    this.setBlock(x, y, z, cur)
+  }
+
+  /** bone meal on grass: short grass and the odd flower spring up around it */
+  private bloom(x: number, y: number, z: number) {
+    for (let k = 0; k < 12; k++) {
+      const bx = x + Math.floor(this.random() * 7) - 3
+      const bz = z + Math.floor(this.random() * 7) - 3
+      for (let by = y + 1; by >= y - 1; by--) {
+        if (this.world.getBlock(bx, by, bz) !== B.grass_block || this.world.getBlock(bx, by + 1, bz) !== B.air) continue
+        const flower = this.random() < 0.15 ? FLOWER_BLOCKS[Math.floor(this.random() * FLOWER_BLOCKS.length)] : B.short_grass
+        this.setBlock(bx, by + 1, bz, flower)
+        break
+      }
+    }
+  }
+
+  /** a player landed on farmland: it becomes dirt and a crop on it pops off (the browser reports it) */
+  trample(p: SimPlayer, x: number, y: number, z: number) {
+    if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(z) || p.dead) return false
+    if (Math.abs(p.x - (x + 0.5)) > 1 || Math.abs(p.z - (z + 0.5)) > 1 || Math.abs(p.y - (y + 1)) > 1.5) return false
+    if (!isFarmland(this.world.getBlock(x, y, z))) return false
+    this.setBlock(x, y, z, B.dirt)
+    this.popUnsupported(x, y + 1, z)
+    return true
+  }
+
+  /** blocks from (x, y, z) upwards that lost their support pop off with their drops (tall plants too) */
+  private popUnsupported(x: number, y: number, z: number) {
+    const get = (bx: number, by: number, bz: number) => this.world.getBlock(bx, by, bz)
+    for (let k = y; k < HEIGHT; k++) {
+      const id = get(x, k, z)
+      if (id === B.air || canStand(id, x, k, z, get)) return
+      this.setBlock(x, k, z, B.air)
+      this.sim.spawnItems(x + 0.5, k + 0.2, z + 0.5, blockDrops(id, null, this.random), 0.25)
+    }
+  }
+
+  /** wall torches and ladders hanging on (x, y, z), and a lantern hanging under it, fall off when it goes */
+  private popAttached(x: number, y: number, z: number) {
+    const get = (bx: number, by: number, bz: number) => this.world.getBlock(bx, by, bz)
+    const pop = (bx: number, by: number, bz: number, id: number) => {
+      this.setBlock(bx, by, bz, B.air)
+      this.sim.spawnItems(bx + 0.5, by + 0.3, bz + 0.5, blockDrops(id, null, this.random), 0.25)
+    }
+    for (let d = 0; d < 4; d++) {
+      const nx = x - DIRS[d][0]
+      const nz = z - DIRS[d][1]
+      const n = get(nx, y, nz)
+      if (SUPPORT[n] === 'wall' && ATTACH[n] === d && !canStand(n, nx, y, nz, get)) pop(nx, y, nz, n)
+    }
+    const below = get(x, y - 1, z)
+    if (SUPPORT[below] === 'ceiling' && !canStand(below, x, y - 1, z, get)) pop(x, y - 1, z, below)
+  }
+
+  /** stacks that did not fit anywhere fall at the player's feet */
+  spill(p: SimPlayer, stacks: ItemStack[]) {
+    if (stacks.length) this.sim.spawnItems(p.x, p.y - 1.2, p.z, stacks, 1.5)
+  }
+
+  /** A player finished mining (x, y, z) with the held item. Returns the new block id or -1 if refused. */
+  breakBlock(p: SimPlayer, x: number, y: number, z: number, inv: Inventory) {
     if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(z) || y < 0 || y >= HEIGHT) return -1
     if (!this.inReach(p, x, y, z)) return -1
     const id = this.world.getBlock(x, y, z)
     const def = BLOCK_DEFS[id]
     if (!def || def.hardness < 0 || id === B.air || def.liquid) return -1
     const result = removalResult(this.world, x, y, z)
+    if (id === B.heart_crystal) this.burstCrystal(x, y, z)
+    if (isContainer(id)) this.lootFill(x, y, z)
     this.setBlock(x, y, z, result)
-    const drops = blockDrops(id, tool, this.random)
-    if (drops.length) this.sim.spawnItems(x + 0.5, y + 0.25, z + 0.5, drops, 0.25)
-    if (isFurnace(id)) this.dropFurnace(x, y, z)
-    // a torch with its support gone pops off
-    if (this.world.getBlock(x, y + 1, z) === B.torch && !SOLID[result]) {
-      this.setBlock(x, y + 1, z, B.air)
-      this.sim.spawnItems(x + 0.5, y + 1.2, z + 0.5, [{ id: 'torch', count: 1 }], 0.25)
+    const held = inv.held
+    const gentle = enchLevel(held, 'featherhand') > 0
+    const drops: ItemStack[] = blockDrops(id, held?.id ?? null, this.random, { bounty: enchLevel(held, 'bounty'), gentle })
+    // gems and minerals give experience (not when they drop as their ore block)
+    const oreXp = ORE_XP[id]
+    if (oreXp && !gentle && canHarvest(id, held?.id)) this.sim.spawnOrbs(x + 0.5, y + 0.5, z + 0.5, oreXp[0] + Math.floor(this.random() * (oreXp[1] - oreXp[0] + 1)))
+    // a potted plant drops its plant too
+    if (POT_PLANT[id]) drops.push({ id: POT_PLANT[id]!, count: 1 })
+    if (isBed(id)) {
+      // either half: both go, one bed drops
+      this.removeBedPartner(x, y, z, id)
+      drops.push({ id: 'bed', count: 1 })
     }
+    wearForBreak(inv, id)
+    if (drops.length) this.sim.spawnItems(x + 0.5, y + 0.25, z + 0.5, drops, 0.25)
+    // a door's other half goes with it (one door drops)
+    const pdy = PARTNER_DY[id]
+    if (pdy) {
+      const other = this.world.getBlock(x, y + pdy, z)
+      if (PARTNER_ID[id] === other || TOGGLE[PARTNER_ID[id]] === other) this.setBlock(x, y + pdy, z, B.air)
+    }
+    if (result === B.water) this.hardenAround(x, y, z)
+    if (isFurnace(id) || isCampfire(id)) this.dropFurnace(x, y, z)
+    if (isContainer(id)) this.dropChest(x, y, z, id)
+    // a torch / plant / crop with its support gone pops off with its drops (a whole reed column too),
+    // and so do wall torches / ladders on its sides and a lantern hanging under it
+    this.popUnsupported(x, y + 1, z)
+    this.popAttached(x, y, z)
+    if (LOGS[id]) this.leavesLostLog(x, y, z)
     return result
   }
 
-  /** A player places block `id` at (x, y, z). Returns true when accepted. */
-  placeBlock(p: SimPlayer, x: number, y: number, z: number, id: number) {
+  /** concrete powder next to water hardens into concrete */
+  private hardenAround(x: number, y: number, z: number) {
+    for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+      const n = this.world.getBlock(x + dx, y + dy, z + dz)
+      if (HARDENS[n]) this.setBlock(x + dx, y + dy, z + dz, HARDENS[n])
+    }
+  }
+  private touchesWater(x: number, y: number, z: number) {
+    for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) if (this.world.getBlock(x + dx, y + dy, z + dz) === B.water) return true
+    return false
+  }
+
+  /** A player places block `id` from the held stack. Returns true when accepted. */
+  placeBlock(p: SimPlayer, x: number, y: number, z: number, id: number, inv: Inventory) {
     if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(z) || y < 0 || y >= HEIGHT) return false
     if (!Number.isInteger(id) || !PLACEABLE[id]) return false
     if (!this.inReach(p, x, y, z)) return false
-    if (!REPLACEABLE[this.world.getBlock(x, y, z)]) return false
-    if (id === B.torch && !SOLID[this.world.getBlock(x, y - 1, z)]) return false
-    this.setBlock(x, y, z, id)
-    if (isFurnace(id)) this.furnaces.ensure(editKey(x, y, z))
+    const here = this.world.getBlock(x, y, z)
+    // a slab onto the other half of the same slab: a double slab
+    if (MERGE[id] && MERGE[here] === MERGE[id] && here !== id) {
+      if (!consumeForPlace(inv, id)) return false
+      this.setBlock(x, y, z, MERGE[id])
+      return true
+    }
+    if (!REPLACEABLE[here]) return false
+    // a door needs the cell above too
+    const pdy = PARTNER_DY[id]
+    if (pdy > 0 && (y + pdy >= HEIGHT || !REPLACEABLE[this.world.getBlock(x, y + pdy, z)])) return false
+    if (!canStand(id, x, y, z, (bx, by, bz) => this.world.getBlock(bx, by, bz))) return false
+    // a bed needs its head cell free too, and ground under both halves
+    let head: [number, number] | null = null
+    if (isBed(id)) {
+      if (isBedHead(id)) return false
+      head = bedPartner(id, x, z)
+      if (!REPLACEABLE[this.world.getBlock(head[0], y, head[1])]) return false
+      if (!SOLID[this.world.getBlock(x, y - 1, z)] || !SOLID[this.world.getBlock(head[0], y - 1, head[1])]) return false
+    }
+    if (!consumeForPlace(inv, id)) return false
+    this.setBlock(x, y, z, HARDENS[id] && this.touchesWater(x, y, z) ? HARDENS[id] : id)
+    if (pdy > 0) this.setBlock(x, y + pdy, z, PARTNER_ID[id])
+    if (head) this.setBlock(head[0], y, head[1], id + (B.bed_head_n - B.bed_foot_n))
+    if (isFurnace(id) || isCampfire(id)) this.furnaces.ensure(editKey(x, y, z), furnaceKindOf(id) ?? 'furnace')
+    if (isChest(id)) this.joinChest(x, y, z, id)
+    if (id === B.husk_skull) this.summonRevenant(x, y, z)
+    if (isRail(id)) shapeRail(x, y, z, Math.abs(p.x - (x + 0.5)) > Math.abs(p.z - (z + 0.5)) ? 1 : 0, (bx, by, bz) => this.world.getBlock(bx, by, bz), (bx, by, bz, b) => this.setBlock(bx, by, bz, b))
     return true
   }
 
-  attack(p: SimPlayer, mobId: number, weapon: string | null) {
-    return this.sim.attack(p, mobId, weaponDamage(weapon))
+  /**
+   * A hit on a player from (x, z): a shield raised for a moment and facing it stops it all (the
+   * shield wears), else armour takes its share (each piece wears).
+   */
+  private defend(playerId: string, amount: number, x: number, z: number, kind: HurtKind = 'melee', mobId?: number) {
+    if (amount <= 0) return
+    const inv = this.inventories(playerId)
+    const p = this.players.find(q => q.id === playerId)
+    if (inv && p) {
+      const up = this.guards.get(playerId)
+      if (up !== undefined && this.time - up >= GUARD_DELAY && shieldIn(inv.held, inv.offhand) && shieldStops(p.x, p.z, p.ry ?? 0, x, z)) {
+        const w = shieldWear(amount)
+        if (ITEM_REGISTRY.get(inv.held?.id ?? '')?.use === 'shield') inv.damageHeld(w)
+        else inv.damageEquip(OFFHAND, w)
+        this.events.onHurt(playerId, 0, x, z, true)
+        return
+      }
+      const { points, toughness } = armorTotals(inv.equip)
+      if (points > 0) {
+        const w = armorWear(amount)
+        amount = afterArmor(amount, points, toughness)
+        for (let i = 0; i < 4; i++) if (inv.equip[i]) inv.damageEquip(i, w)
+      }
+      // Ward and the kind's own protection; Toughness; Fire Ward stops fire
+      amount *= protectionFactor(inv.equip, kind === 'fire' ? 'fire' : kind) * resistanceFactor(inv.effects, this.time)
+      if (kind === 'fire') {
+        if (effectLevel(inv.effects, 'fire_resistance', this.time)) amount = 0
+        else addEffect(inv.effects, 'burning', 0, 4, this.time)
+      }
+      // what the attacker's hit carries (a spider's poison, a husk's hunger...)
+      const biter = mobId !== undefined ? this.sim.mobs.get(mobId) : undefined
+      const carried = biter ? MOB_DATA[biter.type]?.inflicts : undefined
+      if (carried && amount > 0) applyEffects(inv.effects, [carried], this.time, this.random)
+      // Bramble: a chance per level to hurt whatever bit the player (the armour wears more for it)
+      const bramble = brambleLevel(inv.equip)
+      const mob = mobId !== undefined ? this.sim.mobs.get(mobId) : undefined
+      if (bramble > 0 && kind === 'melee' && mob && this.random() < 0.15 * bramble) {
+        this.sim.hurtMob(mob, 1 + Math.floor(this.random() * 4), playerId, mob.x - p.x, mob.z - p.z, 0.3)
+        for (let i = 0; i < 4; i++) if (enchLevel(inv.equip[i], 'bramble')) inv.damageEquip(i, 2)
+      }
+    }
+    this.events.onHurt(playerId, amount, x, z, false)
   }
 
-  /** a dead player's inventory falls where they stood */
-  dropItems(p: SimPlayer, stacks: unknown[]) {
-    const clean = stacks.map(sanitizeStack).filter((s): s is Stack => !!s).slice(0, 36)
-    this.sim.spawnItems(p.x, p.y - 1.2, p.z, clean, 1.5)
+  /** a player raises / lowers a shield (it must be in a hand) */
+  setGuard(p: SimPlayer, on: boolean, inv: Inventory) {
+    if (on && !p.dead && shieldIn(inv.held, inv.offhand)) {
+      if (!this.guards.has(p.id)) this.guards.set(p.id, this.time)
+    } else this.guards.delete(p.id)
   }
 
-  /** furnace slot interaction; returns the player's new cursor / leftover stack */
-  furnace(p: SimPlayer, key: string, op: 'click' | 'right' | 'insert' | 'take', slot: FurnaceSlot | null, stack: unknown): Stack | null {
-    const s = sanitizeStack(stack)
+  /** a player left: forget their shield and swing */
+  forget(playerId: string) {
+    this.guards.delete(playerId)
+    this.lastSwing.delete(playerId)
+    this.lastShot.delete(playerId)
+  }
+
+  /**
+   * A melee hit with the held item. It charges up again after each swing (a quick tap is weak);
+   * a fully charged hit while falling is critical (crit: the browser saw the player falling).
+   */
+  attack(p: SimPlayer, mobId: number, inv: Inventory, crit = false) {
+    const id = inv.held?.id ?? null
+    // a little slack for the network (messages arrive in bunches)
+    const charge = chargeOf(this.time - (this.lastSwing.get(p.id) ?? -1e9) + 0.1, id)
+    this.lastSwing.set(p.id, this.time)
+    const strength = strengthOf(charge)
+    const held = inv.held
+    const target = this.sim.mobs.get(mobId)
+    const def = target ? MOB_DEFS[target.type] : undefined
+    const bonus = meleeBonus(held, !!def?.undead, def?.ai === 'spider' || def?.ai === 'gloop')
+    const damage = Math.max(0, weaponDamage(id) + bonus + meleeEffectBonus(inv.effects, this.time)) * strength * (crit && charge >= CRIT_CHARGE ? CRIT : 1)
+    const gale = enchLevel(held, 'gale')
+    const ember = enchLevel(held, 'ember')
+    const hit = this.sim.attack(p, mobId, damage, strength * (1 + 0.8 * gale), { plunder: enchLevel(held, 'plunder'), fire: ember ? 4 * ember : 0 })
+    if (hit) wearForAttack(inv)
+    return hit
+  }
+
+  /**
+   * Shoot the held bow along (dx, dy, dz) at `power` (0..1, from how long it was drawn): one arrow
+   * is used (the off hand's first), the bow wears 1. The server traces the flight at once.
+   */
+  shoot(p: SimPlayer, dx: number, dy: number, dz: number, power: number, inv: Inventory) {
+    if (p.dead || ![dx, dy, dz, power].every(Number.isFinite)) return false
+    if (ITEM_REGISTRY.get(inv.held?.id ?? '')?.use !== 'bow') return false
+    const len = Math.hypot(dx, dy, dz)
+    if (len < 0.5 || len > 1.5 || power < 0.1) return false
+    // never more than the time since the last shot allows (a little slack for the network)
+    power = Math.min(1, power, bowPower(this.time - (this.lastShot.get(p.id) ?? -1e9) + 0.15))
+    this.lastShot.set(p.id, this.time)
+    const bow = inv.held
+    // Endless Quiver: one arrow carried is enough (it is not used up, and cannot be picked up again)
+    const endless = enchLevel(bow, 'endless') > 0
+    if (inv.offhand?.id === 'arrow') {
+      if (!endless) {
+        inv.offhand.count--
+        if (inv.offhand.count <= 0) inv.equip[OFFHAND] = null
+      }
+    } else {
+      const at = inv.slots.findIndex(s => s?.id === 'arrow')
+      if (at < 0) return false
+      if (!endless) inv.take(1, at)
+    }
+    const longshot = enchLevel(bow, 'longshot')
+    const thrust = enchLevel(bow, 'thrust')
+    const kindle = enchLevel(bow, 'kindle') > 0
+    inv.damageHeld(1)
+    const [ux, uy, uz] = [dx / len, dy / len, dz / len]
+    // from just in front of the eye
+    const fx = p.x + ux * 0.4
+    const fy = p.y - 0.1 + uy * 0.4
+    const fz = p.z + uz * 0.4
+    const path = traceArrow(fx, fy, fz, ux, uy, uz, power, (x, y, z) => SOLID[this.world.getBlock(x, y, z)] === 1, this.sim.boxes(), this.arrowPath)
+    // content phase 12: an arrow bursts a heart crystal
+    if (path.hit === 'block') {
+      const bx = Math.floor(path.x + ux * 0.05)
+      const by = Math.floor(path.y + uy * 0.05)
+      const bz = Math.floor(path.z + uz * 0.05)
+      if (this.world.getBlock(bx, by, bz) === B.heart_crystal) {
+        this.setBlock(bx, by, bz, B.air)
+        this.burstCrystal(bx, by, bz)
+      }
+    }
+    this.sim.shoot(p, fx, fy, fz, path, arrowDamage(power, this.random) * longshotFactor(longshot), { fire: kindle, knock: 0.8 * thrust, keep: endless })
+    return true
+  }
+
+  /**
+   * A right-click on a mob with the held item (feed, tame, shear, make a tamed wolf sit): the food or
+   * taming item is used up, shears wear. Returns true when something happened.
+   */
+  useMob(p: SimPlayer, mobId: number, inv: Inventory) {
+    if (p.dead) return false
+    const r = this.sim.interact({ ...p, held: inv.held?.id }, mobId, inv.held?.id)
+    if (r === 'take') inv.take(1)
+    else if (r === 'wear') inv.damageHeld(1)
+    else if (r === 'milk') this.spill(p, swapHeld(inv, 'milk_bucket'))
+    else if (r === 'trade') {
+      const view = this.tradeView(p, mobId, inv)
+      if (view) this.events.onTrade?.(p.id, view)
+    } else if (r === 'open') {
+      const cart = this.sim.mobs.get(mobId)
+      if (cart?.cart?.key) this.events.onOpenCart?.(p.id, cart.cart.key, cart.type === MobType.funnel_cart ? 5 : CHEST_SIZE)
+    }
+    return r !== null
+  }
+
+  /** eat the held food; returns its values (the browser applies hunger) or null */
+  eat(p: SimPlayer, inv: Inventory) {
+    if (p.dead) return null
+    const was = inv.held?.id
+    const r = eatHeld(inv, this.time, this.random)
+    // content phase 12: starfruit takes whoever eats it somewhere close by
+    if (r && was === 'starfruit') this.blinkPlayer(p)
+    return r
+  }
+
+  /** a player jumps to a free spot up to 8 blocks away (starfruit) */
+  private blinkPlayer(p: SimPlayer) {
+    const fx = Math.floor(p.x)
+    const fy = Math.floor(p.y - EYE_HEIGHT)
+    const fz = Math.floor(p.z)
+    for (let k = 0; k < 16; k++) {
+      const x = fx + Math.floor((this.random() - 0.5) * 16)
+      const z = fz + Math.floor((this.random() - 0.5) * 16)
+      for (let y = fy + 8; y >= fy - 8; y--) {
+        if (y < 1 || y >= HEIGHT - 2) continue
+        if (SOLID[this.world.getBlock(x, y - 1, z)] && !SOLID[this.world.getBlock(x, y, z)] && !SOLID[this.world.getBlock(x, y + 1, z)]) {
+          this.events.onSpell?.('blink', p.x, p.y - 1, p.z)
+          this.events.onTravel?.(p.id, x + 0.5, y, z + 0.5)
+          return
+        }
+      }
+    }
+  }
+
+  /** a heart crystal bursts: everyone close is hurt */
+  private burstCrystal(x: number, y: number, z: number) {
+    for (const q of this.players) {
+      const d = Math.hypot(q.x - (x + 0.5), q.y - EYE_HEIGHT + 0.9 - (y + 0.5), q.z - (z + 0.5))
+      const reach = BALANCE.bosses.crystalReach
+      if (!q.dead && d < reach) this.defend(q.id, Math.round(BALANCE.bosses.crystalBurst * (1 - d / reach)), x + 0.5, z + 0.5, 'blast')
+    }
+    this.events.onSpell?.('crystal', x + 0.5, y + 0.5, z + 0.5)
+  }
+
+  /**
+   * (content phase 12) A husk skull placed: three of them on a T of four ember sand blocks (the top
+   * row's middle holding the skulls' row) raise the Ashen Revenant; the effigy is used up.
+   */
+  private summonRevenant(x: number, y: number, z: number) {
+    const get = (bx: number, by: number, bz: number) => this.world.getBlock(bx, by, bz)
+    for (const [ax, az] of [[1, 0], [0, 1]]) {
+      // the skull row along this axis, with (x, y, z) in it; under it: three sand, and one more under the middle
+      for (let off = -2; off <= 0; off++) {
+        const sx = x + ax * off
+        const sz = z + az * off
+        const skulls = [0, 1, 2].map(k => [sx + ax * k, sz + az * k])
+        if (!skulls.every(([bx, bz]) => get(bx, y, bz) === B.husk_skull)) continue
+        if (!skulls.every(([bx, bz]) => get(bx, y - 1, bz) === B.ember_sand)) continue
+        const [mx, mz] = skulls[1]
+        if (get(mx, y - 2, mz) !== B.ember_sand) continue
+        for (const [bx, bz] of skulls) {
+          this.setBlock(bx, y, bz, B.air)
+          this.setBlock(bx, y - 1, bz, B.air)
+        }
+        this.setBlock(mx, y - 2, mz, B.air)
+        const m = this.sim.spawnMob(MobType.ashen_revenant, mx + 0.5, y - 2, mz + 0.5)
+        m.health = 300
+        this.events.onSpell?.('roar_revenant', mx + 0.5, y, mz + 0.5)
+        return true
+      }
+    }
+    return false
+  }
+
+  /** star beacons and tide hearts in the world (found from edits, kept by setBlock) */
+  beacons = new Set<string>()
+  tideHearts = new Set<string>()
+
+  /** (once a second) beacons light up over their pyramids and give their effect; tide hearts wake under water */
+  private shrines() {
+    if (++this.shrineTick % 4 !== 0) return
+    const get = (bx: number, by: number, bz: number) => this.world.getBlock(bx, by, bz)
+    for (const key of this.beacons) {
+      const [x, y, z] = parseEditKey(key)
+      if (!this.world.isLoaded(x, z)) continue
+      const id = get(x, y, z)
+      if (id < B.star_beacon || id >= B.star_beacon + 12) {
+        this.beacons.delete(key)
+        continue
+      }
+      const fx = (id - B.star_beacon) >> 1
+      // the pyramid's levels (each a full square of metal or gem blocks, 3x3 .. 9x9)
+      let level = 0
+      for (let k = 1; k <= 4 && level === k - 1; k++) {
+        let ok = true
+        for (let dx = -k; dx <= k && ok; dx++) for (let dz = -k; dz <= k && ok; dz++) if (!BEACON_BLOCK[get(x + dx, y - k, z + dz)]) ok = false
+        if (ok) level = k
+      }
+      // the beam needs the sky
+      let open = true
+      for (let ay = y + 1; ay < HEIGHT && open; ay++) if (OPAQUE[get(x, ay, z)]) open = false
+      const lit = open && level >= BEACON_NEEDS[fx]
+      const want = B.star_beacon + fx * 2 + (lit ? 1 : 0)
+      if (want !== id) this.setBlock(x, y, z, want)
+      if (!lit) continue
+      const range = BALANCE.shrines.beaconRange + level * BALANCE.shrines.beaconRangePerLevel
+      const amp = level >= 4 && fx !== 5 ? 1 : 0
+      for (const q of this.players) {
+        if (q.dead || Math.abs(q.x - x) > range || Math.abs(q.z - z) > range || q.y < y - 4) continue
+        const inv = this.inventories(q.id)
+        if (inv && addEffect(inv.effects, BEACON_EFFECTS[fx], amp, BALANCE.shrines.beaconSeconds + level * BALANCE.shrines.beaconSecondsPerLevel, this.time)) {
+          inv.changed()
+          this.events.onEffects?.(q.id)
+        }
+      }
+    }
+    for (const key of this.tideHearts) {
+      const [x, y, z] = parseEditKey(key)
+      if (!this.world.isLoaded(x, z)) continue
+      const id = get(x, y, z)
+      if (id !== B.tide_heart && id !== B.tide_heart + 1) {
+        this.tideHearts.delete(key)
+        continue
+      }
+      // water all round it, and its frame: tidestone or azurite blocks in the shell two blocks out
+      let wet = true
+      for (let dx = -1; dx <= 1 && wet; dx++) for (let dy = -1; dy <= 1 && wet; dy++) for (let dz = -1; dz <= 1 && wet; dz++) if ((dx || dy || dz) && get(x + dx, y + dy, z + dz) !== B.water) wet = false
+      let frame = 0
+      for (let dx = -2; dx <= 2; dx++)
+        for (let dy = -2; dy <= 2; dy++)
+          for (let dz = -2; dz <= 2; dz++) {
+            if (Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dz)) !== 2) continue
+            const b = get(x + dx, y + dy, z + dz)
+            if (b === B.tidestone || b === B.azurite_block) frame++
+          }
+      const awake = wet && frame >= BALANCE.shrines.tideFrame
+      const want = awake ? B.tide_heart + 1 : B.tide_heart
+      if (want !== id) this.setBlock(x, y, z, want)
+      if (!awake) continue
+      const range = BALANCE.shrines.tideRange + Math.floor(frame / 7) * BALANCE.shrines.tideRangePer7
+      for (const q of this.players) {
+        if (q.dead || Math.hypot(q.x - x, q.y - y, q.z - z) > range) continue
+        if (get(Math.floor(q.x), Math.floor(q.y - EYE_HEIGHT + 0.5), Math.floor(q.z)) !== B.water) continue
+        const inv = this.inventories(q.id)
+        if (!inv) continue
+        let changed = false
+        for (const e of ['water_breathing', 'night_vision', 'haste']) changed = addEffect(inv.effects, e, 0, 14, this.time) || changed
+        if (changed) {
+          inv.changed()
+          this.events.onEffects?.(q.id)
+        }
+      }
+      // a full frame also strikes monsters in the water near it
+      if (frame >= BALANCE.shrines.tideStrikeFrame)
+        for (const m of [...this.sim.mobs.values()])
+          if (MOB_DEFS[m.type].hostile && Math.hypot(m.x - x, m.y - y, m.z - z) < 8 && get(Math.floor(m.x), Math.floor(m.y + 0.5), Math.floor(m.z)) === B.water) this.sim.hurtMob(m, 4, '', 0, 0, 0)
+    }
+  }
+  private shrineTick = 0
+
+  /**
+   * Throw the held splash potion along (dx, dy, dz): it arcs, bursts where it lands and its effect
+   * reaches every player and creature within 4 blocks (less with distance). The undead take healing
+   * as harm and harming as healing.
+   */
+  throwPotion(p: SimPlayer, dx: number, dy: number, dz: number, inv: Inventory) {
+    if (p.dead || ![dx, dy, dz].every(Number.isFinite)) return false
+    const def = ITEM_REGISTRY.get(inv.held?.id ?? '')
+    if (def?.use !== 'throw' || !def.effects) return false
+    const len = Math.hypot(dx, dy, dz)
+    if (len < 0.5 || len > 1.5) return false
+    inv.take(1)
+    const [ux, uy, uz] = [dx / len, dy / len, dz / len]
+    const fx = p.x + ux * 0.4
+    const fy = p.y - 0.1 + uy * 0.4
+    const fz = p.z + uz * 0.4
+    this.splashAt(fx, fy, fz, ux, uy, uz, def, p.id)
+    return true
+  }
+
+  /** a splash potion flies from (fx, fy, fz) along (ux, uy, uz) and bursts where it lands (a player's throw, a launcher's) */
+  private splashAt(fx: number, fy: number, fz: number, ux: number, uy: number, uz: number, def: NonNullable<ReturnType<typeof ITEM_REGISTRY.get>>, by: string) {
+    if (!def.effects) return
+    const path = traceArrow(fx, fy, fz, ux, uy, uz, 0.42, (x, y, z) => SOLID[this.world.getBlock(x, y, z)] === 1, this.sim.boxes(), this.arrowPath)
+    const color = EFFECT_REGISTRY.get(def.effects[0].id)?.color ?? '#ffffff'
+    this.events.onSplash?.(fx, fy, fz, path.x, path.y, path.z, path.t, color)
+    const R = 4
+    for (const q of this.players) {
+      if (q.dead) continue
+      const d = Math.hypot(q.x - path.x, q.y - 1 - path.y, q.z - path.z)
+      if (d >= R) continue
+      const qi = this.inventories(q.id)
+      if (!qi) continue
+      const scale = 1 - d / R
+      for (const e of applyEffects(qi.effects, def.effects, this.time, this.random, scale)) this.events.onInstant?.(q.id, e.id, instantAmount(e.id, e.amp) * scale)
+      qi.changed()
+      this.events.onEffects?.(q.id)
+    }
+    for (const m of [...this.sim.mobs.values()]) {
+      const d = Math.hypot(m.x - path.x, m.y + 0.5 - path.y, m.z - path.z)
+      if (d >= R) continue
+      const scale = 1 - d / R
+      const undead = MOB_DEFS[m.type].undead
+      for (const e of def.effects) {
+        if (e.id === 'instant_health' || e.id === 'instant_damage') {
+          const amount = instantAmount(e.id, e.amp ?? 0) * scale
+          if ((e.id === 'instant_damage') !== undead) this.sim.hurtMob(m, amount, by, m.x - path.x, m.z - path.z, 0.3)
+          else m.health = Math.min(MOB_DEFS[m.type].health, m.health + amount)
+        } else if (e.id === 'poison' || e.id === 'wither' || e.id === 'regeneration' || e.id === 'slowness' || e.id === 'weakness') {
+          m.fx ??= {}
+          addEffect(m.fx, e.id, e.amp ?? 0, e.seconds * scale, this.sim.time)
+        }
+      }
+    }
+    return true
+  }
+
+  /** one second of every working alembic: its block bubbles while it brews */
+  private brewAll() {
+    for (const key of this.brewing) {
+      const [x, y, z] = parseEditKey(key)
+      if (!this.world.isLoaded(x, z)) continue
+      const id = this.world.getBlock(x, y, z)
+      const slots = this.chests.get(key)
+      if (!isAlembic(id) || !slots) {
+        this.brewing.delete(key)
+        continue
+      }
+      const r = brewSecond(slots)
+      if (r.changed) this.chests.touched(key)
+      const want = r.brewing ? B.alembic + 1 : B.alembic
+      if (id !== want) this.setBlock(x, y, z, want)
+      if (!r.brewing && !r.changed) this.brewing.delete(key)
+    }
+  }
+
+  /** after loading: alembics that were brewing go on */
+  resumeBrewing() {
+    for (const [key, slots] of this.chests.chests) if (slots.some(s => s && isHiddenItem(s.id))) this.brewing.add(key)
+  }
+
+  /** the cart whose chest / funnel has this key */
+  cartByKey(key: string) {
+    for (const m of this.sim.mobs.values()) if (m.cart?.key === key) return m
+    return null
+  }
+
+  /** a cart item used on a rail: the cart stands there (one held item used) */
+  placeCart(p: SimPlayer, x: number, y: number, z: number, inv: Inventory) {
+    if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(z) || p.dead || !this.inReach(p, x, y, z)) return false
+    const type = { minecart: MobType.cart, chest_minecart: MobType.chest_cart, funnel_minecart: MobType.funnel_cart }[inv.held?.id ?? '']
+    if (type === undefined || !isRail(this.world.getBlock(x, y, z))) return false
+    for (const m of this.sim.mobs.values()) if (m.cart && Math.floor(m.x) === x && Math.floor(m.z) === z && Math.abs(m.y - y) < 1) return false
+    let carts = 0
+    for (const m of this.sim.mobs.values()) if (m.cart) carts++
+    if (carts >= BALANCE.carts.limit) return false
+    const m = this.sim.spawnMob(type, x + 0.5, y, z + 0.5)
+    m.ry = Math.atan2(x + 0.5 - p.x, z + 0.5 - p.z)
+    inv.take(1)
+    return true
+  }
+
+  /** funnel carts take in items lying near them and from a container just above (every 0.4 s) */
+  private cartTimer = 0
+  private funnelCarts(dt: number) {
+    if ((this.cartTimer -= dt) > 0) return
+    this.cartTimer = 0.4
+    for (const m of this.sim.mobs.values()) {
+      if (m.type !== MobType.funnel_cart || !m.cart?.key) continue
+      const slots = this.chests.ensure(m.cart.key)
+      const fx = Math.floor(m.x)
+      const fy = Math.floor(m.y + 0.01)
+      const fz = Math.floor(m.z)
+      const room = (id: string) => {
+        let n = 0
+        for (let i = 0; i < 5; i++) {
+          const s = slots[i]
+          if (!s) n += ITEM_REGISTRY.get(id)?.stack ?? 64
+          else if (s.id === id && !s.ench && !s.name) n += (ITEM_REGISTRY.get(id)?.stack ?? 64) - s.count
+        }
+        return n
+      }
+      const host = this.circuits.host
+      const got = host.extractFrom(fx, fy + 1, fz, room) ?? host.absorbItem(fx, fy, fz, room) ?? host.absorbItem(fx, fy + 1, fz, room)
+      if (!got) continue
+      let left = got.count
+      for (let i = 0; i < 5 && left > 0; i++) {
+        const s = slots[i]
+        if (s && s.id === got.id && !s.ench && !s.name && !got.ench) {
+          const n = Math.min(left, (ITEM_REGISTRY.get(got.id)?.stack ?? 64) - s.count)
+          s.count += n
+          left -= n
+        }
+      }
+      for (let i = 0; i < 5 && left > 0; i++)
+        if (!slots[i]) {
+          slots[i] = { ...(got as ItemStack), count: left }
+          left = 0
+        }
+      this.chests.touched(m.cart.key)
+    }
+  }
+
+  /** what the circuits need from the world (content phase 11) */
+  private circuitHost() {
+    const get = (x: number, y: number, z: number) => this.world.getBlock(x, y, z)
+    const maxOf = (id: string) => ITEM_REGISTRY.get(id)?.stack ?? 64
+    /** put one item into slots (merging into a stack of the same, else the first empty one) */
+    const putIn = (slots: (ItemStack | null)[], size: number, st: Stack1) => {
+      const plain = !st.ench && !st.name && !st.damage
+      if (plain)
+        for (let i = 0; i < size; i++) {
+          const t = slots[i]
+          if (t && t.id === st.id && !t.ench && !t.name && !t.damage && t.count + st.count <= maxOf(st.id)) {
+            t.count += st.count
+            return true
+          }
+        }
+      for (let i = 0; i < size; i++)
+        if (!slots[i]) {
+          slots[i] = { ...(st as ItemStack) }
+          return true
+        }
+      return false
+    }
+    return {
+      getBlock: get,
+      setBlock: (x: number, y: number, z: number, id: number) => this.setBlock(x, y, z, id),
+      machineSlots: (x: number, y: number, z: number) => {
+        const id = get(x, y, z)
+        if (!isContainer(id) || isAlembic(id)) return null
+        const key = editKey(x, y, z)
+        return { key, slots: this.chests.ensure(key) as (Stack1 | null)[], size: containerSize(id) }
+      },
+      machineTouched: (key: string) => this.chests.touched(key),
+      insertInto: (x: number, y: number, z: number, from: number, st: Stack1) => {
+        const id = get(x, y, z)
+        const key = editKey(x, y, z)
+        if (isFurnace(id) && !isCampfire(id)) {
+          const f = this.furnaces.ensure(key, furnaceKindOf(id) ?? 'furnace')
+          const slot = from === 5 ? 'input' : 'fuel'
+          if (slot === 'fuel' && !FUEL[st.id]) return false
+          const cur = f[slot]
+          if (cur && (cur.id !== st.id || cur.count >= maxOf(st.id))) return false
+          f[slot] = cur ? { id: cur.id, count: cur.count + 1 } : { id: st.id, count: 1 }
+          this.furnaces.onChange?.(key, f)
+          return true
+        }
+        if (!isContainer(id) || isAlembic(id)) return false
+        if (!putIn(this.chests.ensure(key), containerSize(id), st)) return false
+        this.chests.touched(key)
+        return true
+      },
+      extractFrom: (x: number, y: number, z: number, room: (id: string) => number) => {
+        const id = get(x, y, z)
+        const key = editKey(x, y, z)
+        if (isFurnace(id) && !isCampfire(id)) {
+          const f = this.furnaces.get(key)
+          const out = f?.output
+          if (!f || !out || room(out.id) < 1) return null
+          out.count--
+          if (out.count <= 0) f.output = null
+          this.furnaces.onChange?.(key, f)
+          return { id: out.id, count: 1 }
+        }
+        // a cart's chest or funnel standing in this cell
+        let cartKey: string | null = null
+        if (!isContainer(id))
+          for (const m of this.sim.mobs.values()) if (m.cart?.key && Math.floor(m.x) === x && Math.floor(m.z) === z && Math.abs(m.y - y) < 1) cartKey = m.cart.key
+        if ((!isContainer(id) && !cartKey) || isAlembic(id)) return null
+        const ckey = cartKey ?? key
+        const slots = this.chests.ensure(ckey)
+        for (let i = 0; i < (cartKey ? CHEST_SIZE : containerSize(id)); i++) {
+          const t = slots[i]
+          if (!t || room(t.id) < 1) continue
+          const one = { ...t, count: 1 }
+          t.count--
+          if (t.count <= 0) slots[i] = null
+          this.chests.touched(ckey)
+          return one as Stack1
+        }
+        return null
+      },
+      absorbItem: (x: number, y: number, z: number, room: (id: string) => number) => {
+        for (const [eid, it] of this.sim.items) {
+          if (it.item === XP_ORB || this.sim.time < it.pickupAt) continue
+          if (Math.floor(it.x) !== x || Math.floor(it.z) !== z || it.y < y || it.y > y + 1.2) continue
+          const n = Math.min(it.count, room(it.item))
+          if (n < 1) continue
+          it.count -= n
+          if (it.count <= 0) this.sim.items.delete(eid)
+          return { id: it.item, count: n, ...(it.extra ?? {}) } as Stack1
+        }
+        return null
+      },
+      launchItem: (x: number, y: number, z: number, st: Stack1, vx: number, vy: number, vz: number) => this.sim.launchItem(x, y, z, st as ItemStack, vx, vy, vz),
+      shootArrow: (x: number, y: number, z: number, dx: number, dy: number, dz: number) => {
+        const len = Math.hypot(dx, dy, dz) || 1
+        const path = traceArrow(x, y, z, dx / len, dy / len, dz / len, 1, (bx, by, bz) => SOLID[get(bx, by, bz)] === 1, this.sim.boxes(), this.arrowPath)
+        this.sim.shoot({ id: '', x, y, z, dead: false }, x, y, z, path, arrowDamage(1, this.random), { knock: 0.5 })
+      },
+      throwSplash: (x: number, y: number, z: number, dx: number, dy: number, dz: number, item: string) => {
+        const def = ITEM_REGISTRY.get(item)
+        const len = Math.hypot(dx, dy, dz) || 1
+        if (def?.use === 'throw') this.splashAt(x, y, z, dx / len, dy / len, dz / len, def, '')
+      },
+      boneMeal: (x: number, y: number, z: number) => {
+        const id = get(x, y, z)
+        if (id === B.grass_block && get(x, y + 1, z) === B.air) {
+          this.bloom(x, y, z)
+          return true
+        }
+        if (!canBoneMeal(id)) return false
+        this.boneMeal(x, y, z, id)
+        return true
+      },
+      craft: (grid: (Stack1 | null)[]) => {
+        const r = findRecipe(grid as (ItemStack | null)[], 3)
+        return r ? { id: r.result.id, count: r.result.count } : null
+      },
+      pressedBy: (x: number, y: number, z: number, wood: boolean) => {
+        const on = (ex: number, ey: number, ez: number) => Math.abs(ex - (x + 0.5)) < 0.7 && Math.abs(ez - (z + 0.5)) < 0.7 && ey >= y - 0.05 && ey < y + 0.5
+        for (const q of this.players) if (!q.dead && on(q.x, q.y - EYE_HEIGHT, q.z)) return true
+        for (const m of this.sim.mobs.values()) if (on(m.x, m.y, m.z)) return true
+        if (wood) for (const it of this.sim.items.values()) if (it.item !== XP_ORB && on(it.x, it.y, it.z)) return true
+        return false
+      },
+      cartOn: (x: number, y: number, z: number) => this.sim.cartAt(x, y, z),
+      dropBlock: (x: number, y: number, z: number, id: number) => {
+        this.setBlock(x, y, z, B.air)
+        const drops = blockDrops(id, null, this.random)
+        if (drops.length) this.sim.spawnItems(x + 0.5, y + 0.3, z + 0.5, drops, 0.25)
+      },
+      sound: (kind: string, x: number, y: number, z: number) => this.events.onSpell?.(kind, x, y, z)
+    }
+  }
+
+  /** (once a second) a player with an Ill Omen who walks into a village where folk live brings a raid on it */
+  private omens() {
+    const seed = this.world.seed
+    if ((this.world.genVersion ?? 1) < 3 || seed === undefined) return
+    for (const q of this.players) {
+      if (q.dead) continue
+      const inv = this.inventories(q.id)
+      const level = inv ? effectLevel(inv.effects, 'bad_omen', this.time) : 0
+      if (!inv || !level) continue
+      const v = villageAt(seed, q.x, q.z)
+      if (!v || !this.sim.populated.has(v.id) || (q.x - v.x) ** 2 + (q.z - v.z) ** 2 > (VILLAGE_RADIUS - 8) ** 2) continue
+      if (this.sim.startRaid(v.id, v.x + 0.5, v.z + 0.5, level)) {
+        delete inv.effects.bad_omen
+        inv.changed()
+        this.events.onEffects?.(q.id)
+      }
+    }
+  }
+
+  /** the trading screen's view of a townsperson for this player (their hero level lowers prices) */
+  tradeView(p: SimPlayer, mobId: number, inv: Inventory): TradeView | null {
+    const m = this.sim.mobs.get(mobId)
+    if (!m?.town || p.dead) return null
+    const t = m.town
+    const peddler = m.type === MobType.peddler
+    if (!peddler && t.prof < 0) return null
+    const hero = effectLevel(inv.effects, 'hero', this.time)
+    return { mobId, name: peddler ? 'Peddler' : PROFESSIONS[t.prof].name, level: t.level, xp: t.xp, next: nextLevelXp(t), peddler, offers: offersOf(t, hero) }
+  }
+
+  /**
+   * Make trade `index` with a townsperson: pay (jade or goods), take what they give (enchanted if the
+   * trade says so; what does not fit drops), they gain experience (maybe a level), the player some
+   * too. Returns the new view, or null when the trade cannot be made.
+   */
+  trade(p: SimPlayer, mobId: number, index: number, inv: Inventory): TradeView | null {
+    const m = this.sim.mobs.get(mobId)
+    if (!m?.town || p.dead || !Number.isInteger(index)) return null
+    if ((m.x - p.x) ** 2 + (m.z - p.z) ** 2 > 7 * 7) return null
+    const t = m.town
+    const tr = tradeList(t)[index]
+    if (!tr || (!t.wares && tr.lv > t.level) || (t.uses[index] ?? 0) >= tr.uses) return null
+    const price = tradePrice(tr, t.demand[index] ?? 0, effectLevel(inv.effects, 'hero', this.time), t.cured)
+    if (inv.count(tr.buy[0]) < price || (tr.buy2 && inv.count(tr.buy2[0]) < tr.buy2[1])) return null
+    inv.remove(tr.buy[0], price)
+    if (tr.buy2) inv.remove(tr.buy2[0], tr.buy2[1])
+    const goods = tr.ench ? enchantFinds([{ id: tr.sell[0], count: tr.sell[1], enchant: tr.ench }], this.random)[0] : { id: tr.sell[0], count: tr.sell[1] }
+    const left = inv.addStack(goods as ItemStack)
+    if (left > 0) this.sim.spawnItems(p.x, p.y - 1.2, p.z, [{ ...goods, count: left }], 0)
+    const up = tradeDone(t, index)
+    if (m.type === MobType.townsfolk) m.keep = true
+    this.sim.spawnOrbs(m.x, m.y + 1, m.z, 3 + Math.floor(this.random() * 4))
+    if (up) this.events.onSpell?.('levelup', m.x, m.y + 2, m.z)
+    inv.changed()
+    return this.tradeView(p, mobId, inv)
+  }
+
+  /** effects run out (once a second): the owner's inventory goes back when one did */
+  private pruneAllEffects() {
+    for (const q of this.players) {
+      const inv = this.inventories(q.id)
+      if (inv && pruneEffects(inv.effects, this.time)) {
+        inv.changed()
+        this.events.onEffects?.(q.id)
+      }
+    }
+  }
+
+  /** what a furnace earned by smelting comes out as orbs for the player taking its output */
+  private payFurnaceXp(p: SimPlayer, key: string) {
+    const n = this.furnaces.takeXp(key, this.random)
+    if (n > 0) for (const v of splitOrbs(n)) this.sim.spawnOrbs(p.x, p.y - 1.2, p.z, v)
+  }
+
+  /** the player died: everything they carried falls where they stood */
+  playerDied(p: SimPlayer, inv: Inventory) {
+    // what carries the Curse of Fading is gone; half the experience (at most 200) drops as orbs
+    const stacks = inv.takeEverything().filter(s => !enchLevel(s, 'fading'))
+    if (stacks.length) this.sim.spawnItems(p.x, p.y - 1.2, p.z, stacks, 1.5)
+    const xp = deathDrop(inv.xp)
+    inv.xp = 0
+    inv.changed()
+    if (xp > 0) this.sim.spawnOrbs(p.x, p.y - 1, p.z, xp)
+  }
+
+  /**
+   * Wellspring: experience picked up mends the player's worn tools and armour that carry it (two
+   * uses per point) before the rest counts. Returns the points left for the player.
+   */
+  private mend(inv: Inventory, points: number) {
+    const worn: ItemStack[] = []
+    for (const s of [inv.held, ...inv.equip]) if (s && (s.damage ?? 0) > 0 && enchLevel(s, 'wellspring')) worn.push(s)
+    if (!worn.length) return points
+    const s = worn[Math.floor(this.random() * worn.length)]
+    const fix = Math.min(s.damage ?? 0, points * 2)
+    s.damage = (s.damage ?? 0) - fix
+    if (!s.damage) delete s.damage
+    return points - Math.ceil(fix / 2)
+  }
+
+  // ------------------------------------------------------------ enchanting altar, anvil, grindstone
+
+  /** the workstation of a kind at `at` ([x, y, z]) if the player can use it (within reach) */
+  stationAt(p: SimPlayer, at: unknown, kind: 'altar' | 'anvil' | 'grindstone' | 'smithing'): [number, number, number] | null {
+    if (!Array.isArray(at) || at.length !== 3 || !at.every(v => Number.isInteger(v))) return null
+    const [x, y, z] = at as [number, number, number]
+    const id = this.world.getBlock(x, y, z)
+    const ok = kind === 'altar' ? id === B.enchanting_altar : kind === 'anvil' ? isAnvil(id) : kind === 'smithing' ? id === B.smithing_table : isGrindstone(id)
+    return ok && this.inReach(p, x, y, z) ? [x, y, z] : null
+  }
+
+  /**
+   * Bookshelves powering an altar at (x, y, z): the ring two blocks out, at the altar's level and
+   * one above, each with an open (air) block between it and the altar. At most 15 count.
+   */
+  shelvesAround(x: number, y: number, z: number) {
+    return countShelves((bx, by, bz) => this.world.getBlock(bx, by, bz), x, y, z)
+  }
+
+  /** the altar the player enchants at (its bookshelves), or null when none is within reach there */
+  altarFor(p: SimPlayer, at: unknown) {
+    const s = this.stationAt(p, at, 'altar')
+    return s ? { shelves: this.shelvesAround(s[0], s[1], s[2]) } : null
+  }
+
+  /** a job on the anvil at `at`: it may chip (anvil -> chipped -> damaged -> gone) */
+  useAnvil(at: unknown) {
+    if (!Array.isArray(at) || at.length !== 3 || !at.every(v => Number.isInteger(v))) return
+    const [x, y, z] = at as [number, number, number]
+    const id = this.world.getBlock(x, y, z)
+    if (!isAnvil(id) || this.random() >= ANVIL_CHIP_CHANCE) return
+    const state = Math.floor((id - B.anvil_n) / 4)
+    const facing = (id - B.anvil_n) % 4
+    this.setBlock(x, y, z, state >= 2 ? B.air : B.anvil_n + (state + 1) * 4 + facing)
+  }
+
+  /** the grindstone gives experience back: between half and all of `xp`, as orbs at it */
+  grindXp(at: unknown, xp: number) {
+    if (!Array.isArray(at) || at.length !== 3 || !at.every(v => Number.isInteger(v)) || !(xp > 0)) return
+    const [x, y, z] = at as [number, number, number]
+    const half = Math.ceil(xp / 2)
+    this.sim.spawnOrbs(x + 0.5, y + 1, z + 0.5, half + Math.floor(this.random() * (xp - half + 1)))
+  }
+
+  /** is a crafting table within reach of the player (3x3 crafting)? */
+  tableNear(p: SimPlayer) {
+    return this.blockNear(p, B.crafting_table)
+  }
+
+  /** is a stonecutter within reach of the player? */
+  cutterNear(p: SimPlayer) {
+    return this.blockNear(p, B.stonecutter)
+  }
+
+  private blockNear(p: SimPlayer, id: number) {
+    const cx = Math.floor(p.x)
+    const cy = Math.floor(p.y)
+    const cz = Math.floor(p.z)
+    for (let y = cy - 6; y <= cy + 6; y++)
+      for (let z = cz - 6; z <= cz + 6; z++)
+        for (let x = cx - 6; x <= cx + 6; x++) if (this.world.getBlock(x, y, z) === id) return true
+    return false
+  }
+
+  /**
+   * Furnace slot interaction with the player's own cursor / inventory:
+   * click / right use the cursor, insert moves inventory slot `invIndex` in,
+   * take moves a furnace slot into the inventory. Returns false when refused.
+   */
+  furnace(p: SimPlayer, key: string, op: 'click' | 'right' | 'insert' | 'take', slot: FurnaceSlot | null, inv: Inventory, invIndex = -1) {
     const [x, y, z] = parseEditKey(key)
-    if (!isFurnace(this.world.getBlock(x, y, z)) || !this.inReach(p, x, y, z)) return s
-    if (op === 'insert') return s ? this.furnaces.insert(key, s) : null
-    if (!slot || (slot !== 'input' && slot !== 'fuel' && slot !== 'output')) return s
-    if (op === 'take') return this.furnaces.takeAll(key, slot)
-    return this.furnaces.click(key, slot, s, op === 'right')
+    const here = this.world.getBlock(x, y, z)
+    if (!(isFurnace(here) || isCampfire(here)) || !this.inReach(p, x, y, z)) return false
+    // a campfire only takes food put on it (right-click with the food)
+    if (isCampfire(here) && op !== 'insert') return false
+    if (op === 'insert') {
+      const s = inv.slots[invIndex]
+      if (!s) return false
+      inv.slots[invIndex] = this.furnaces.insert(key, { id: s.id, count: s.count })
+      if (inv.slots[invIndex]) inv.slots[invIndex]!.damage = s.damage
+      inv.changed()
+      return true
+    }
+    if (slot !== 'input' && slot !== 'fuel' && slot !== 'output') return false
+    if (op === 'take') {
+      const got = this.furnaces.takeAll(key, slot)
+      if (!got) return true
+      const left = inv.add(got.id, got.count)
+      if (left > 0) this.furnaces.putBack(key, slot, { id: got.id, count: left })
+      if (slot === 'output' && left < got.count) this.payFurnaceXp(p, key)
+      return true
+    }
+    const before = slot === 'output' ? this.furnaces.get(key)?.output?.count ?? 0 : 0
+    inv.cursor = this.furnaces.click(key, slot, inv.cursor, op === 'right')
+    if (slot === 'output' && (this.furnaces.get(key)?.output?.count ?? 0) < before) this.payFurnaceXp(p, key)
+    inv.changed()
+    return true
   }
 }
 
+/** anvils in every wear state and facing */
+export const isAnvil = (id: number) => id >= B.anvil_n && id < B.anvil_n + 12
+export const isGrindstone = (id: number) => id >= B.grindstone_n && id < B.grindstone_n + 4

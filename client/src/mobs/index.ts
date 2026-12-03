@@ -1,12 +1,50 @@
 /**
- * Draws mobs (one InstancedMesh per mob type), dropped items (sprites) and
- * skeleton arrows. Reads any `forEach`-able map of snapshots: the Colyseus
- * MapSchema in multiplayer or the local sim's Map in single player.
+ * Draws mobs (one InstancedMesh per model: a mob type or a variant such as a shorn sheep), dropped
+ * items (sprites) and arrows. Reads any `forEach`-able map of snapshots: the Colyseus MapSchema in
+ * multiplayer or the local sim's Map in single player. Legs swing with each mob's speed (vertex
+ * shader, models.ts), babies are half size, gloops squash and stretch as they hop; mobs in love show
+ * hearts, and now and then a mob makes its sound (hooks: the world plays them).
  * No allocation in the per-frame path.
  */
+import ItemBillboards from './itemBillboards'
 import * as THREE from 'three'
-import { buildMobModel, MOB_MODELS } from './models'
+import { buildMobModel, MOB_MODELS, modelKey } from './models'
 import { getItem } from '../items'
+import { FLAG_BABY, FLAG_CURING, FLAG_LOVE, FLAG_SITTING, MOB_DEFS, mobFlags, mobVariant, type Mob } from '../../../server/src/sim/mobs.ts'
+import { XP_ORB } from '../../../server/src/sim/xp.ts'
+
+/** a glowing ball picture (fireballs, flying potions): white hot in the middle */
+const makeGlowTexture = (inner: string, mid: string, outer: string) => {
+  const c = document.createElement('canvas')
+  c.width = c.height = 32
+  const g = c.getContext('2d')!
+  const grad = g.createRadialGradient(16, 16, 1, 16, 16, 15)
+  grad.addColorStop(0, inner)
+  grad.addColorStop(0.4, mid)
+  grad.addColorStop(1, outer)
+  g.fillStyle = grad
+  g.fillRect(0, 0, 32, 32)
+  return new THREE.CanvasTexture(c)
+}
+type Flight = { s: THREE.Sprite; fx: number; fy: number; fz: number; tx: number; ty: number; tz: number; t: number; dur: number; arc: number; color: string; big: boolean; potion: boolean }
+/** fireballs and potions in flight at once (pooled) */
+const MAX_FLIGHTS = 24
+
+/** an experience orb's picture: a soft glowing ball (drawn once; the material's colour pulses) */
+const makeOrbTexture = () => {
+  const c = document.createElement('canvas')
+  c.width = c.height = 32
+  const g = c.getContext('2d')!
+  const grad = g.createRadialGradient(16, 16, 1, 16, 16, 15)
+  grad.addColorStop(0, 'rgba(255,255,230,1)')
+  grad.addColorStop(0.3, 'rgba(210,255,120,0.95)')
+  grad.addColorStop(0.65, 'rgba(110,220,40,0.45)')
+  grad.addColorStop(1, 'rgba(60,160,20,0)')
+  g.fillStyle = grad
+  g.fillRect(0, 0, 32, 32)
+  const tex = new THREE.CanvasTexture(c)
+  return tex
+}
 
 export type MobSnapshot = {
   type: number
@@ -18,7 +56,13 @@ export type MobSnapshot = {
   fuse: number
   hurtAt: number
   burning?: boolean
+  /** baby, tamed, sitting, sheared, in love, angry (sim/mobs.ts FLAG_*) */
+  flags?: number
+  /** townsfolk: profession + 1 (low 4 bits), level - 1 (sim/mobs.ts mobVariant) */
+  v?: number
 }
+/** what a mob sound is for */
+export type MobSound = 'idle' | 'hurt' | 'fuse'
 export type ItemSnapshot = { x: number; y: number; z: number; item: string; count: number }
 type Source<T> = { forEach(cb: (v: T, key: string | number) => void): void }
 
@@ -29,41 +73,146 @@ const red = new THREE.Color(1, 0.3, 0.3)
 const flash = new THREE.Color(2, 2, 2)
 const fire = new THREE.Color(1.6, 0.8, 0.3)
 
-type Smoothed = { x: number; y: number; z: number; ry: number; seen: number; type: number }
+type Smoothed = {
+  x: number
+  y: number
+  z: number
+  ry: number
+  seen: number
+  type: number
+  /** walking: stride phase, smoothed speed (blocks / s), vertical speed (hops) */
+  phase: number
+  speed: number
+  vy: number
+  /** seconds to its next sound / hearts; was it hurt / fusing last frame */
+  soundT: number
+  heartT: number
+  hurt: boolean
+  fusing: boolean
+}
 
-const arrowGeometry = new THREE.BoxGeometry(0.06, 0.06, 0.6)
-const arrowMaterial = new THREE.MeshLambertMaterial({ color: 0xcfcfcf })
-const ARROWS = 8
+
+/** an arrow: a wooden shaft, a stone head and pale fletching (one mesh, vertex colours; points along +z) */
+const arrowGeometry = (() => {
+  const parts: [number, number, number, number, number, number, number][] = [
+    // w, h, d, x, y, z, colour
+    [0.04, 0.04, 0.62, 0, 0, 0, 0x8a6a42],
+    [0.08, 0.08, 0.1, 0, 0, 0.33, 0x9a9da3],
+    [0.14, 0.012, 0.14, 0, 0, -0.25, 0xe8e2d6],
+    [0.012, 0.14, 0.14, 0, 0, -0.25, 0xe8e2d6]
+  ]
+  const pos: number[] = []
+  const nor: number[] = []
+  const col: number[] = []
+  const idx: number[] = []
+  const c = new THREE.Color()
+  for (const [w, h, d, x, y, z, hex] of parts) {
+    const g = new THREE.BoxGeometry(w, h, d).toNonIndexed()
+    g.translate(x, y, z)
+    c.setHex(hex)
+    const base = pos.length / 3
+    const p = g.getAttribute('position')
+    const n = g.getAttribute('normal')
+    for (let i = 0; i < p.count; i++) {
+      pos.push(p.getX(i), p.getY(i), p.getZ(i))
+      nor.push(n.getX(i), n.getY(i), n.getZ(i))
+      col.push(c.r, c.g, c.b)
+      idx.push(base + i)
+    }
+    g.dispose()
+  }
+  const geo = new THREE.BufferGeometry()
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3))
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3))
+  geo.setIndex(idx)
+  return geo
+})()
+const arrowMaterial = new THREE.MeshLambertMaterial({ vertexColors: true })
+const ARROWS = 12
+/** gravity a player's arrow arcs with (combat.ts ARROW_GRAVITY) */
+const ARROW_ARC_G = 20
+// scratch
+const arrowDir = new THREE.Vector3()
+const arrowAim = new THREE.Vector3()
 
 export default class MobRenderer {
-  constructor(scene: THREE.Scene) {
+  constructor(scene: THREE.Scene, camera: THREE.Camera) {
     this.scene = scene
-    for (const type in MOB_MODELS) {
-      const { geometry, material } = buildMobModel(Number(type))
-      const mesh = new THREE.InstancedMesh(geometry, material, MAX_PER_TYPE)
-      mesh.count = 0
-      mesh.frustumCulled = false
-      mesh.userData.mobType = Number(type)
-      // instance colours (hurt tint / creeper flash)
-      for (let i = 0; i < MAX_PER_TYPE; i++) mesh.setColorAt(i, white)
-      scene.add(mesh)
-      this.meshes[Number(type)] = mesh
-      this.ids[Number(type)] = new Array(MAX_PER_TYPE).fill('')
-      this.counts[Number(type)] = 0
-    }
+    this.camera = camera
+    this.itemDraw = new ItemBillboards(scene, makeOrbTexture())
     for (let i = 0; i < ARROWS; i++) {
       const a = new THREE.Mesh(arrowGeometry, arrowMaterial)
       a.visible = false
       scene.add(a)
-      this.arrows.push({ mesh: a, from: new THREE.Vector3(), to: new THREE.Vector3(), t: 1 })
+      this.arrows.push({ mesh: a, from: new THREE.Vector3(), to: new THREE.Vector3(), t: 1, dur: 0.45, arc: 0 })
     }
   }
 
+  /**
+   * A model's instanced mesh, built the first time one of its mobs is seen (painting every skin at
+   * boot cost a second on a phone before the title showed); `warmModels` builds the rest when idle.
+   */
+  private model(key: string): THREE.InstancedMesh | null {
+    const known = this.meshes[key]
+    if (known) return known
+    if (!(key in MOB_MODELS)) return null
+    {
+      const scene = this.scene
+      const { geometry, material } = buildMobModel(key)
+      // stride phase and amplitude per instance (the walk in the vertex shader)
+      // (and the skin column: townsfolk professions)
+      const walk = new THREE.InstancedBufferAttribute(new Float32Array(MAX_PER_TYPE * 3), 3)
+      walk.setUsage(THREE.DynamicDrawUsage)
+      geometry.setAttribute('aWalk', walk)
+      const mesh = new THREE.InstancedMesh(geometry, material, MAX_PER_TYPE)
+      mesh.count = 0
+      mesh.frustumCulled = false
+      // instances carry their own matrices: the mesh stays at the origin (no matrix work per frame)
+      mesh.matrixAutoUpdate = false
+      mesh.userData.key = key
+      // instance colours (hurt tint / boomer flash)
+      for (let i = 0; i < MAX_PER_TYPE; i++) mesh.setColorAt(i, white)
+      scene.add(mesh)
+      this.meshes[key] = mesh
+      this.walks[key] = walk
+      this.ids[key] = new Array(MAX_PER_TYPE).fill('')
+      this.counts[key] = 0
+      return mesh
+    }
+  }
+
+  /**
+   * Build the models not seen yet, one per idle moment while `may()` allows (menus, not play: one
+   * model takes longer than a frame on a slow phone), so a new creature first shows without a stall.
+   */
+  warmModels(may: (idle?: IdleDeadline) => boolean = () => true) {
+    const keys = Object.keys(MOB_MODELS).filter(k => !this.meshes[k])
+    const idle = (cb: (d?: IdleDeadline) => void) => ('requestIdleCallback' in window ? requestIdleCallback(cb, { timeout: 3000 }) : setTimeout(cb, 100))
+    const step = (d?: IdleDeadline) => {
+      if (!may(d)) {
+        setTimeout(() => idle(step), 2000)
+        return
+      }
+      const k = keys.shift()
+      if (k === undefined) return
+      this.model(k)
+      idle(step)
+    }
+    idle(step)
+  }
+
   scene: THREE.Scene
-  meshes: Record<number, THREE.InstancedMesh> = {}
+  meshes: Record<string, THREE.InstancedMesh> = {}
+  walks: Record<string, THREE.InstancedBufferAttribute> = {}
   /** mob id per instance slot, for attack raycasts */
-  ids: Record<number, string[]> = {}
-  counts: Record<number, number> = {}
+  ids: Record<string, string[]> = {}
+  counts: Record<string, number> = {}
+  /** a mob in love: hearts rise from (x, y, z) */
+  onHearts: ((x: number, y: number, z: number) => void) | null = null
+  /** a mob makes its sound at (x, y, z) */
+  onSound: ((type: number, kind: MobSound, x: number, y: number, z: number) => void) | null = null
+  private dt = 0
   smoothed = new Map<string, Smoothed>()
   frame = 0
   alpha = 0
@@ -71,12 +220,51 @@ export default class MobRenderer {
   /** tells whether a mob was hit within the last 0.3 s (differs per source) */
   hurtRecent: (m: MobSnapshot) => boolean = () => false
 
-  // items
-  sprites = new Map<string, THREE.Sprite>()
-  spriteSeen = new Map<string, number>()
-  materials = new Map<string, THREE.SpriteMaterial>()
+  /** the view (items far from it are not drawn) */
+  camera: THREE.Camera
+  // dropped items and experience orbs: two instanced meshes (itemBillboards.ts)
+  private itemDraw!: ItemBillboards
+  // content phase 9: fireballs and splash potions in flight
+  private flights: Flight[] = []
+  private flightPool: THREE.Sprite[] = []
+  private fireMaterial: THREE.SpriteMaterial | null = null
+  private potionMaterials = new Map<string, THREE.SpriteMaterial>()
+  /** something burst at (x, y, z): a fireball (orange), a splash potion (its colour) */
+  onBurst: ((x: number, y: number, z: number, color: string, big: boolean, potion: boolean) => void) | null = null
 
-  arrows: { mesh: THREE.Mesh; from: THREE.Vector3; to: THREE.Vector3; t: number }[] = []
+  private flight(fx: number, fy: number, fz: number, tx: number, ty: number, tz: number, t: number, mat: THREE.SpriteMaterial, scale: number, arc: number, color: string, big: boolean, potion: boolean) {
+    let s = this.flightPool.pop()
+    if (!s) {
+      if (this.flights.length >= MAX_FLIGHTS) return
+      s = new THREE.Sprite(mat)
+      this.scene.add(s)
+    }
+    s.material = mat
+    s.scale.setScalar(scale)
+    s.position.set(fx, fy, fz)
+    s.visible = true
+    this.flights.push({ s, fx, fy, fz, tx, ty, tz, t: 0, dur: Math.max(0.05, t), arc, color, big, potion })
+  }
+
+  /** a fireball flies (a cinderwisp's; big: a wailer's) */
+  fireball(fx: number, fy: number, fz: number, tx: number, ty: number, tz: number, t: number, big: boolean) {
+    this.fireMaterial ??= new THREE.SpriteMaterial({ map: makeGlowTexture('rgba(255,255,220,1)', 'rgba(255,150,30,0.95)', 'rgba(200,40,0,0)'), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true })
+    this.flight(fx, fy, fz, tx, ty, tz, t, this.fireMaterial, big ? 1.4 : 0.55, 0, '#ff8a1e', big, false)
+  }
+
+  /** a splash potion flies in an arc and bursts */
+  potion(fx: number, fy: number, fz: number, tx: number, ty: number, tz: number, t: number, color: string) {
+    let mat = this.potionMaterials.get(color)
+    if (!mat) {
+      mat = new THREE.SpriteMaterial({ map: makeGlowTexture('rgba(255,255,255,1)', color, 'rgba(0,0,0,0)'), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true })
+      this.potionMaterials.set(color, mat)
+    }
+    this.flight(fx, fy, fz, tx, ty, tz, t, mat, 0.32, Math.min(3, t * 6), color, false, true)
+  }
+
+  arrows: { mesh: THREE.Mesh; from: THREE.Vector3; to: THREE.Vector3; t: number; dur: number; arc: number }[] = []
+  /** a player's arrow came down at (x, y, z) (a sound) */
+  onArrowLand: ((x: number, y: number, z: number) => void) | null = null
 
   get mobMeshes() {
     return Object.values(this.meshes)
@@ -86,6 +274,7 @@ export default class MobRenderer {
     this.frame++
     this.now = performance.now()
     this.alpha = 1 - Math.exp(-delta * 14)
+    this.dt = Math.max(1e-3, delta)
     for (const t in this.counts) this.counts[t] = 0
 
     mobs?.forEach(this.updateMob)
@@ -96,85 +285,130 @@ export default class MobRenderer {
     for (const t in this.meshes) {
       const mesh = this.meshes[t]
       mesh.count = this.counts[t]
+      // models with no mob this frame are skipped entirely (three still sets up an empty mesh per frame)
+      mesh.visible = mesh.count > 0
+      if (!mesh.visible) continue
       mesh.instanceMatrix.needsUpdate = true
       if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
+      this.walks[t].needsUpdate = true
     }
 
+    this.itemDraw.begin(this.camera, this.now)
     items?.forEach(this.updateItem)
-    for (const [id, sprite] of this.sprites) {
-      if (this.spriteSeen.get(id) !== this.frame) {
-        this.scene.remove(sprite)
-        this.sprites.delete(id)
-        this.spriteSeen.delete(id)
+    this.itemDraw.end()
+
+    for (let i = this.flights.length - 1; i >= 0; i--) {
+      const f = this.flights[i]
+      f.t = Math.min(1, f.t + delta / f.dur)
+      f.s.position.set(f.fx + (f.tx - f.fx) * f.t, f.fy + (f.ty - f.fy) * f.t + f.arc * f.t * (1 - f.t), f.fz + (f.tz - f.fz) * f.t)
+      if (f.t >= 1) {
+        f.s.visible = false
+        this.flightPool.push(f.s)
+        this.flights.splice(i, 1)
+        this.onBurst?.(f.tx, f.ty, f.tz, f.color, f.big, f.potion)
       }
     }
 
     for (const a of this.arrows) {
       if (a.t >= 1) continue
-      a.t = Math.min(1, a.t + delta / 0.45)
+      a.t = Math.min(1, a.t + delta / a.dur)
       a.mesh.position.lerpVectors(a.from, a.to, a.t)
-      if (a.t >= 1) a.mesh.visible = false
+      if (a.arc > 0) {
+        // the straight line plus the parabola's lift; the arrow points along its path
+        a.mesh.position.y += a.arc * a.t * (1 - a.t)
+        arrowDir.subVectors(a.to, a.from)
+        arrowDir.y += a.arc * (1 - 2 * a.t)
+        a.mesh.lookAt(arrowAim.copy(a.mesh.position).add(arrowDir))
+      }
+      if (a.t >= 1) {
+        a.mesh.visible = false
+        if (a.arc > 0) this.onArrowLand?.(a.to.x, a.to.y, a.to.z)
+      }
     }
   }
 
   private updateMob = (m: MobSnapshot, key: string | number) => {
     const id = String(key)
     const type = m.type
-    const mesh = this.meshes[type]
+    // single player draws the sim's own mobs: their flags and skin come from their state
+    const own = 'age' in m
+    const flags = own ? mobFlags(m as unknown as Mob) : m.flags ?? 0
+    const variant = own ? mobVariant(m as unknown as Mob) : m.v ?? 0
+    const mk = modelKey(type, flags)
+    const mesh = this.model(mk)
     if (!mesh) return
-    const i = this.counts[type]
+    const i = this.counts[mk]
     if (i >= MAX_PER_TYPE) return
 
     let s = this.smoothed.get(id)
     if (!s) {
-      s = { x: m.x, y: m.y, z: m.z, ry: m.ry, seen: 0, type }
+      s = { x: m.x, y: m.y, z: m.z, ry: m.ry, seen: 0, type, phase: 0, speed: 0, vy: 0, soundT: 3 + Math.random() * 10, heartT: 0, hurt: false, fusing: false }
       this.smoothed.set(id, s)
     }
     s.seen = this.frame
     const a = this.alpha
+    const px = s.x
+    const py = s.y
+    const pz = s.z
     s.x += (m.x - s.x) * a
     s.y += (m.y - s.y) * a
     s.z += (m.z - s.z) * a
     let d = m.ry - s.ry
     d = Math.atan2(Math.sin(d), Math.cos(d))
     s.ry += d * a
+    // walking: the stride follows the distance covered
+    const dt = this.dt
+    const moved = Math.hypot(s.x - px, s.z - pz)
+    s.speed += (moved / dt - s.speed) * Math.min(1, dt * 8)
+    s.phase += moved * 4.2
+    s.vy += ((s.y - py) / dt - s.vy) * Math.min(1, dt * 10)
 
     dummy.position.set(s.x, s.y, s.z)
-    dummy.rotation.set(0, s.ry, 0)
-    // creeper swells while its fuse burns
-    const swell = m.fuse > 0 ? 1 + m.fuse * 0.3 : 1
-    dummy.scale.set(swell, swell, swell)
+    // a hollow townsperson being cured shakes
+    dummy.rotation.set(0, s.ry, flags & FLAG_CURING ? Math.sin(this.now * 0.05) * 0.08 : 0)
+    // a boomer swells while its fuse burns; babies are half size; gloops squash and stretch
+    const k = (m.fuse > 0 ? 1 + m.fuse * 0.3 : 1) * (flags & FLAG_BABY ? 0.5 : 1)
+    if (type === 10 || type === 11) {
+      const st = 1 + Math.max(-0.18, Math.min(0.22, s.vy * 0.04))
+      dummy.scale.set(k / Math.sqrt(st), k * st, k / Math.sqrt(st))
+    } else dummy.scale.set(k, k, k)
     dummy.updateMatrix()
     mesh.setMatrixAt(i, dummy.matrix)
+    const walk = this.walks[mk].array as Float32Array
+    walk[i * 3] = s.phase
+    walk[i * 3 + 1] = flags & FLAG_SITTING ? 0 : Math.min(1, s.speed / 2.5)
+    const cols = MOB_MODELS[mk].variants
+    walk[i * 3 + 2] = cols ? (variant & 15) / cols : 0
     const hurt = this.hurtRecent(m)
     const blink = Math.floor(this.now / 120) % 2 === 0
     mesh.setColorAt(i, hurt ? red : m.burning && blink ? fire : m.fuse > 0 && blink ? flash : white)
-    this.ids[type][i] = id
-    this.counts[type] = i + 1
+    this.ids[mk][i] = id
+    this.counts[mk] = i + 1
+
+    // hearts over a mob in love; its sounds now and then, when hurt, when a boomer's fuse starts
+    if (flags & FLAG_LOVE && (s.heartT -= dt) <= 0) {
+      s.heartT = 0.7
+      this.onHearts?.(s.x, s.y + (MOB_DEFS[type as keyof typeof MOB_DEFS]?.height ?? 1) * k, s.z)
+    }
+    if (hurt && !s.hurt) this.onSound?.(type, 'hurt', s.x, s.y, s.z)
+    s.hurt = hurt
+    if (m.fuse > 0 && !s.fusing) this.onSound?.(type, 'fuse', s.x, s.y, s.z)
+    s.fusing = m.fuse > 0
+    if ((s.soundT -= dt) <= 0) {
+      s.soundT = 7 + Math.random() * 12
+      this.onSound?.(type, 'idle', s.x, s.y, s.z)
+    }
   }
 
-  private updateItem = (it: ItemSnapshot, key: string | number) => {
-    const id = String(key)
-    let sprite = this.sprites.get(id)
-    if (!sprite) {
-      const def = getItem(it.item)
-      if (!def) return
-      let mat = this.materials.get(it.item)
-      if (!mat) {
-        const tex = new THREE.TextureLoader().load(def.icon)
-        tex.magFilter = THREE.NearestFilter
-        tex.minFilter = THREE.NearestFilter
-        mat = new THREE.SpriteMaterial({ map: tex, alphaTest: 0.5 })
-        this.materials.set(it.item, mat)
-      }
-      sprite = new THREE.Sprite(mat)
-      sprite.scale.setScalar(0.35)
-      this.scene.add(sprite)
-      this.sprites.set(id, sprite)
+  private updateItem = (it: ItemSnapshot) => {
+    // bob like Java's dropped items (orbs bob quicker, a little higher; an orb's size follows its points)
+    if (it.item === XP_ORB) {
+      this.itemDraw.addOrb(it.x, it.y + 0.3 + Math.sin(this.now / 180 + it.x * 3) * 0.05, it.z, 0.16 + Math.min(0.2, Math.log2(it.count + 1) * 0.04))
+      return
     }
-    this.spriteSeen.set(id, this.frame)
-    // bob like Java's dropped items
-    sprite.position.set(it.x, it.y + 0.25 + Math.sin(this.now / 400 + it.x) * 0.06, it.z)
+    const def = getItem(it.item)
+    if (!def) return
+    this.itemDraw.addItem(it.item, def.icon, it.x, it.y + 0.25 + Math.sin(this.now / 400 + it.x) * 0.06, it.z, 0.35)
   }
 
   /** Mob id under a ray (within `maxDistance`), or null. */
@@ -182,15 +416,18 @@ export default class MobRenderer {
     const hits = raycaster.intersectObjects(this.mobMeshes)
     const hit = hits[0]
     if (!hit || hit.distance > maxDistance || hit.instanceId === undefined) return null
-    const type = hit.object.userData.mobType as number
-    return this.ids[type]?.[hit.instanceId] ?? null
+    const key = hit.object.userData.key as string
+    return this.ids[key]?.[hit.instanceId] ?? null
   }
 
-  arrow(fx: number, fy: number, fz: number, tx: number, ty: number, tz: number) {
+  /** an arrow flies from -> to; t = flight seconds (a player's arrow: it arcs under gravity) */
+  arrow(fx: number, fy: number, fz: number, tx: number, ty: number, tz: number, t?: number) {
     const a = this.arrows.find(a => a.t >= 1) ?? this.arrows[0]
     a.from.set(fx, fy, fz)
     a.to.set(tx, ty, tz)
     a.t = 0
+    a.dur = t !== undefined && t > 0.02 ? t : 0.45
+    a.arc = t !== undefined ? 0.5 * ARROW_ARC_G * a.dur * a.dur : 0
     a.mesh.position.copy(a.from)
     a.mesh.lookAt(a.to)
     a.mesh.visible = true
@@ -202,9 +439,7 @@ export default class MobRenderer {
       this.meshes[t].count = 0
       this.counts[t] = 0
     }
-    for (const sprite of this.sprites.values()) this.scene.remove(sprite)
-    this.sprites.clear()
-    this.spriteSeen.clear()
+    this.itemDraw.clear()
     for (const a of this.arrows) {
       a.t = 1
       a.mesh.visible = false
@@ -215,6 +450,6 @@ export default class MobRenderer {
   get drawCalls() {
     let n = 0
     for (const t in this.meshes) if (this.counts[t] > 0) n += Array.isArray(this.meshes[t].material) ? 2 : 1
-    return n + this.sprites.size
+    return n + this.itemDraw.drawCalls
   }
 }

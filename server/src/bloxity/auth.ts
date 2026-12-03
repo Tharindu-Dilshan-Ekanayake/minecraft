@@ -81,3 +81,24 @@ export const guestPlayer = (sessionId: string, guestName: unknown): VerifiedPlay
     carriedFrom: []
   }
 }
+
+/**
+ * verifyGameToken for menu requests (My Worlds, rename, pin): a verified token is remembered for
+ * a minute, so a menu refreshing every few seconds does not ask Boxity each time. Room joins
+ * always verify (verifyGameToken).
+ */
+const TOKEN_CACHE_MS = 60_000
+const TOKEN_CACHE_MAX = 5000
+const tokenCache = new Map<string, { at: number; account: Awaited<ReturnType<typeof verifyGameToken>> }>()
+export const verifyGameTokenCached = async (token: unknown) => {
+  if (typeof token !== 'string' || !token) return null
+  const hit = tokenCache.get(token)
+  if (hit && Date.now() - hit.at < TOKEN_CACHE_MS) return hit.account
+  const account = await verifyGameToken(token)
+  // only good answers are kept: a refused token is asked again (it may be a fresh sign-in)
+  if (account) {
+    if (tokenCache.size >= TOKEN_CACHE_MAX) tokenCache.delete(tokenCache.keys().next().value as string)
+    tokenCache.set(token, { at: Date.now(), account })
+  }
+  return account
+}

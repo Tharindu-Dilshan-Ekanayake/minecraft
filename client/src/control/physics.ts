@@ -1,10 +1,14 @@
 /**
- * Player body vs voxel grid: an axis-aligned box (0.6 x 1.8) moved one axis
- * at a time (Y, X, Z like Java) in small sub-steps so it never tunnels.
- * Unloaded chunks count as solid, so the player cannot fall out of the world.
+ * Player body vs the blocks: an axis-aligned box (0.6 x 1.8) moved one axis at a time (Y, X, Z like
+ * Java) in small sub-steps so it never tunnels, against the collision boxes of nearby blocks: full
+ * cubes, low blocks (beds) and shaped blocks (sim/shapes.ts: stairs, slabs, fences and walls 1.5
+ * high, doors, panes...). Unloaded chunks count as solid, so the player cannot fall out of the world.
+ * The player steps up onto anything up to 0.6 high (a slab, a stair, a bed) like Java.
+ * No allocation per frame: the box list is reused.
  */
-import { B, LIQUID, SOLID } from '../../../server/src/sim/blocks.ts'
+import { B, COLLIDE_TOP, LIQUID, SOLID } from '../../../server/src/sim/blocks.ts'
 import { PLAYER_HALF_WIDTH, PLAYER_HEIGHT } from '../../../server/src/sim/constants.ts'
+import { SHAPE_KIND, shapeBoxes } from '../../../server/src/sim/shapes.ts'
 
 export type BlockSource = { getBlock(x: number, y: number, z: number): number }
 
@@ -23,92 +27,131 @@ export type Body = {
 const HW = PLAYER_HALF_WIDTH
 const H = PLAYER_HEIGHT
 const EPS = 1e-3
+/** Java: players walk up anything this high without jumping */
+const STEP = 0.6
 
-const solid = (w: BlockSource, x: number, y: number, z: number) => SOLID[w.getBlock(x, y, z)] === 1
+/** world-space collision boxes near the body: x0 y0 z0 x1 y1 z1 each (reused) */
+const boxes: number[] = []
+const cellBoxes: number[] = []
+let source: BlockSource | null = null
+const getFromSource = (x: number, y: number, z: number) => source!.getBlock(x, y, z)
 
-/** any solid block overlapping the box with feet at (x, y, z)? */
+/** collect the collision boxes of every solid cell touching the region (fences reach 0.5 above their cell) */
+const collect = (w: BlockSource, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) => {
+  boxes.length = 0
+  source = w
+  const cx0 = Math.floor(x0)
+  const cx1 = Math.floor(x1)
+  const cy0 = Math.floor(y0) - 1
+  const cy1 = Math.floor(y1)
+  const cz0 = Math.floor(z0)
+  const cz1 = Math.floor(z1)
+  for (let by = cy0; by <= cy1; by++)
+    for (let bz = cz0; bz <= cz1; bz++)
+      for (let bx = cx0; bx <= cx1; bx++) {
+        const id = w.getBlock(bx, by, bz)
+        if (!SOLID[id]) continue
+        if (SHAPE_KIND[id]) {
+          cellBoxes.length = 0
+          shapeBoxes(id, bx, by, bz, getFromSource, true, cellBoxes)
+          for (let k = 0; k < cellBoxes.length; k += 6)
+            boxes.push(bx + cellBoxes[k] / 16, by + cellBoxes[k + 1] / 16, bz + cellBoxes[k + 2] / 16, bx + cellBoxes[k + 3] / 16, by + cellBoxes[k + 4] / 16, bz + cellBoxes[k + 5] / 16)
+        } else if (by >= cy0 + 1) boxes.push(bx, by, bz, bx + 1, by + COLLIDE_TOP[id], bz + 1)
+      }
+}
+
+/** any collision box overlapping the body box with feet at (x, y, z)? */
 export const boxBlocked = (w: BlockSource, x: number, y: number, z: number) => {
-  const x0 = Math.floor(x - HW + EPS)
-  const x1 = Math.floor(x + HW - EPS)
-  const y0 = Math.floor(y + EPS)
-  const y1 = Math.floor(y + H - EPS)
-  const z0 = Math.floor(z - HW + EPS)
-  const z1 = Math.floor(z + HW - EPS)
-  for (let by = y0; by <= y1; by++) for (let bz = z0; bz <= z1; bz++) for (let bx = x0; bx <= x1; bx++) if (solid(w, bx, by, bz)) return true
+  collect(w, x - HW, y, z - HW, x + HW, y + H, z + HW)
+  for (let k = 0; k < boxes.length; k += 6) {
+    if (boxes[k] >= x + HW - EPS || boxes[k + 3] <= x - HW + EPS) continue
+    if (boxes[k + 2] >= z + HW - EPS || boxes[k + 5] <= z - HW + EPS) continue
+    if (boxes[k + 1] >= y + H - EPS || boxes[k + 4] <= y + EPS) continue
+    return true
+  }
   return false
 }
 
-/** solid ground directly under the box? (sneak edge check) */
+/** something to stand on directly under the box? (sneak edge check) */
 export const hasSupport = (w: BlockSource, x: number, y: number, z: number) => {
-  const by = Math.floor(y - 0.05)
-  const x0 = Math.floor(x - HW + EPS)
-  const x1 = Math.floor(x + HW - EPS)
-  const z0 = Math.floor(z - HW + EPS)
-  const z1 = Math.floor(z + HW - EPS)
-  for (let bz = z0; bz <= z1; bz++) for (let bx = x0; bx <= x1; bx++) if (solid(w, bx, by, bz)) return true
+  collect(w, x - HW, y - 0.1, z - HW, x + HW, y, z + HW)
+  for (let k = 0; k < boxes.length; k += 6) {
+    if (boxes[k] >= x + HW - EPS || boxes[k + 3] <= x - HW + EPS) continue
+    if (boxes[k + 2] >= z + HW - EPS || boxes[k + 5] <= z - HW + EPS) continue
+    if (boxes[k + 4] >= y - 0.06 && boxes[k + 1] < y - EPS) return true
+  }
   return false
 }
 
 const moveY = (w: BlockSource, b: Body, dy: number) => {
   if (dy === 0) return
-  const ny = b.y + dy
-  const edge = dy > 0 ? Math.floor(ny + H - EPS) : Math.floor(ny + EPS)
-  const x0 = Math.floor(b.x - HW + EPS)
-  const x1 = Math.floor(b.x + HW - EPS)
-  const z0 = Math.floor(b.z - HW + EPS)
-  const z1 = Math.floor(b.z + HW - EPS)
-  for (let bz = z0; bz <= z1; bz++)
-    for (let bx = x0; bx <= x1; bx++) {
-      if (!solid(w, bx, edge, bz)) continue
-      if (dy < 0) {
-        b.y = edge + 1
-        b.onGround = true
-      } else {
-        b.y = edge - H - EPS
-        b.hitCeiling = true
-      }
-      b.vy = 0
-      return
-    }
-  b.y = ny
+  collect(w, b.x - HW, Math.min(b.y, b.y + dy), b.z - HW, b.x + HW, Math.max(b.y + H, b.y + H + dy), b.z + HW)
+  let d = dy
+  for (let k = 0; k < boxes.length; k += 6) {
+    if (boxes[k] >= b.x + HW - EPS || boxes[k + 3] <= b.x - HW + EPS) continue
+    if (boxes[k + 2] >= b.z + HW - EPS || boxes[k + 5] <= b.z - HW + EPS) continue
+    if (d < 0 && boxes[k + 4] <= b.y + EPS) d = Math.max(d, boxes[k + 4] - b.y)
+    else if (d > 0 && boxes[k + 1] >= b.y + H - EPS) d = Math.min(d, boxes[k + 1] - (b.y + H) - EPS)
+  }
+  b.y += d
+  if (d !== dy) {
+    if (dy < 0) b.onGround = true
+    else b.hitCeiling = true
+    b.vy = 0
+  }
 }
 
-const moveX = (w: BlockSource, b: Body, dx: number) => {
-  if (dx === 0) return
-  const nx = b.x + dx
-  const edge = dx > 0 ? Math.floor(nx + HW - EPS) : Math.floor(nx - HW + EPS)
-  const y0 = Math.floor(b.y + EPS)
-  const y1 = Math.floor(b.y + H - EPS)
-  const z0 = Math.floor(b.z - HW + EPS)
-  const z1 = Math.floor(b.z + HW - EPS)
-  for (let by = y0; by <= y1; by++)
-    for (let bz = z0; bz <= z1; bz++) {
-      if (!solid(w, edge, by, bz)) continue
-      b.x = dx > 0 ? edge - HW - EPS : edge + 1 + HW + EPS
-      b.vx = 0
-      b.hitWall = true
+/**
+ * Move along x (axis 0) or z (axis 2). Blocked by a box no higher than STEP above the feet, the body
+ * steps up onto it when there is room (only from the ground).
+ */
+const moveFlat = (w: BlockSource, b: Body, delta: number, axis: 0 | 2, canStep: boolean) => {
+  if (delta === 0) return
+  const px = axis === 0 ? b.x : b.z
+  const qx = axis === 0 ? b.z : b.x
+  const lo = axis === 0 ? 0 : 2
+  const qlo = axis === 0 ? 2 : 0
+  if (axis === 0) collect(w, Math.min(b.x, b.x + delta) - HW, b.y, b.z - HW, Math.max(b.x, b.x + delta) + HW, b.y + H, b.z + HW)
+  else collect(w, b.x - HW, b.y, Math.min(b.z, b.z + delta) - HW, b.x + HW, b.y + H, Math.max(b.z, b.z + delta) + HW)
+  let d = delta
+  let top = -Infinity
+  for (let k = 0; k < boxes.length; k += 6) {
+    if (boxes[k + qlo] >= qx + HW - EPS || boxes[k + qlo + 3] <= qx - HW + EPS) continue
+    if (boxes[k + 1] >= b.y + H - EPS || boxes[k + 4] <= b.y + EPS) continue
+    // how far the body may go before touching this box (boxes behind it do not matter)
+    let lim: number
+    if (delta > 0 && boxes[k + lo] >= px + HW - EPS) lim = boxes[k + lo] - (px + HW) - EPS
+    else if (delta < 0 && boxes[k + lo + 3] <= px - HW + EPS) lim = boxes[k + lo + 3] - (px - HW) + EPS
+    else continue
+    if (Math.abs(lim) >= Math.abs(delta)) continue
+    // the highest box in the way decides whether the body can step up
+    if (boxes[k + 4] > top) top = boxes[k + 4]
+    if (Math.abs(lim) < Math.abs(d)) d = lim
+  }
+  if (d === delta) {
+    if (axis === 0) b.x += d
+    else b.z += d
+    return
+  }
+  // a low obstacle (slab, stair, bed): step up onto it when there is room
+  if (canStep && top - b.y <= STEP && top > b.y) {
+    const nx = axis === 0 ? b.x + delta : b.x
+    const nz = axis === 0 ? b.z : b.z + delta
+    if (!boxBlocked(w, nx, top, nz)) {
+      b.x = nx
+      b.z = nz
+      b.y = top
       return
     }
-  b.x = nx
-}
-
-const moveZ = (w: BlockSource, b: Body, dz: number) => {
-  if (dz === 0) return
-  const nz = b.z + dz
-  const edge = dz > 0 ? Math.floor(nz + HW - EPS) : Math.floor(nz - HW + EPS)
-  const y0 = Math.floor(b.y + EPS)
-  const y1 = Math.floor(b.y + H - EPS)
-  const x0 = Math.floor(b.x - HW + EPS)
-  const x1 = Math.floor(b.x + HW - EPS)
-  for (let by = y0; by <= y1; by++)
-    for (let bx = x0; bx <= x1; bx++) {
-      if (!solid(w, bx, by, edge)) continue
-      b.z = dz > 0 ? edge - HW - EPS : edge + 1 + HW + EPS
-      b.vz = 0
-      b.hitWall = true
-      return
-    }
-  b.z = nz
+  }
+  if (axis === 0) {
+    b.x += d
+    b.vx = 0
+  } else {
+    b.z += d
+    b.vz = 0
+  }
+  b.hitWall = true
 }
 
 /**
@@ -130,13 +173,14 @@ export const moveBody = (w: BlockSource, b: Body, dt: number, sneakEdges: boolea
     const sz = dz / steps
     if (sneakEdges && wasGround) {
       // only move along an axis if there is still ground under the box afterwards
-      if (sx && hasSupport(w, b.x + sx, b.y, b.z)) moveX(w, b, sx)
+      if (sx && hasSupport(w, b.x + sx, b.y, b.z)) moveFlat(w, b, sx, 0, true)
       else if (sx) b.vx = 0
-      if (sz && hasSupport(w, b.x, b.y, b.z + sz)) moveZ(w, b, sz)
+      if (sz && hasSupport(w, b.x, b.y, b.z + sz)) moveFlat(w, b, sz, 2, true)
       else if (sz) b.vz = 0
     } else {
-      moveX(w, b, sx)
-      moveZ(w, b, sz)
+      // stepping up only from the ground (Java), never mid-jump
+      moveFlat(w, b, sx, 0, wasGround || b.onGround)
+      moveFlat(w, b, sz, 2, wasGround || b.onGround)
     }
   }
 }

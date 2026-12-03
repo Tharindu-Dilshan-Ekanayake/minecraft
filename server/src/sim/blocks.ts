@@ -1,74 +1,37 @@
 /**
- * Block registry shared by the server, the browser and the mesher worker.
- * Ids are stored in Uint8Array chunks (0 = air). Mining values follow
- * Java Edition (hardness, tool, required tier, drops).
+ * Block system shared by the server, the browser and the mesher worker: lookup tables, mining rules
+ * and block state helpers, built from the content registry (content/: blocks, loot tables, tool
+ * tiers). Ids are stored in Uint16Array chunks (0 = air). Mining values follow Java Edition.
  */
-export type ToolType = 'pickaxe' | 'axe' | 'shovel' | 'sword'
-export type ToolTier = 'wood' | 'stone' | 'iron' | 'diamond'
-export type SoundGroup = 'grass' | 'dirt' | 'stone' | 'wood' | 'sand' | 'leaf' | 'glass'
+import { BLOCK_DATA, ITEM_REGISTRY, RENDER_CUBE, RENDER_NONE, TINT_NONE, LOOT_REGISTRY, TOOL_TIERS as TIER_DATA, TOOL_TYPES, WOODS, ORES, rollLoot } from './content/index.ts'
+import type { GrowRule, SoundGroup, SupportRule, ToolTier, ToolType } from './content/index.ts'
+import { B, BLOCK_LIMIT } from './content/ids.ts'
+import { CONNECTS_FULL, SOLID_FOR_WIRE, DIRS, KIND_CODE, SHAPE_KIND, SHAPE_LEVEL } from './shapes.ts'
+import { POTTABLE } from './content/data/workshop.ts'
+import type { FurnaceKind } from './furnace.ts'
+
+export {
+  B,
+  BLOCK_LIMIT,
+  RENDER_NONE,
+  RENDER_CUBE,
+  RENDER_LIQUID,
+  RENDER_TORCH,
+  RENDER_CACTUS,
+  RENDER_CROSS,
+  RENDER_CROP,
+  RENDER_LOW,
+  RENDER_SHAPE,
+  TINT_NONE,
+  TINT_GRASS,
+  TINT_FOLIAGE,
+  TINT_BIRCH,
+  TINT_SPRUCE,
+  TINT_WATER,
+  TINT_PLANT
+} from './content/ids.ts'
+export type { ToolType, ToolTier, SoundGroup } from './content/types.ts'
 export type Drop = { id: string; count: number; chance?: number }
-
-export const RENDER_NONE = 0
-export const RENDER_CUBE = 1
-export const RENDER_LIQUID = 2
-export const RENDER_TORCH = 3
-export const RENDER_CACTUS = 4
-
-export const TINT_NONE = 0
-export const TINT_GRASS = 1
-export const TINT_FOLIAGE = 2
-export const TINT_BIRCH = 3
-export const TINT_SPRUCE = 4
-export const TINT_WATER = 5
-
-export const B = {
-  air: 0,
-  grass_block: 1,
-  dirt: 2,
-  stone: 3,
-  cobblestone: 4,
-  bedrock: 5,
-  sand: 6,
-  gravel: 7,
-  sandstone: 8,
-  oak_log: 9,
-  oak_leaves: 10,
-  oak_planks: 11,
-  birch_log: 12,
-  birch_leaves: 13,
-  birch_planks: 14,
-  spruce_log: 15,
-  spruce_leaves: 16,
-  spruce_planks: 17,
-  coal_ore: 18,
-  iron_ore: 19,
-  gold_ore: 20,
-  diamond_ore: 21,
-  glass: 22,
-  quartz_block: 23,
-  diamond_block: 24,
-  iron_block: 25,
-  gold_block: 26,
-  coal_block: 27,
-  crafting_table: 28,
-  furnace_n: 29,
-  furnace_e: 30,
-  furnace_s: 31,
-  furnace_w: 32,
-  lit_furnace_n: 33,
-  lit_furnace_e: 34,
-  lit_furnace_s: 35,
-  lit_furnace_w: 36,
-  water: 37,
-  lava: 38,
-  snow_block: 39,
-  snowy_grass: 40,
-  cactus: 41,
-  torch: 42,
-  stone_bricks: 43,
-  /** client only: chunk not loaded yet (solid, invisible, unbreakable) */
-  unloaded: 255
-} as const
 
 export type BlockDef = {
   id: number
@@ -92,6 +55,7 @@ export type BlockDef = {
   hardness: number
   tool?: ToolType
   requires?: ToolTier
+  /** what it drops (from its loot table; rolled by blockDrops) */
   drops: Drop[]
   liquid: 0 | 1 | 2
   /** placing a block into this cell overwrites it */
@@ -99,125 +63,68 @@ export type BlockDef = {
   sound: SoundGroup
   /** blocks the player can hold as an item */
   item: boolean
+  /** RENDER_LOW: height in 1/16 block (also the collision height) */
+  height?: number
 }
 
+/** every block with its defaults filled in, by id */
 export const BLOCK_DEFS: BlockDef[] = []
-
-const cube = (t: string) => [t, t, t, t, t, t]
-const column = (side: string, top: string, bottom = top) => [side, side, top, bottom, side, side]
-/** furnace-like: front on one face (face index 0..5), rest side, top / bottom */
-const fronted = (front: string, side: string, top: string, frontFace: number, bottom = top) => {
-  const f = [side, side, top, bottom, side, side]
-  f[frontFace] = front
-  return f
-}
-
-type Opts = Partial<Omit<BlockDef, 'id' | 'name' | 'faces'>> & { faces: string[] }
-
-const add = (id: number, name: string, o: Opts) => {
-  const d: BlockDef = {
-    id,
-    name,
-    faces: o.faces,
-    render: o.render ?? RENDER_CUBE,
-    opaque: o.opaque ?? true,
-    solid: o.solid ?? true,
-    cullSame: o.cullSame ?? false,
-    tint: o.tint ?? TINT_NONE,
-    light: o.light ?? 0,
-    lightOpacity: o.lightOpacity ?? ((o.opaque ?? true) ? 15 : 0),
-    hardness: o.hardness ?? 1,
-    tool: o.tool,
-    requires: o.requires,
-    drops: o.drops ?? [{ id: name, count: 1 }],
-    liquid: o.liquid ?? 0,
-    replaceable: o.replaceable ?? false,
-    sound: o.sound ?? 'stone',
-    item: o.item ?? true
-  }
-  BLOCK_DEFS[id] = d
-  return d
-}
-
-const leaves = (id: number, name: string, tex: string, tint: number, drops: Drop[]) =>
-  add(id, name, {
-    faces: cube(tex),
-    opaque: false,
-    cullSame: true,
-    tint,
-    lightOpacity: 1,
-    hardness: 0.2,
+for (const b of BLOCK_DATA) {
+  if (!b) continue
+  const drops: Drop[] =
+    b.loot === undefined
+      ? [{ id: b.name, count: 1 }]
+      : b.loot === null
+        ? []
+        : (LOOT_REGISTRY.get(b.loot)?.entries ?? []).map(e => ({ id: e.item, count: e.min ?? 1, ...(e.chance !== undefined ? { chance: e.chance } : {}) }))
+  BLOCK_DEFS[b.id] = {
+    id: b.id,
+    name: b.name,
+    faces: b.faces,
+    render: b.render ?? RENDER_CUBE,
+    opaque: b.opaque ?? true,
+    solid: b.solid ?? true,
+    cullSame: b.cullSame ?? false,
+    tint: b.tint ?? TINT_NONE,
+    light: b.light ?? 0,
+    lightOpacity: b.lightOpacity ?? ((b.opaque ?? true) ? 15 : 0),
+    hardness: b.hardness ?? 1,
+    tool: b.tool,
+    requires: b.requires,
     drops,
-    sound: 'leaf'
-  })
-
-add(B.air, 'air', { faces: cube(''), render: RENDER_NONE, opaque: false, solid: false, hardness: -1, drops: [], replaceable: true, item: false, lightOpacity: 0 })
-add(B.grass_block, 'grass_block', { faces: ['grass_block_side', 'grass_block_side', 'grass_block_top', 'dirt', 'grass_block_side', 'grass_block_side'], tint: TINT_GRASS, hardness: 0.6, tool: 'shovel', drops: [{ id: 'dirt', count: 1 }], sound: 'grass' })
-add(B.dirt, 'dirt', { faces: cube('dirt'), hardness: 0.5, tool: 'shovel', sound: 'dirt' })
-add(B.stone, 'stone', { faces: cube('stone'), hardness: 1.5, tool: 'pickaxe', requires: 'wood', drops: [{ id: 'cobblestone', count: 1 }] })
-add(B.cobblestone, 'cobblestone', { faces: cube('cobblestone'), hardness: 2, tool: 'pickaxe', requires: 'wood' })
-add(B.bedrock, 'bedrock', { faces: cube('bedrock'), hardness: -1, drops: [] })
-add(B.sand, 'sand', { faces: cube('sand'), hardness: 0.5, tool: 'shovel', sound: 'sand' })
-add(B.gravel, 'gravel', { faces: cube('gravel'), hardness: 0.6, tool: 'shovel', sound: 'sand' })
-add(B.sandstone, 'sandstone', { faces: column('sandstone', 'sandstone_top', 'sandstone_bottom'), hardness: 0.8, tool: 'pickaxe', requires: 'wood' })
-add(B.oak_log, 'oak_log', { faces: column('oak_log', 'oak_log_top'), hardness: 2, tool: 'axe', sound: 'wood' })
-// Java: 0.5 % apples from oak leaves
-leaves(B.oak_leaves, 'oak_leaves', 'oak_leaves', TINT_FOLIAGE, [{ id: 'apple', count: 1, chance: 0.005 }])
-add(B.oak_planks, 'oak_planks', { faces: cube('oak_planks'), hardness: 2, tool: 'axe', sound: 'wood' })
-add(B.birch_log, 'birch_log', { faces: column('birch_log', 'birch_log_top'), hardness: 2, tool: 'axe', sound: 'wood' })
-leaves(B.birch_leaves, 'birch_leaves', 'birch_leaves', TINT_BIRCH, [])
-add(B.birch_planks, 'birch_planks', { faces: cube('birch_planks'), hardness: 2, tool: 'axe', sound: 'wood' })
-add(B.spruce_log, 'spruce_log', { faces: column('spruce_log', 'spruce_log_top'), hardness: 2, tool: 'axe', sound: 'wood' })
-leaves(B.spruce_leaves, 'spruce_leaves', 'spruce_leaves', TINT_SPRUCE, [])
-add(B.spruce_planks, 'spruce_planks', { faces: cube('spruce_planks'), hardness: 2, tool: 'axe', sound: 'wood' })
-add(B.coal_ore, 'coal_ore', { faces: cube('coal_ore'), hardness: 3, tool: 'pickaxe', requires: 'wood', drops: [{ id: 'coal', count: 1 }] })
-add(B.iron_ore, 'iron_ore', { faces: cube('iron_ore'), hardness: 3, tool: 'pickaxe', requires: 'stone' })
-add(B.gold_ore, 'gold_ore', { faces: cube('gold_ore'), hardness: 3, tool: 'pickaxe', requires: 'iron' })
-add(B.diamond_ore, 'diamond_ore', { faces: cube('diamond_ore'), hardness: 3, tool: 'pickaxe', requires: 'iron', drops: [{ id: 'diamond', count: 1 }] })
-// Java: glass drops nothing without silk touch
-add(B.glass, 'glass', { faces: cube('glass'), opaque: false, cullSame: true, hardness: 0.3, drops: [], sound: 'glass' })
-add(B.quartz_block, 'quartz_block', { faces: column('quartz_block_side', 'quartz_block_top'), hardness: 0.8, tool: 'pickaxe', requires: 'wood' })
-add(B.diamond_block, 'diamond_block', { faces: cube('diamond_block'), hardness: 5, tool: 'pickaxe', requires: 'iron' })
-add(B.iron_block, 'iron_block', { faces: cube('iron_block'), hardness: 5, tool: 'pickaxe', requires: 'stone' })
-add(B.gold_block, 'gold_block', { faces: cube('gold_block'), hardness: 3, tool: 'pickaxe', requires: 'iron' })
-add(B.coal_block, 'coal_block', { faces: cube('coal_block'), hardness: 5, tool: 'pickaxe', requires: 'wood' })
-add(B.crafting_table, 'crafting_table', { faces: ['crafting_table_side', 'crafting_table_side', 'crafting_table_top', 'oak_planks', 'crafting_table_front', 'crafting_table_front'], hardness: 2.5, tool: 'axe', sound: 'wood' })
-
-// furnaces: one id per facing, lit variants glow (light 13) and drop a furnace
-const FACING_FACE = [5, 0, 4, 1] // n -> -z, e -> +x, s -> +z, w -> -x
-const furnaceIds = [B.furnace_n, B.furnace_e, B.furnace_s, B.furnace_w]
-const litIds = [B.lit_furnace_n, B.lit_furnace_e, B.lit_furnace_s, B.lit_furnace_w]
-for (let f = 0; f < 4; f++) {
-  add(furnaceIds[f], 'furnace', { faces: fronted('furnace_front', 'furnace_side', 'furnace_top', FACING_FACE[f]), hardness: 3.5, tool: 'pickaxe', requires: 'wood', drops: [{ id: 'furnace', count: 1 }], item: f === 2 })
-  add(litIds[f], 'furnace', { faces: fronted('furnace_front_on', 'furnace_side', 'furnace_top', FACING_FACE[f]), hardness: 3.5, tool: 'pickaxe', requires: 'wood', light: 13, drops: [{ id: 'furnace', count: 1 }], item: false })
+    liquid: b.liquid ?? 0,
+    replaceable: b.replaceable ?? false,
+    sound: b.sound ?? 'stone',
+    item: b.item ?? true,
+    height: b.height
+  }
 }
-
-add(B.water, 'water', { faces: cube('water'), render: RENDER_LIQUID, opaque: false, solid: false, cullSame: true, tint: TINT_WATER, lightOpacity: 2, hardness: -1, drops: [], liquid: 1, replaceable: true, item: false, sound: 'sand' })
-add(B.lava, 'lava', { faces: cube('lava'), render: RENDER_LIQUID, opaque: false, solid: false, cullSame: true, light: 15, lightOpacity: 0, hardness: -1, drops: [], liquid: 2, replaceable: true, item: false, sound: 'stone' })
-add(B.snow_block, 'snow_block', { faces: cube('snow'), hardness: 0.2, tool: 'shovel', sound: 'sand' })
-add(B.snowy_grass, 'snowy_grass', { faces: ['grass_block_snow', 'grass_block_snow', 'snow', 'dirt', 'grass_block_snow', 'grass_block_snow'], hardness: 0.6, tool: 'shovel', drops: [{ id: 'dirt', count: 1 }], item: false, sound: 'grass' })
-add(B.cactus, 'cactus', { faces: column('cactus_side', 'cactus_top', 'cactus_bottom'), render: RENDER_CACTUS, opaque: false, lightOpacity: 0, hardness: 0.4, sound: 'leaf' })
-add(B.torch, 'torch', { faces: cube('torch'), render: RENDER_TORCH, opaque: false, solid: false, light: 14, lightOpacity: 0, hardness: 0, sound: 'wood' })
-add(B.stone_bricks, 'stone_bricks', { faces: cube('stone_bricks'), hardness: 1.5, tool: 'pickaxe', requires: 'wood' })
-add(B.unloaded, 'unloaded', { faces: cube(''), render: RENDER_NONE, opaque: false, solid: true, hardness: -1, drops: [], item: false, lightOpacity: 0 })
+void RENDER_NONE
 
 // ------------------------------------------------------------ lookup tables
 
-export const OPAQUE = new Uint8Array(256)
-export const SOLID = new Uint8Array(256)
-export const RENDER = new Uint8Array(256)
-export const CULL_SAME = new Uint8Array(256)
-export const TINT = new Uint8Array(256)
-export const LIGHT_EMIT = new Uint8Array(256)
-export const LIGHT_OPACITY = new Uint8Array(256)
-export const LIQUID = new Uint8Array(256)
-export const REPLACEABLE = new Uint8Array(256)
+export const OPAQUE = new Uint8Array(BLOCK_LIMIT)
+export const SOLID = new Uint8Array(BLOCK_LIMIT)
+export const RENDER = new Uint8Array(BLOCK_LIMIT)
+export const CULL_SAME = new Uint8Array(BLOCK_LIMIT)
+export const TINT = new Uint8Array(BLOCK_LIMIT)
+export const LIGHT_EMIT = new Uint8Array(BLOCK_LIMIT)
+export const LIGHT_OPACITY = new Uint8Array(BLOCK_LIMIT)
+export const LIQUID = new Uint8Array(BLOCK_LIMIT)
+export const REPLACEABLE = new Uint8Array(BLOCK_LIMIT)
 /** blocks the crosshair can select (not air, liquids or unloaded) */
-export const TARGETABLE = new Uint8Array(256)
+export const TARGETABLE = new Uint8Array(BLOCK_LIMIT)
+/** RENDER_LOW height in 1/16 (16 = full) */
+export const LOW_HEIGHT = new Uint8Array(BLOCK_LIMIT).fill(16)
+/** top of the collision box for solid blocks (1 = full block, beds 9/16) */
+export const COLLIDE_TOP = new Float32Array(BLOCK_LIMIT).fill(1)
 
 /** texture names in atlas order; FACE_TILES[id * 6 + face] = tile index */
 export const TEXTURE_NAMES: string[] = []
-export const FACE_TILES = new Int16Array(256 * 6).fill(-1)
+export const FACE_TILES = new Int16Array(BLOCK_LIMIT * 6).fill(-1)
+/** shapes with crossed planes inside (a pot's plant, a campfire's flames): tile index (-1 none), inset, y0, y1 */
+export const CROSS_TILE = new Int16Array(BLOCK_LIMIT).fill(-1)
+export const CROSS_BOX = new Uint8Array(BLOCK_LIMIT * 3)
 
 for (const d of BLOCK_DEFS) {
   if (!d) continue
@@ -231,6 +138,10 @@ for (const d of BLOCK_DEFS) {
   LIQUID[d.id] = d.liquid
   REPLACEABLE[d.id] = d.replaceable ? 1 : 0
   TARGETABLE[d.id] = d.render !== RENDER_NONE && d.liquid === 0 ? 1 : 0
+  if (d.height) {
+    LOW_HEIGHT[d.id] = d.height
+    COLLIDE_TOP[d.id] = d.height / 16
+  }
   for (let f = 0; f < 6; f++) {
     const t = d.faces[f]
     if (!t) continue
@@ -243,36 +154,180 @@ for (const d of BLOCK_DEFS) {
   }
 }
 
-export const getBlock = (id: number): BlockDef | undefined => BLOCK_DEFS[id]
-export const isFurnace = (id: number) => id >= B.furnace_n && id <= B.lit_furnace_w
-export const isLitFurnace = (id: number) => id >= B.lit_furnace_n && id <= B.lit_furnace_w
-/** the lit / unlit variant of a furnace with the same facing */
-export const furnaceVariant = (id: number, lit: boolean) => {
-  const facing = (id - B.furnace_n) % 4
-  return (lit ? B.lit_furnace_n : B.furnace_n) + facing
+for (const b of BLOCK_DATA) {
+  if (!b?.cross) continue
+  let i = TEXTURE_NAMES.indexOf(b.cross.texture)
+  if (i < 0) {
+    i = TEXTURE_NAMES.length
+    TEXTURE_NAMES.push(b.cross.texture)
+  }
+  CROSS_TILE[b.id] = i
+  CROSS_BOX[b.id * 3] = b.cross.inset
+  CROSS_BOX[b.id * 3 + 1] = b.cross.y0
+  CROSS_BOX[b.id * 3 + 2] = b.cross.y1
 }
-/** furnace id whose front faces the player (dx, dz = horizontal look direction) */
-export const furnaceFacing = (dx: number, dz: number) => {
-  if (Math.abs(dx) > Math.abs(dz)) return dx > 0 ? B.furnace_w : B.furnace_e
-  return dz > 0 ? B.furnace_n : B.furnace_s
+
+export const getBlock = (id: number): BlockDef | undefined => BLOCK_DEFS[id]
+
+// ------------------------------------------------------------ furnaces (furnace, smoker, blast furnace), campfires
+
+/** each furnace kind's first id: 4 facings (n e s w), then the same 4 lit */
+const FURNACE_KINDS: [number, FurnaceKind][] = [
+  [B.furnace_n, 'furnace'],
+  [B.smoker_n, 'smoker'],
+  [B.blast_furnace_n, 'blast']
+]
+/** a furnace block's kind's first id (-1 = not a furnace) */
+export const FURNACE_BASE = new Int16Array(BLOCK_LIMIT).fill(-1)
+const FURNACE_KIND_OF: (FurnaceKind | undefined)[] = []
+for (const [base, kind] of FURNACE_KINDS)
+  for (let i = 0; i < 8; i++) {
+    FURNACE_BASE[base + i] = base
+    FURNACE_KIND_OF[base + i] = kind
+  }
+export const isFurnace = (id: number) => FURNACE_BASE[id] >= 0
+export const isLitFurnace = (id: number) => FURNACE_BASE[id] >= 0 && id - FURNACE_BASE[id] >= 4
+export const isCampfire = (id: number) => id === B.campfire
+/** what a block smelts like: furnace, smoker, blast furnace, campfire (null = none of them) */
+export const furnaceKindOf = (id: number): FurnaceKind | null => (id === B.campfire ? 'campfire' : FURNACE_KIND_OF[id] ?? null)
+export const isChest = (id: number) => id >= B.chest_n && id <= B.chest_w
+/** chest id whose front faces the player (dx, dz = horizontal look direction) */
+export const chestFacing = (dx: number, dz: number) => furnaceFacing(dx, dz, B.chest_n)
+/** chests and barrels: 27 slots each (chests.ts), opened the same way */
+/** content phase 11: launchers, droppers, funnels and crafters hold items too */
+export const isMachine = (id: number) => (id >= B.launcher_0 && id < B.funnel_0 + 5) || (id >= B.crafter_0 && id < B.crafter_0 + 12)
+export const isContainer = (id: number) => isAnyChest(id) || id === B.barrel || id === B.alembic || id === B.alembic + 1 || isMachine(id)
+/** slots a container uses: chests and barrels 27, launchers / droppers / crafters 9, funnels 5 */
+export const containerSize = (id: number) => (id >= B.funnel_0 && id < B.funnel_0 + 5 ? 5 : isMachine(id) ? 9 : 27)
+export const isWallTorch = (id: number) => id >= B.wall_torch_n && id < B.wall_torch_n + 4
+export const isLadder = (id: number) => SHAPE_KIND[id] === KIND_CODE.ladder
+
+// ------------------------------------------------------------ composters, flower pots
+
+export const isComposter = (id: number) => id >= B.composter_0 && id <= B.composter_ready
+/** chance (0..1) that an item raises a composter's level (Java's values) */
+export const COMPOST: Record<string, number> = {}
+for (const [chance, ids] of [
+  [0.3, ['wheat_seeds', 'beetroot_seeds', 'melon_seeds', 'pumpkin_seeds', 'short_grass', 'blueberries', 'dry_shrub', ...WOODS.map(w => `${w.id}_leaves`), ...WOODS.map(w => `${w.id}_sapling`)]],
+  [0.5, ['melon_slice', 'cactus', 'reeds']],
+  [0.65, ['apple', 'beetroot', 'carrot', 'potato', 'wheat', 'pumpkin', 'melon', 'toadstool', 'button_mushroom', 'coconut', ...POTTABLE.slice(0, 8)]],
+  [0.85, ['baked_potato', 'bread', 'hay_bale', 'blueberry_muffin']],
+  [1, ['pumpkin_pie']]
+] as [number, string[]][])
+  for (const id of ids) if (ITEM_REGISTRY.has(id)) COMPOST[id] = chance
+/** a flower pot with a plant in it: plant item per potted block id, potted block id per plant item */
+export const POT_PLANT: (string | undefined)[] = []
+export const POTTED = new Map<string, number>()
+POTTABLE.forEach((item, k) => {
+  POT_PLANT[B.potted_first + k] = item
+  POTTED.set(item, B.potted_first + k)
+})
+export const isFlowerPot = (id: number) => id === B.flower_pot || POT_PLANT[id] !== undefined
+
+/** what a bucket does at a cell: the block it leaves there and what the bucket becomes (null = nothing) */
+export const bucketUse = (held: string | null | undefined, here: number): { block: number; into: string } | null => {
+  const full = B.water_cauldron_1 + 2
+  if (held === 'bucket') {
+    if (here === B.water) return { block: B.air, into: 'water_bucket' }
+    if (here === B.lava) return { block: B.air, into: 'lava_bucket' }
+    if (here === full) return { block: B.cauldron, into: 'water_bucket' }
+    return null
+  }
+  // content phase 9: a glass bottle fills from water (the water stays) or a cauldron (a third goes)
+  if (held === 'glass_bottle') {
+    if (here === B.water) return { block: B.water, into: 'water_bottle' }
+    if (here >= B.water_cauldron_1 && here <= full) return { block: here === B.water_cauldron_1 ? B.cauldron : here - 1, into: 'water_bottle' }
+    return null
+  }
+  if (held === 'water_bucket' && (here === B.cauldron || (here >= B.water_cauldron_1 && here < full))) return { block: full, into: 'bucket' }
+  if ((held === 'water_bucket' || held === 'lava_bucket') && REPLACEABLE[here] && !LIQUID[here]) return { block: held === 'water_bucket' ? B.water : B.lava, into: 'bucket' }
+  return null
+}
+
+/** blocks an item places besides its own block: other facings, lit-free furnace kinds, wall torches, ladders, hanging lanterns */
+export const PLACE_VARIANT = new Uint8Array(BLOCK_LIMIT)
+for (const [base] of FURNACE_KINDS) for (let f = 0; f < 4; f++) PLACE_VARIANT[base + f] = 1
+for (let f = 0; f < 4; f++) {
+  PLACE_VARIANT[B.jack_o_lantern_n + f] = 1
+  PLACE_VARIANT[B.wall_torch_n + f] = 1
+  PLACE_VARIANT[B.ladder_n + f] = 1
+}
+PLACE_VARIANT[B.hanging_lantern] = 1
+// content phase 11: every placement of the circuit parts (switches on walls or floors, wall torches, facings)
+for (let i = 0; i < 8; i++) {
+  PLACE_VARIANT[B.lever_0 + i * 2] = 1
+  PLACE_VARIANT[B.stone_button_0 + i * 2] = 1
+  PLACE_VARIANT[B.wood_button_0 + i * 2] = 1
+}
+for (let f = 0; f < 4; f++) {
+  PLACE_VARIANT[B.wall_spark_torch_n + f] = 1
+  PLACE_VARIANT[B.relay_0 + f * 8] = 1
+  PLACE_VARIANT[B.gauge_0 + f * 4] = 1
+}
+for (let f = 0; f < 6; f++) for (const base of [B.piston_0, B.sticky_piston_0, B.watcher_0, B.launcher_0, B.dropper_0, B.crafter_0]) PLACE_VARIANT[base + f * 2] = 1
+for (let f = 0; f < 5; f++) PLACE_VARIANT[B.funnel_0 + f] = 1
+
+// ------------------------------------------------------------ chests, beds, crops (block state helpers)
+
+/** single chest or either double half */
+export const isAnyChest = (id: number) => id >= B.chest_n && id <= B.chest_r_w
+export const isDoubleChest = (id: number) => id >= B.chest_l_n && id <= B.chest_r_w
+/** facing 0..3 (n, e, s, w) of any chest block */
+export const chestFacingOf = (id: number) => (id - B.chest_n) % 4
+/** the viewer's right per facing (n, e, s, w), as [dx, dz] */
+export const CHEST_RIGHT: [number, number][] = [[-1, 0], [0, -1], [1, 0], [0, 1]]
+/** where the other half of a double chest is (null for a single chest) */
+export const chestPartner = (id: number, x: number, z: number): [number, number] | null => {
+  if (!isDoubleChest(id)) return null
+  const [rx, rz] = CHEST_RIGHT[chestFacingOf(id)]
+  return id < B.chest_r_n ? [x + rx, z + rz] : [x - rx, z - rz]
+}
+
+export const isBed = (id: number) => id >= B.bed_foot_n && id <= B.bed_head_w
+export const isBedHead = (id: number) => id >= B.bed_head_n && id <= B.bed_head_w
+/** direction from foot to head per facing (n, e, s, w) */
+export const FACING_DIR: [number, number][] = [[0, -1], [1, 0], [0, 1], [-1, 0]]
+/** the other half of a bed */
+export const bedPartner = (id: number, x: number, z: number): [number, number] => {
+  const [dx, dz] = FACING_DIR[(id - B.bed_foot_n) % 4]
+  return isBedHead(id) ? [x - dx, z - dz] : [x + dx, z + dz]
+}
+/** facing 0..3 from a look direction (the head goes the way the player looks) */
+export const lookFacing = (dx: number, dz: number) => (Math.abs(dx) > Math.abs(dz) ? (dx > 0 ? 1 : 3) : dz > 0 ? 2 : 0)
+
+export const isFarmland = (id: number) => id === B.farmland || id === B.farmland_wet
+/** blocks a hoe turns into farmland (with air above) */
+export const TILLABLE = new Uint8Array(BLOCK_LIMIT)
+TILLABLE[B.grass_block] = 1
+TILLABLE[B.dirt] = 1
+/** the lit / unlit variant of a furnace (any kind) with the same facing */
+export const furnaceVariant = (id: number, lit: boolean) => {
+  const base = FURNACE_BASE[id]
+  if (base < 0) return id
+  return base + (lit ? 4 : 0) + ((id - base) % 4)
+}
+/** the facing block (from `base`: n e s w) whose front faces the player (dx, dz = horizontal look direction) */
+export const furnaceFacing = (dx: number, dz: number, base: number = B.furnace_n) => {
+  if (Math.abs(dx) > Math.abs(dz)) return base + (dx > 0 ? 3 : 1)
+  return base + (dz > 0 ? 0 : 2)
 }
 
 /** item id -> block id it places (furnace places the south-facing variant; callers re-orient) */
 export const ITEM_TO_BLOCK = new Map<string, number>()
-for (const d of BLOCK_DEFS) if (d && d.item) ITEM_TO_BLOCK.set(d.name, d.id)
+for (const it of ITEM_REGISTRY.values()) if (it.block !== undefined) ITEM_TO_BLOCK.set(it.id, it.block)
 
 // ------------------------------------------------------------ tools and mining
 
 export type ToolInfo = { type: ToolType; tier: ToolTier; durability: number }
-const TIER_PREFIX: Record<ToolTier, string> = { wood: 'wooden', stone: 'stone', iron: 'iron', diamond: 'diamond' }
-const TIER_LEVEL: Record<ToolTier, number> = { wood: 1, stone: 2, iron: 3, diamond: 4 }
-export const TIER_SPEED: Record<ToolTier, number> = { wood: 2, stone: 4, iron: 6, diamond: 8 }
-const TIER_DURABILITY: Record<ToolTier, number> = { wood: 59, stone: 131, iron: 250, diamond: 1561 }
+/** tool tiers (content/data/tools.ts), weakest first */
+export const TOOL_TIERS: ToolTier[] = TIER_DATA.map(t => t.id)
+const TIER_LEVEL = Object.fromEntries(TIER_DATA.map(t => [t.id, t.level])) as Record<ToolTier, number>
+export const TIER_SPEED = Object.fromEntries(TIER_DATA.map(t => [t.id, t.speed])) as Record<ToolTier, number>
 
+/** every tool item: its type, tier and durability */
 export const TOOLS: Record<string, ToolInfo> = {}
-for (const tier of ['wood', 'stone', 'iron', 'diamond'] as ToolTier[])
-  for (const type of ['pickaxe', 'axe', 'shovel', 'sword'] as ToolType[])
-    TOOLS[`${TIER_PREFIX[tier]}_${type}`] = { type, tier, durability: TIER_DURABILITY[tier] }
+for (const tier of TIER_DATA)
+  for (const type of TOOL_TYPES) TOOLS[`${tier.prefix}_${type.id}`] = { type: type.id, tier: tier.id, durability: tier.durability }
 
 /** Can this held item harvest the block (get its drops)? */
 export const canHarvest = (id: number, toolItem: string | null | undefined) => {
@@ -283,24 +338,167 @@ export const canHarvest = (id: number, toolItem: string | null | undefined) => {
   return !!t && t.type === d.tool && TIER_LEVEL[t.tier] >= TIER_LEVEL[d.requires]
 }
 
-/** Seconds to break the block with the held item (Java formula). */
-export const breakSeconds = (id: number, toolItem: string | null | undefined) => {
+/**
+ * Seconds to break the block with the held item (Java formula). swift: the tool's Swiftcut level
+ * (the right tool only: level squared plus one added to its speed).
+ */
+export const breakSeconds = (id: number, toolItem: string | null | undefined, swift = 0) => {
   const d = BLOCK_DEFS[id]
   if (!d || d.hardness < 0) return Infinity
   if (d.hardness === 0) return 0
   const t = toolItem ? TOOLS[toolItem] : undefined
-  const speed = t && t.type === d.tool ? TIER_SPEED[t.tier] : 1
+  const right = !!t && t.type === d.tool
+  const speed = right ? TIER_SPEED[t.tier] + (swift > 0 ? swift * swift + 1 : 0) : 1
   return (d.hardness * (canHarvest(id, toolItem) ? 1.5 : 5)) / speed
 }
 
-/** What breaking the block drops with this tool. */
-export const blockDrops = (id: number, toolItem: string | null | undefined, random: () => number) => {
+/** ore blocks (stone and basalt variants): Bounty multiplies their drops */
+export const ORE_BLOCK = new Uint8Array(BLOCK_LIMIT)
+/** experience for mining an ore block (gems and minerals; metal ores give theirs when smelted) */
+export const ORE_XP: ([number, number] | undefined)[] = []
+for (const o of ORES) {
+  ORE_BLOCK[o.stone] = ORE_BLOCK[o.basalt] = 1
+  if (o.xp) ORE_XP[o.stone] = ORE_XP[o.basalt] = o.xp
+}
+/** Featherhand: the item a block drops as itself (blocks with a loot table whose own item places them) */
+const selfDrop = (id: number) => {
+  const name = BLOCK_DEFS[id]?.name
+  return name && ITEM_REGISTRY.get(name)?.block !== undefined ? name : null
+}
+
+/**
+ * What breaking the block drops with this tool (its loot table; none = the block itself).
+ * ench: the tool's Bounty level (ores drop up to level + 1 times as much) and Featherhand (blocks
+ * drop themselves: stone, ores, glass, leaves, grass...).
+ */
+export const blockDrops = (id: number, toolItem: string | null | undefined, random: () => number, ench?: { bounty?: number; gentle?: boolean }) => {
   const d = BLOCK_DEFS[id]
   if (!d || !canHarvest(id, toolItem)) return []
-  const out: { id: string; count: number }[] = []
-  for (const drop of d.drops) {
-    if (drop.chance !== undefined && random() >= drop.chance) continue
-    out.push({ id: drop.id, count: drop.count })
+  const loot = BLOCK_DATA[id]?.loot
+  if (loot === undefined) return [{ id: d.name, count: 1 }]
+  if (ench?.gentle) {
+    const self = selfDrop(id)
+    if (self) return [{ id: self, count: 1 }]
+  }
+  const out = rollLoot(loot, random)
+  if (ench?.bounty && ORE_BLOCK[id]) {
+    const times = Math.max(1, Math.floor(random() * (ench.bounty + 2)))
+    for (const s of out) s.count *= times
   }
   return out
 }
+
+// ------------------------------------------------------------ plants, growth, right-click actions
+
+export type BlockGetter = (x: number, y: number, z: number) => number
+
+/** per block id, from the content data (content/types.ts explains each rule) */
+export const SUPPORT: (SupportRule | undefined)[] = []
+/** support 'wall': the side (0 n, 1 e, 2 s, 3 w) the block hangs on */
+export const ATTACH = new Int8Array(BLOCK_LIMIT).fill(-1)
+export const GROW: (GrowRule | undefined)[] = []
+export const HARVEST: ({ into: number; loot: string } | undefined)[] = []
+/** an axe turns it into this block (0 = cannot be stripped) */
+export const STRIP = new Uint16Array(BLOCK_LIMIT)
+/** breaking it leaves this block (-1 = air / water as usual) */
+export const BREAKS_INTO = new Int16Array(BLOCK_LIMIT).fill(-1)
+for (const b of BLOCK_DATA) {
+  if (!b) continue
+  SUPPORT[b.id] = b.support
+  if (b.attach !== undefined) ATTACH[b.id] = b.attach
+  GROW[b.id] = b.grow
+  HARVEST[b.id] = b.harvest
+  if (b.strip !== undefined) STRIP[b.id] = b.strip
+  if (b.breaksInto !== undefined) BREAKS_INTO[b.id] = b.breaksInto
+}
+/** right-click turns it into (doors, gates, trapdoors: 0 = no); a door's other half; slab merging; concrete */
+export const TOGGLE = new Uint16Array(BLOCK_LIMIT)
+export const PARTNER_DY = new Int8Array(BLOCK_LIMIT)
+export const PARTNER_ID = new Uint16Array(BLOCK_LIMIT)
+export const MERGE = new Uint16Array(BLOCK_LIMIT)
+export const HARDENS = new Uint16Array(BLOCK_LIMIT)
+for (const b of BLOCK_DATA) {
+  if (!b) continue
+  if (b.toggle !== undefined) TOGGLE[b.id] = b.toggle
+  if (b.partner) {
+    PARTNER_DY[b.id] = b.partner.dy
+    PARTNER_ID[b.id] = b.partner.id
+  }
+  if (b.merge !== undefined) MERGE[b.id] = b.merge
+  if (b.hardensTo !== undefined) HARDENS[b.id] = b.hardensTo
+}
+// fences, walls and panes join full solid cubes (glass too)
+for (const d of BLOCK_DEFS) if (d && d.render === RENDER_CUBE && d.solid && d.id !== B.unloaded) CONNECTS_FULL[d.id] = 1
+// spark wire runs over, not through, full solid blocks
+for (const d of BLOCK_DEFS) if (d && d.render === RENDER_CUBE && d.solid && d.opaque && d.id !== B.unloaded) SOLID_FOR_WIRE[d.id] = 1
+
+/** leaves of every wood type, and the log-like blocks that keep them alive */
+export const LEAVES = new Uint8Array(BLOCK_LIMIT)
+export const LOGS = new Uint8Array(BLOCK_LIMIT)
+for (const w of WOODS) {
+  LEAVES[w.leaves] = 1
+  for (const id of [w.log, w.wood, w.strippedLog, w.strippedWood]) LOGS[id] = 1
+}
+/** what plants root in: grass, dirt, farmland, moss, mud, snowy grass; and sand */
+export const SOIL = new Uint8Array(BLOCK_LIMIT)
+for (const id of [B.grass_block, B.dirt, B.farmland, B.farmland_wet, B.moss_block, B.mud, B.snowy_grass]) SOIL[id] = 1
+export const SANDY = new Uint8Array(BLOCK_LIMIT)
+SANDY[B.sand] = 1
+SANDY[B.red_sand] = 1
+
+/** crops and stems: they grow on farmland (and pop off when it is trampled) */
+export const isCrop = (id: number) => SUPPORT[id] === 'farmland'
+
+const waterBeside = (x: number, y: number, z: number, get: BlockGetter) =>
+  get(x + 1, y, z) === B.water || get(x - 1, y, z) === B.water || get(x, y, z + 1) === B.water || get(x, y, z - 1) === B.water
+
+/** Can block `id` stand at (x, y, z)? (what is below it, by its support rule; tall plants stack) */
+export const canStand = (id: number, x: number, y: number, z: number, get: BlockGetter) => {
+  const rule = SUPPORT[id]
+  if (!rule) return true
+  const below = get(x, y - 1, z)
+  if (GROW[id]?.kind === 'tall' && below === id) return true
+  if (rule === 'soil') return SOIL[below] === 1
+  if (rule === 'farmland') return isFarmland(below)
+  if (rule === 'sand') return SANDY[below] === 1
+  if (rule === 'solid') return SOLID[below] === 1
+  if (rule === 'wall') {
+    const a = ATTACH[id]
+    return a >= 0 && SOLID[get(x + DIRS[a][0], y, z + DIRS[a][1])] === 1
+  }
+  if (rule === 'ceiling') {
+    const above = get(x, y + 1, z)
+    return SOLID[above] === 1 || above === B.chain
+  }
+  if (rule === 'embersand') return below === B.ember_sand
+  return (SOIL[below] === 1 || SANDY[below] === 1) && waterBeside(x, y - 1, z, get)
+}
+
+/** bone meal works on growing plants, saplings and grass (flowers spring up) */
+export const canBoneMeal = (id: number) => {
+  const g = GROW[id]
+  return (!!g && (g.kind === 'stage' || g.kind === 'tree')) || id === B.grass_block
+}
+
+export type UseAction = 'till' | 'meal' | 'strip' | 'harvest' | 'toggle' | 'compost' | 'pot' | 'brush'
+/**
+ * What a right-click on block `id` at (x, y, z) does with the held item, or null. The browser uses it
+ * to predict, the world (session.ts) to decide: doors / gates / trapdoors open and close, bone meal
+ * grows, berries are picked, an axe strips logs (and scrapes aged copper back), a hoe tills grass /
+ * dirt with air above. A composter takes compostable items (and gives bone meal when ready); a
+ * flower pot takes a plant (and gives it back).
+ */
+export const useAction = (id: number, heldId: string | null | undefined, x: number, y: number, z: number, get: BlockGetter): UseAction | null => {
+  const tool = heldId ? TOOLS[heldId] : undefined
+  // content phase 12: a brush uncovers what lies in disturbed sand and gravel
+  if (heldId === 'brush' && (id === B.disturbed_sand || id === B.disturbed_gravel)) return 'brush'
+  if (TOGGLE[id]) return 'toggle'
+  if (heldId === 'bone_meal' && canBoneMeal(id) && (id !== B.grass_block || get(x, y + 1, z) === B.air)) return 'meal'
+  if (HARVEST[id]) return 'harvest'
+  if (tool?.type === 'axe' && STRIP[id]) return 'strip'
+  if (tool?.type === 'hoe' && TILLABLE[id] && get(x, y + 1, z) === B.air) return 'till'
+  if (isComposter(id) && (id === B.composter_ready || (heldId && COMPOST[heldId]))) return 'compost'
+  if (id === B.flower_pot ? !!heldId && POTTED.has(heldId) : POT_PLANT[id] !== undefined) return 'pot'
+  return null
+}
+void SHAPE_LEVEL

@@ -1,6 +1,6 @@
-# minecraft-threejs
+# MineBuild
 
-Voxel game built with Three.js + TypeScript, with multiplayer via [Colyseus](https://colyseus.io).
+MineBuild is an original voxel survival game (Boxity game id: `minebuild`; repository: `minecraft-threejs`) built with Three.js + TypeScript, with multiplayer via [Colyseus](https://colyseus.io).
 
 ```
 client/   front end (Vite + Three.js + @colyseus/sdk)
@@ -21,43 +21,1162 @@ npm run dev:client   # Vite dev server -> http://localhost:5173
 ```
 
 Open the client and click **Multiplayer**. Open a second tab or another device to see the
-other player. **Play** / **Load Game** still work offline as single player.
+other player. **Singleplayer** opens the world list and works offline.
 
 To play from another device on the same network, open `http://<your-PC-IP>:5173`
 (run the client with `npm --prefix client run dev -- --host`). Without a Boxity hosting
 id the client connects to `ws://<page host>:2567` (the local server above).
 
+## World
+
+- Chunked voxel engine (16 x 16 x 128 chunks). Chunks are generated and meshed in a web
+  worker; only visible faces are drawn, with sky light, torch light and ambient occlusion
+  baked per vertex. 2 x 2 chunks are merged into one draw call. One shared texture atlas.
+- World generation (`server/src/sim/worldgen.ts`) is deterministic and shared by the server
+  and the browser: biomes (ocean, beach, plains, forest, desert, snowy, mountains, peaks),
+  spaghetti and cheese caves, lava below y 5, coal / iron / gold / diamond ores at Java-like
+  depths (plus the extra copper and ruby ores, see below), oak, birch and spruce trees and
+  cacti that cross chunk borders.
+- 20-minute day / night cycle with sun, moon, stars and clouds. Caves and covered places are
+  dark; torches light them. Zombies and skeletons spawn in darkness (night or caves, never
+  near torches) and burn in daylight; animals spawn on grass by day.
+- Water you can swim in (15 s of breath, then drowning), lava that burns, cactus that hurts.
+
 ## Survival
 
 - Health, hunger and saturation follow Java Edition rules (normal difficulty): fall damage
-  above 3 blocks, regeneration when hunger is 18+, starvation down to half a heart. Apples
-  (dropped by leaves) are the only food so far.
-- Hold left-click to mine. Break times use Java hardness and tool tiers; stone, ores and
-  cobblestone need a pickaxe to drop anything. Mined blocks go straight into the inventory.
-- `E` opens the 36-slot inventory with 2x2 crafting; right-click a crafting table for 3x3.
-  Recipes: planks, sticks, crafting table, and wooden / stone / diamond pickaxe, axe, shovel
-  and sword. Diamond ore needs a stone pickaxe here (Java: iron) until iron and furnaces exist.
-- Dying drops the inventory as item entities where the player died; walk over items to pick them up.
+  above 3 blocks, regeneration when hunger is 18+, starvation down to half a heart.
+- Player physics follow Java: walk 4.3 blocks/s, sprint (hold Shift, or double-tap W) 5.6, sneak
+  (C) 1.3
+  without falling off edges, 1.25-block jump.
+- Hold left-click to mine (crack overlay). Break times use Java hardness and tool tiers;
+  stone needs a wooden pickaxe, iron a stone one, gold and diamond an iron one. Drops fall as
+  item entities that you pick up by walking over them.
+- `E` opens the inventory with 2x2 crafting; right-click a crafting table for 3x3 and a
+  furnace to smelt. Recipes: planks (oak, birch, spruce), sticks, crafting table, furnace,
+  torches, wooden / stone / copper / iron / ruby / diamond tools, iron / gold / diamond / coal /
+  copper / ruby blocks, sandstone, stone bricks, chest, bed, hoes, bread, bone meal, backpack. Smelting (10 s per item): iron and
+  gold ore, raw copper, sand to glass, cobblestone to stone, logs to charcoal, raw meat to
+  cooked meat.
+- **Recipe Book**: the **Recipes** button next to the crafting grid. It shows the recipes you
+  have unlocked (any ingredient or the result has been in your inventory; remembered with your
+  progress), with tabs (Building, Tools, Combat, Food, Redstone, Misc), search and "craftable
+  only". Green = you can make it here, red = something is missing, grey = needs a crafting
+  table; click to lay it into the grid, shift-click for as many as fit. Smelting recipes show as
+  furnace hints. In multiplayer the server checks every fill like any other click.
+- **Chests**: 8 planks make a chest (27 slots). Right-click to open it; shift-click moves
+  items between the chest and the inventory. Two chests placed side by side (same facing)
+  join into a **double chest** (54 slots, one wide box); breaking one half drops only its
+  items and turns the other back into a single chest. Breaking a chest (or a creeper) drops
+  it and everything in it. In multiplayer every player sees the same contents, live, and the
+  server checks each move (the chest must be within reach).
+- **Beds**: sheep drop white wool; 3 wool over 3 planks make a bed (two blocks long, placed
+  the way you look, 9/16 high: you step onto it). Right-click it to set your respawn point;
+  at night (no monsters within 8 blocks) you sleep and the night passes. In multiplayer every
+  player in the world must be in bed (Java's rule); the server checks the bed, the night and
+  the monsters. You respawn next to your bed; if it is gone: "Your home bed was missing or
+  obstructed". The bed is saved per world (single player) and per account (multiplayer).
+- **Farming**: short grass grows on plains and in forests; breaking it drops wheat seeds 1
+  time in 8. Hoes (every tier) turn grass / dirt with air above into farmland, wet when water
+  is within 4 blocks. Seeds grow through 8 stages, about 45 s per stage on wet farmland and
+  90 s on dry; ripe wheat drops 1 wheat and 0-3 seeds. Bone meal (from bones) grows a crop
+  2-5 stages. 3 wheat make bread (5 hunger). Crops pop off when the farmland goes; they keep
+  growing after a reload / server restart. Old saved worlds keep their terrain: the plants
+  only appear on top of untouched grass.
+- Dying drops the inventory where the player died (backpack contents included).
+- **Single player worlds**: **Singleplayer** opens *Select World*, your worlds saved on this
+  device with a picture of where you were, the last played date and the play time. Play one,
+  create a new one (name and optional seed), rename one or delete one (it asks first).
+  Worlds are personal: each belongs to the Bloxity account that made it (players who are not
+  signed in share one "guest" list), so people sharing a device never see, open, rename or
+  delete each other's worlds. Signing in or out on the title screen switches the list. Worlds
+  saved before this belong to whoever opens the list first on the device. A world saves
+  everything (blocks, chests, furnaces, inventory, stats, position, time, waypoints)
+  automatically every 60 s, when the tab is hidden and on `Save and Exit`. Worlds live in the
+  browser's IndexedDB (edits packed at 3 bytes each); the single save of earlier versions is
+  imported once as "My World". Saves from before the world engine rewrite cannot be loaded.
 
-## Mobs
+## Content (data-driven)
 
-- Zombies, skeletons and creepers (hostile) and cows, pigs and sheep (passive) spawn around players,
-  wander, chase, bite, shoot and explode. One simulation (`server/src/sim/`) runs on the Colyseus
-  server for multiplayer and in the browser for single player, so both behave the same.
+Everything in the game is data in `server/src/sim/content/`, shared by the server, the browser and
+the mesher worker; the game systems only read it.
+
+- `data/blocks.ts`, `data/items.ts`, `data/recipes.ts`, `data/loot.ts`, `data/mobs.ts`,
+  `data/tools.ts` (tool tiers x tool types), `data/woods.ts` (wood types), `data/ores.ts` (ores and
+  where they generate), `data/plants.ts` (crops, flowers and the world generation amounts, NATURE).
+  Recipes are shaped, shapeless, smelting or stonecutting; ingredients are item ids or `#tags`
+  (`#planks`, `#logs`, `#oak_logs`..., `#saplings`, `#flowers`, `#coals`). Blocks drop what their
+  loot table says (none = the block itself); entries can share a pool (either / or: gravel gives
+  flint one time in ten, else gravel).
+- Families come from templates (`templates.ts`): one wood type line gives its seven blocks (log,
+  stripped log, wood, stripped wood, leaves, planks, sapling), their recipes, charcoal, fuel, leaf
+  drops and tree shape; one ore line gives a stone and a basalt variant; one crop line gives its
+  growth stages; stems, berry bushes and flowers likewise; one tool tier gives five tools with
+  their recipes; storage blocks get both 9 <-> 1 recipes. Block ids (`ids.ts`) are stored in saves
+  and never change; new blocks take free numbers (195 of 255 used).
+- Blocks carry their rules as data: what they stand on (`support`), how they grow when planted
+  (`grow`: stages, a sapling's tree, a stem's gourd, tall plants), what an axe strips them into,
+  what they leave when broken (ice: water), what a right-click picks (berries).
+- When the server or the game starts, every reference is checked (`sim/checkContent.ts`): recipe
+  ingredients, results and stack sizes, tags, loot items and counts, block loot tables, tool
+  materials, mob loot, duplicate ids, two smelting recipes for one item, and recipes another
+  recipe would always take over. The server does not start with a problem; the browser logs it.
+
+## Nature (content phase 2)
+
+All original or everyday names, every texture painted in code.
+
+- **Trees:** 8 wood types. Oak, birch and spruce; maple (orange crowns, forests), willow (hanging
+  strands, low and wet ground), palm (beaches; its leaves drop coconuts), jacaranda (purple
+  umbrella crowns, warm plains) and redwood (12-17 logs tall, cold forests). Each has a log,
+  stripped log (right-click an axe), wood, stripped wood, leaves, planks and a sapling. Leaves
+  drop saplings (5 %); planted saplings grow into their tree (about 4 minutes, with light and
+  room). Cutting a tree makes its leaves fall over the next seconds (leaves that no longer reach a
+  log within 4 steps), dropping saplings and apples / coconuts.
+- **Rocks and ores:** granite, marble and limestone blobs in stone; below about y 10 the stone is
+  basalt, the deep layer, and every ore there is a harder basalt variant that drops the same.
+  New ores: tin (raw tin -> tin ingot), azurite (3-6, stone pickaxe), sulfur (2-4, near the
+  bottom), glimmer (3-5 glimmer dust, glows, iron pickaxe) and jade (mountains only). Ore height
+  ranges, vein sizes and biomes are data (`data/ores.ts`).
+- **Ground:** clay on shallow sea floors (4 clay balls), mud in wet lowlands, red sand patches in
+  deserts (smelts into glass too), moss on forest floors, frozen sea in the cold (ice melts into
+  water when broken), packed ice on peaks, obsidian crust on lava pools (diamond pickaxe).
+- **Plants:** 8 flowers in patches of one kind (rose, marigold, buttercup, clover, bluebell,
+  lavender, daisy, foxglove), toadstools and button mushrooms in forests, dry shrubs in deserts,
+  blueberry bushes (right-click picks ripe berries, the bush grows them back), reeds beside water
+  (planted ones grow 3 tall), pumpkins and melons (and their stems), wild carrots and potatoes.
+- **Farming:** wheat, carrots, potatoes and beetroot (beetroot seeds from short grass) grow on
+  farmland, faster on wet farmland, and only with light (open sky or a light within 4 blocks).
+  Pumpkin / melon stems ripen and grow their gourd on a free block beside them. Cacti and reeds
+  grow upwards. Bone meal pushes plants on, may grow a sapling at once, and makes grass and
+  flowers spring up on grass. Landing on farmland from a jump tramples it back into dirt (the
+  crop pops off; the server checks the player is there).
+- Existing worlds keep their terrain: new features use their own random streams and old ore veins,
+  trees and heights are unchanged (checked against chunks saved before the change).
+
+## Building (content phase 3)
+
+- **Shapes:** stairs (turned the way you look; click the upper half of a side or a ceiling for
+  upside-down stairs), slabs (two halves of the same slab make a double slab), walls, fences, glass
+  panes (they join each other and solid blocks), fence gates, doors (two blocks tall), trapdoors,
+  carpets. Right-click opens and closes doors (both halves), gates and trapdoors. One shape module
+  (`server/src/sim/shapes.ts`) gives the drawn boxes (mesher) and the collision boxes (physics:
+  stairs and slabs are walked up, fences and walls are too high to step over, open doors and gates
+  let you through).
+- **Stone families** with stairs / slabs / walls: cobblestone, mossy cobblestone, stone, smooth
+  stone, stone bricks (mossy, cracked, chiseled), granite, marble, limestone and their polished
+  forms, polished basalt and basalt bricks, sandstone, red sandstone, smooth sandstone, bricks
+  (fired clay), mud bricks (packed mud), quartz.
+- **Wood:** every wood type gets stairs, a slab, a fence, a fence gate, a door and a trapdoor.
+- **Colours:** 16 dyes from the flowers and minerals (rose, marigold, buttercup, clover, bluebell,
+  lavender, daisy, foxglove, azurite, coal, button mushrooms, beetroot, bone meal, cactus) and by
+  mixing; per colour wool, carpet, stained glass and panes, terracotta, glazed terracotta, concrete
+  powder (it hardens into concrete next to water) and concrete.
+- **Copper** ages by itself once placed: copper -> tarnished -> weathered -> verdigris (block, cut
+  copper, its stairs and slabs); an axe scrapes it back a stage.
+- **Stonecutter:** pick a material you carry, click a shape (stairs, slabs, walls, bricks,
+  polished...), shift-click to cut every one.
+- Block ids are 16-bit now (up to 4096 kinds). Saves, server records and network messages keep the
+  old 3-byte edits; only blocks from id 256 up take a fourth byte (flagged in the position's spare
+  bit), so every older world loads unchanged. The terrain atlas is 512 x 512 (up to 1024 textures).
+
+## Combat and gear (content phase 4)
+
+- **Tools** in 8 tiers: wood, gold, stone, copper, bronze, iron, ruby, diamond (gold is fast but
+  wears out quickly; bronze sits between copper and iron). Bronze: 3 copper ingots and 1 tin ingot
+  make 4 bronze ingots. Every tool, weapon and piece of armour wears down (durability bar) and
+  breaks with a snap; mining with a sword wears it twice as fast.
+- **Charged swings** (Java 1.9+ rules): after each swing the attack charges up again (the bar
+  under the crosshair). Swords are quick (0.6 s), axes slow and heavy; a quick tap does 20 %.
+  A fully charged hit while falling is a **critical hit** (x 1.5, golden sparks and its own
+  sound). Mobs are briefly invulnerable after a hit (a harder hit then does only the difference).
+- **Armour**: helmet, chestplate, leggings and boots in leather, copper, gold, bronze, iron, ruby
+  and diamond (full sets 7 to 20 points; ruby and diamond add toughness against big hits). Wear it
+  from the inventory screen (slots left of the crafting grid), shift-click, or right-click it in
+  your hand. The armour bar shows above the hearts. Each hit wears every piece.
+- **Shield** (planks and an iron ingot): hold right-click to raise it (in the hand or in the off
+  hand). After a moment it stops every hit from the front, including arrows and explosions; the
+  shield takes the wear. You walk slowly while blocking.
+- **Bow and arrows** (sticks and reeds; flint, a stick and leaves make 4 arrows): hold right-click
+  to draw (the view zooms in), let go to shoot. Power grows with the draw (full after 1 s, 6 to 9
+  damage); arrows fly in an arc and drop where they land, to be picked up again. The server traces
+  every shot. The off hand's arrows are used first.
+- **Off hand**: any item (a shield, a torch, arrows); it shows at the lower left.
+- **Food**: eating takes 1.6 s (bites and a munch; you walk slowly). New dishes: mushroom stew,
+  beetroot soup, vegetable stew and fruit salad (in a bowl, which you get back), pumpkin pie and
+  blueberry muffins (sugar comes from reeds).
+- Getting hit knocks you back; your health takes the hit after armour.
+- **Phones**: the **Attack** button hits (held, it strikes again each time the swing is fully
+  charged); the **Use** button draws the bow (press again to shoot), raises and lowers a shield, eats
+  (it finishes by itself) and puts armour on. With Tap & hold (Options > Controls) taps on the world do it
+  instead.
+- **Aim assist (touch).** A monster within 25 degrees of the crosshair, in reach, with nothing solid
+  in between, is struck even when the crosshair is just off it, and the view turns to it (0.15 s).
+- Grass, flowers, crops and torches no longer cut the reach short: a zombie in tall grass can be hit
+  (mouse and touch).
+- Rules: `server/src/sim/combat.ts` (shared by the server and the browser, unit-tested).
+
+## Workshop, storage and lights (content phase 5)
+
+- **Smoker** (logs round a furnace): cooks food twice as fast, nothing else. **Blast furnace** (iron,
+  a furnace, smooth stone): smelts ores and raw metal twice as fast. Both work like the furnace
+  (same screen, fuel, saving, multiplayer).
+- **Campfire** (sticks, coal or charcoal, logs): right-click with raw food to put up to 4 on it; they
+  cook together in 30 s without fuel and pop out. Light 15; standing in it burns.
+- **Barrel**: 27 slots like a chest (never joins into a double).
+- **Composter**: right-click with seeds, leaves, saplings, crops, flowers, food (Java's chances) to fill
+  it; when full, right-click for bone meal.
+- **Cauldron** and **buckets** (3 iron ingots): an empty bucket scoops up water or lava (the liquid you
+  look at) or a full cauldron's water; a full one pours beside the block clicked or fills a cauldron.
+- **Lighting**: torches go on walls (click the side of a block), **lanterns** (iron nuggets round a
+  torch) stand on blocks or hang under them and from **chains**, **jack o'lanterns** (pumpkin + torch),
+  **glimmer lamps** (4 glimmer dust), **paper lanterns** (paper round a torch; dye them in 16 colours;
+  they need no support). Any bright light (10+) keeps monsters from spawning, not just torches.
+- **Decoration**: **ladders** (climb by walking into them or jumping; sneak to hold on; a slow slide
+  down otherwise), **bookshelves** (paper from reeds, books from paper and leather), **iron bars**,
+  **flower pots** (bricks) for 19 plants: right-click a flower, sapling, mushroom or shrub in, and again
+  to take it out.
+- **Storage blocks**: hay bales, bone blocks, tin, azurite, jade and sulfur blocks; iron and gold nuggets.
+- **Workstations for later trades**: cartography table, fletching table, smithing table, loom.
+- Wall torches and ladders fall off when their wall goes; a hanging lantern when its ceiling (or chain) goes.
+- Rules: data in `server/src/sim/content/data/workshop.ts`; furnace kinds in `sim/furnace.ts`; shapes in
+  `sim/shapes.ts`; composting, pots, buckets in `sim/blocks.ts` and `sim/session.ts`.
+
+## First-person hand
+
+The player's own Boxity avatar arm is drawn in the lower right, like in block games
+(`client/src/hand/`): the right arm part of the avatar (its mesh and its skin texture with the shirt
+sleeve) is taken from an off-screen copy of the player's avatar and updates when the look changes.
+It holds the selected item: blocks as a small cube with their faces, tools, food and plants as a
+pixel sprite with depth, gripped in the fist: a tool by the end of its handle (head up and forward),
+a torch or plant by its foot, a shield by its middle. It swings when mining, placing, using or hitting, dips when the item
+changes, bobs when walking, lags a little behind the view, and is lit like the world (darker at
+night and in caves). Narrow phone screens move it in and shrink it a little. Cost: one extra render
+pass with 2 draw calls and a few hundred triangles.
+
+## Sound and feel
+
+- Footsteps on every material, digging ticks while mining, breaking and placing sounds, doors and
+  gates creaking open and knocking shut, a pop when items are picked up, soft clicks on buttons.
+- The world's ambience: birdsong in the day, crickets at night, drips and a low wind in caves; the
+  generative music on top (`client/src/audio/`). All synthesized in idle time, no audio files.
+- Phones have sound too: it starts with the first tap (browsers need a gesture).
+- Bits fly off broken blocks in the block's colours (one pooled instanced mesh; off on LOW).
+
+## Mobs (content phase 6)
+
+- **Monsters** (in the dark: night on the surface, caves any time, never near a bright light): zombies,
+  skeletons, the **boomer** (a swollen puffball that swells, flashes and bursts), spiders (they pounce;
+  in daylight they leave players alone unless hit; string and spider eyes), **gloops** (jelly cubes
+  that hop at you and split into two small ones; gel), and by biome **mummies** in deserts (they do
+  not burn in the sun; sometimes paper) and **frost skeletons** in snow (arrows).
+- **Animals** (by day on their ground, in herds): cows, pigs, sheep, **chickens** (feathers, eggs every
+  few minutes; fried eggs), **deer** (shy: they bolt unless you hold their food; venison) and **wolves**.
+- **Breeding**: feed two animals their food (wheat for cows and sheep, carrots / potatoes / beetroot for
+  pigs, seeds for chickens, apples or blueberries for deer, meat for tamed wolves): hearts, they meet,
+  a baby comes along that grows up in 10 minutes (feed it to grow faster). Animals follow a player
+  holding their food.
+- **Wolves**: hitting one turns its pack on you. Bones tame one (a third of the time): it sits, then
+  follows you (it catches up when you are far), fights what you fight and what attacks you; right-click
+  to sit / stand; feed it meat to heal. You cannot hurt your own wolf.
+- **Shears** (2 iron): shear sheep for 1-3 wool (it grows back). 4 string make wool; feathers make arrows.
+- Fed, bred and tamed animals never despawn and are saved with the world (single player and the
+  server's world record, up to 64 per world).
+- Every creature walks (legs swing in the vertex shader: still one draw call per kind), babies are half
+  size, gloops squash and stretch, and they make their sounds (moo, oink, bleat, cluck, snort, bark and
+  growl, groan, bone rattle, the boomer's fuse hiss, spider chitter, gloop squelch), quieter with distance.
+- One simulation (`server/src/sim/`) runs on the Colyseus server for multiplayer and in the browser
+  for single player, so both behave the same.
 - Left-click a mob within reach to hit it. Damage follows Java (fist 1, swords 4-7, axes 7-9).
-  Mobs drop rotten flesh, bones, gunpowder, raw beef, porkchop and mutton (all raw meat is edible).
-- Creeper explosions remove blocks for everyone and hurt players within 6 blocks.
-- Each mob type is one instanced draw call (merged box model with the real entity textures).
+  Mobs drop rotten flesh, bones, gunpowder, raw beef, leather, porkchop and mutton (all raw meat
+  is edible).
+- Creeper explosions remove blocks for everyone, drop about a third of them and hurt players
+  within 6 blocks.
+- Each mob type is one instanced draw call (merged box model, skinned with original textures
+  painted in code).
+
+## Biomes and structures (content phase 7)
+
+- **Generation versions.** Each world remembers the generation it was made with: `gen` in the
+  server's world record and room state, and in the single player save. Worlds made before this phase
+  are version 1 and generate exactly as before; version 1 is checked byte for byte against 150
+  baseline chunks. New worlds are version 2 (`GEN_LATEST` in `server/src/sim/worldgen.ts`). **Version 2
+  is now frozen**: any later change to generation needs version 3, or it would shift the terrain of
+  existing worlds under their saved edits.
+- **Six finer biomes** (version 2). They refine the old ones without changing the height of the land:
+  - **meadow**: flowers and jacaranda trees;
+  - **marsh**: shallow ponds on mud, reeds, mushrooms, willows, fewer trees;
+  - **autumn forest**: maples, pumpkins;
+  - **redwood grove**: redwoods, moss, berry bushes;
+  - **canyon**: banded terracotta cliffs, red sand flats, dry shrubs, cacti;
+  - **glacier**: snowfields with sheets of packed ice, ice spikes, a few lonely spruces.
+- **Seven structures**, built with the world. Each comes from its chunk's own random stream and stays
+  inside that chunk, so the result never depends on generation order:
+  - **well** (plains, meadows, deserts);
+  - **ruined watchtower** (plains, meadows, forests, mountains);
+  - **woodcutter's camp** (forests, groves);
+  - **sun shrine** (deserts, canyons), with a chest hidden under the altar;
+  - **stilt hut** (marshes);
+  - **snow hut** (snowy lands, glaciers);
+  - **vault**: a lantern-lit mossy room with bookshelves deep underground anywhere on land.
+
+  About 3 surface structures per 100 chunks, plus about 3 vaults.
+- Trees never grow through a structure. Spawn points are never inside one.
+- **Loot.** Structure chests (and the camp's barrel) roll their loot table (`chests/*` in
+  `content/data/loot.ts`) the first time anyone opens, breaks or blows them up. The server decides in
+  multiplayer. Rolling turns the chest into an ordinary edit, so it never refills; a chest a player
+  placed never fills. A chest holds 3-5 stacks on average, and an empty roll is tried again.
+- **Creatures** follow the new biomes:
+  - gloops come out on the surface in marshes;
+  - mummies roam canyons;
+  - frost skeletons roam glaciers;
+  - wolves roam groves and glaciers;
+  - deer roam autumn forests and groves;
+  - farm animals graze in meadows.
+- **Cost.** A version 2 chunk's mesh is 1.1% bigger. Chunk generation (in the mesher worker) costs
+  about 0.2 ms more, for the extra trees. Measured at a fixed seed, the load test gives the same phone
+  frame times for version 1 and version 2 worlds.
+
+## Enchanting, anvil, grindstone, experience (content phase 8)
+
+- **Experience.** It comes as glowing orbs: from creatures (monsters 5, animals 2, babies none),
+  gems and minerals mined (coal, diamond, ruby, azurite, sulfur, glimmer, jade), smelting (paid when
+  the output is taken), breeding and the grindstone. Orbs fly to a player within 7 blocks. Levels
+  show on a green bar above the hotbar, and gaining one rings a chime. Dying drops half the points
+  as orbs (at most 200); the rest is lost. The points live in the inventory (`xp`), saved on the
+  server, and the server decides everything in multiplayer.
+- **Enchanting altar** (book, 2 azurite, a diamond, 3 obsidian). Put in one tool, weapon, armour piece,
+  bow or book, plus azurite. The altar shows three offers whose strength comes from the bookshelves
+  around it: a ring two blocks out with air between, at most 15 counting. Offer 1, 2 or 3 costs that
+  many levels and azurite, and you need the offer's level. Offers stay the same until you enchant
+  something (a per-player seed), so reopening never rerolls them.
+- **Anvil** (4 iron blocks, 3 ingots):
+  - repair with the tool's material (each unit mends a quarter);
+  - combine two of the same item (two equal levels make the next level up);
+  - put an enchanted book's enchantments on;
+  - rename single items.
+  
+  Every job makes the next one dearer, and at 40 levels the anvil refuses ("Too costly!"). It may chip
+  with use: anvil, chipped, damaged, gone.
+- **Grindstone** (sticks, smooth stone, planks). Takes every enchantment but curses off and gives
+  part of their value back as orbs; an enchanted book becomes a book again. Two of the same worn item
+  become one, a little mended.
+- **27 enchantments** (original names; `content/data/enchants.ts`; rules in `server/src/sim/enchant.ts`):
+  - tools: Swiftcut (mines faster), Steadfast (wears slower), Bounty (more from ores), Featherhand
+    (blocks drop themselves), Wellspring (experience mends; found only);
+  - melee: Keen Edge, Hallowed (vs the undead), Crawlerbane (vs spiders and gloops), Plunder, Ember,
+    Gale;
+  - bow: Longshot, Thrust, Kindle, Endless Quiver;
+  - armour: Ward, Emberward, Blastward, Arrowward, Soft Landing, Tidestride, Hushstep, Deep Breath,
+    Bramble;
+  - curses (found only; the grindstone cannot remove them): Clinging (cannot be taken off), Fading
+    (gone when you die).
+  
+  Enchantments in the same group never go together, for example Keen Edge / Hallowed / Crawlerbane, or
+  the four protections. Structure chests can hold enchanted books and gear.
+- Enchanted items glow violet in every slot. Hovering a slot (or long-pressing it on a phone) shows a
+  tooltip: the name (an anvil name in italics), the enchantments (curses in red) and the uses left.
+  Dropped items keep their wear, enchantments and name.
+
+## The Cinderlands, brewing, status effects (content phase 9)
+
+- **The Cinderlands.** A realm of red caverns under a bedrock sky, with a sea of lava below y 31.
+  - It lives in a far band of the same world (x from 393 216 on), so chunks, edits, saving, streaming
+    and creatures need nothing new (`server/src/sim/cinder.ts`).
+  - Three regions: **Ember Wastes** (glowcaps hang from the ceiling, smoulder blocks by the lava),
+    **Charwood** (ember moss, giant charstalk fungi under glowing ember caps) and **Ash Dunes** (deep
+    ember sand, basalt pillars). The rock holds sunquartz ore.
+  - **Cinder Keeps**: walled courts of cinder bricks with corner towers, a firethorn garden and a
+    chest.
+  - There the sky turns a dark red, a glow lights every cavern, the fog closes in, and there is no
+    sun, moon, stars, clouds or minimap.
+- **Ember Gate** (4 obsidian, 4 glimmer dust, a ruby). Right-click it to cross between the world and
+  the Cinderlands (8 : 1), onto safe ground. A gate is built beside the arrival when none stands near,
+  so the way back is right there.
+- **Creatures** (fireproof):
+  - **Cinderwisp**: hovers and shoots volleys of three fireballs that set you alight; drops wisp rods.
+  - **Wailer**: a huge pale drifting jelly whose big fireball bursts; its wail brings Darkness; drops
+    wail tears.
+  - **Ember Gloop**: splits, and its touch burns; drops ember gel.
+  - **Ashen Husk**: leaves you alone until hit, then the pack comes; its touch starves.
+  
+  Fireballs can be dodged by stepping aside, and Fire Ward stops them. Only the realm's own creatures
+  spawn there.
+- **Brewing.** Fill glass bottles at water or a cauldron. In the **Alembic** (a wisp rod, glass,
+  cinderstone), firethorn turns water into a murky draught, and a reagent then makes the potion:
+  - sugar: Swiftness; gel: Leaping; ember gel: Fire Ward; gilded melon: Healing; spider eye: Poison;
+    wail tear: Regeneration; wisp powder: Might; gilded carrot: Night Sight; reeds: Gills; feather:
+    Feather Fall; jade: Toughness; glowcap dust: Haste;
+  - a soured eye turns potions into Sluggishness, Harming, Invisibility, Frailty, Weariness, Withering
+    and Levitation;
+  - glimmer dust makes a potion last longer, sulfur makes it stronger, gunpowder makes it a splash
+    potion.
+  
+  There are 96 potion items, all generated from the potion table (`content/data/effects.ts`,
+  `content/potion-templates.ts`). One wisp powder fuels 20 brews, and a brew takes 20 s. The alembic is
+  a container, so it saves and syncs like a chest (`sim/brewing.ts`).
+- **24 status effects.** Swiftness, Sluggishness, Haste, Weariness, Might, Frailty, Healing, Harming,
+  Leaping, Regeneration, Toughness, Fire Ward, Gills, Invisibility (monsters do not see you), Night
+  Sight, Poison, Withering, Hunger, Absorption (golden hearts), Saturation, Levitation, Feather Fall,
+  Darkness and Luck (rules: `sim/effects.ts`).
+  - They come from potions (drunk, or splashed within 4 blocks), foods (a gilded apple gives
+    absorption and regeneration; rotten flesh hunger; spider eyes poison), creatures and smoulder
+    blocks (burning). Milk clears them all; milk a cow with a bucket.
+  - Active effects show under the minimap with their time left, and burning flames the screen.
+  - They live in the inventory, so they are saved and the server decides them in multiplayer. The
+    browser runs the ones that touch the player's own body and health.
+- **Performance.** A Cinderlands chunk generates in about 1.3 ms. Caverns show more faces than open
+  land, so the render distance there is shorter: 5 -> 3, 4 -> 3, 3 -> 2 chunks. Measured: phone LOW
+  75k triangles and 9 draw calls; desktop HIGH 200k and 16.
+
+## Townsfolk, trading, raids (content phase 10)
+
+- **Villages** (world generation version 3: new worlds only; older worlds stay exactly as they were).
+  - About half of all 384-block cells hold a village, on flat, dry plains, meadow, desert or snow.
+  - A village has a well on a gravel plaza with lamp posts, 5 to 8 houses facing the plaza, one or two
+    fields of crops, and gravel paths to every door (`server/src/sim/villages.ts`).
+  - Every house has a bed and one profession's workstation. Houses are oak in the plains, spruce and
+    stone in the snow, and sandstone with palm in the desert.
+- **Townsfolk.** They move in the first time a player comes near: one per house, plus two by the well.
+  - They wander the village by day and keep to their workstation at night. They run from monsters and
+    raiders, and walk through doors.
+  - A townsperson without work takes the profession of a free workstation near them. The new block,
+    the **Lectern**, is the Scholar's.
+  - The 13 professions: Farmer, Butcher, Armorsmith, Toolsmith, Weaponsmith, Fletcher, Scholar,
+    Herbalist, Mapmaker, Provisioner, Tanner, Mason and Weaver. Each wears its own clothes, hat and
+    apron. All townsfolk are still one draw call: a skin atlas, with the column picked per instance in
+    the vertex shader.
+- **Trading** (right-click a townsperson with work; content `content/data/townsfolk.ts`, rules
+  `sim/townsfolk.ts`).
+  - Jade is the money. Each profession has 10 trades over 5 levels: Novice, Apprentice, Journeyman,
+    Expert and Master.
+  - Trading gives them experience, and each new level opens two more trades. It gives the player
+    experience orbs too.
+  - Each trade runs out after its uses. Townsfolk restock at their workstation twice a day.
+  - Prices rise with demand. A Village Hero pays less, and so does everyone at a townsperson who was
+    cured.
+  - Some trades sell enchanted gear or books.
+  - Once a townsperson has traded, they keep their profession for good.
+- **Hollow townsfolk.** A townsperson killed by a zombie rises hollow half the time, still wearing
+  their old work. Weaken one with a splash of Frailty, then give it a gilded apple: it shakes for a
+  minute or so and is cured.
+- **The Peddler** comes by now and then in the daytime with six random wares (saplings, dyes, rare
+  blocks, a potion), and leaves after 15 minutes.
+- **Raids.**
+  - In generation 3 worlds, marauder patrols roam the land. Kill a patrol's **captain** (the one with
+    a banner on its back) and you carry an **Ill Omen**. Each further captain makes it stronger, up to
+    level V.
+  - Walk into a village with townsfolk while you carry it and a raid comes: a horn sounds, then waves
+    of **marauders** (bows), **brutes** (axes), **hexers** (fangs snap up where you stand: step
+    aside), **hags** (they throw potions and drink to heal) and **tuskers** (huge beasts).
+  - A raid has 2 + omen level waves (at most 7). Raiders hunt townsfolk too.
+  - A bar at the top of the screen shows the wave and how much of it still stands. Win, and everyone
+    who stood by is a **Village Hero** (cheaper trades for 40 minutes). If every townsperson dies, the
+    village falls.
+- **Saving.** Townsfolk (work, level, trades, demand), the villages they live in and hollow ones being
+  cured are saved with the world. Each world holds at most 128 townsfolk.
+- **Sound.** Original synthesized sounds:
+  - creatures: the townsfolk murmur, a raider grunt, the hag's cackle, the tusker's roar;
+  - trading: a coin-and-chime for a trade, a refusal;
+  - raids: the raid horn, a victory fanfare, the hexer's fangs.
+- **Performance.** A village in view on desktop HIGH: 38 draw calls, 133k triangles. On phone LOW: 27
+  draw calls, 78k triangles. Each new creature is one instanced draw call while any are in view, and
+  townsfolk of all professions share one.
+
+## Circuits, pistons, machines, rails (content phase 11)
+
+- **Spark dust** (2 copper ingots and a glimmer dust make 8, so every world has it, old or new). Laid
+  on the ground it becomes **wire**.
+  - Wire carries power 15 down to 0, one less per block. It climbs one block up the side of a block,
+    and glows brighter the more power it carries.
+  - It powers the block under it and whatever it points at. On its own it points every way; joined to
+    one thing, it runs in a line.
+- **Power sources:** the lever (flip it), stone and wooden buttons (they spring back after 1 s / 1.5
+  s), stone and wooden pressure plates (players and creatures press them; wooden ones items too), the
+  spark block, and the **spark torch**.
+  - A spark torch is lit unless the block it stands on is powered, so it works as an inverter. One that
+    flickers more than 8 times in 3 s burns out for 6 s.
+- **Relay** (right-click: 1..4 steps of 0.1 s): passes power one way, at full strength, after its delay.
+- **Gauge**: its output is the power behind it, or how full the container behind it is.
+  - Compare mode (the default) drops to 0 when a side input is stronger.
+  - Subtract mode (right-click) gives the back power minus the side power.
+- **Spark lamp** lights while powered. Doors, trapdoors and gates open while powered and close again
+  when the power that opened them goes.
+- **Pistons** push up to 12 blocks; fragile blocks in the way break. A sticky piston (add gel) pulls
+  the block back with it. Containers, beds, doors, bedrock and obsidian do not move.
+- **Watcher**: looks ahead, and sends a short pulse out of its back when the block it looks at changes.
+- **Machines** (they act each time power comes on):
+  - The **launcher** shoots arrows (they hit creatures), throws splash potions, pours and scoops
+    buckets, and uses bone meal. Anything else it throws out.
+  - The **dropper** puts an item into the container in front of it, or throws it out.
+  - The **crafter** makes the recipe laid in its 3 x 3 grid once, into a container in front of it or
+    out.
+  - Their screens are 3 x 3.
+- **Funnel**: every 0.4 s it moves one item on, down or into the side its spout points at (into a
+  furnace: from above into the input, from the side into the fuel). Then it takes one in from a
+  container above, or picks up an item lying on it. It stops while powered.
+- **Rails:**
+  - Placed rails join their neighbours: straight, rising one block, or curved (plain rails only).
+  - A **powered rail** speeds carts up while powered and brakes them when not. A stopped cart starts
+    off away from a wall.
+  - A **detector rail** gives power while a cart is on it. An **activator rail** throws the rider off.
+- **Carts:**
+  - Right-click a rail with a cart. Right-click the cart to ride it (sneak gets off); forward pushes it
+    the way you look. Walking into a cart shoves it. Slopes pull carts down.
+  - A **cart with a chest** holds 27 items. A **cart with a funnel** holds 5, picks up items near it
+    and takes from a container above.
+  - Hit a cart to break it back into its items. Carts and their contents are saved with the world.
+- **How it runs** (`server/src/sim/circuits.ts`, `sim/rails.ts`):
+  - Nothing scans the world. A change marks its neighbourhood, those cells are looked at, and a wire
+    network is solved at once (breadth first). Delays go through a small scheduler at 10 steps a
+    second.
+  - Plates, detector rails and funnels are short lists polled every few steps. Circuit parts are found
+    again from the world's edits when it loads.
+  - Each block family with an on bit starts at an even id, so `id & 1` is that bit.
+- **Performance:**
+  - Idle: 0.16 ms per world tick. 200 burning-out torch clocks: 0.14 ms average.
+  - Flipping a lever on a solid 40 x 40 field of wire (1600 cells): about 9 ms (worst tick 23 ms).
+  - The circuit test yard in view: 35 draw calls and 129k triangles on desktop; 13 draw calls and 41k
+    triangles on a phone.
+
+## The Drift, bosses, beacons, archaeology, trims (content phase 12)
+
+- **The Drift.** Islands of pale driftstone float over the void in a far band of the same world (z
+  from 393 216 on, `server/src/sim/drift.ts`). It generates in every world version: it was never
+  reachable on foot before.
+  - The main island has eight obsidian spires, each crowned with a **heart crystal**.
+  - The outer islands carry **starbloom**, whose starfruit sends whoever eats it somewhere close by.
+  - On the bigger outer islands, now and then a **Drift Tower** of bricks and void glass with a chest
+    at the top. Its loot can include **glider wings**.
+- **Getting there.** **Voidstalkers** walk the dark: tall and neutral, they blink away when hit and
+  drop void pearls. Four void pearls, four obsidian and a glimmer dust make a **Drift Gate**. Its far
+  side is the main island, and a gate home appears beside the arrival.
+- **The Void Wyrm** wakes when a player reaches the main island.
+  - It circles the spires, breathes void fire and now and then dives at someone.
+  - It heals while heart crystals stand. They burst when mined or shot, and hurt whoever is close.
+  - When it falls, an exit gate and its egg rise in the middle, with a great deal of experience. It
+    stays defeated (saved with the world).
+- **The Ashen Revenant.** Ashen husks sometimes drop a husk skull. Three skulls on a T of four ember
+  sand raise it.
+  - It flies, hovers, and shoots volleys of withering bolts.
+  - It drops the **Revenant Star**.
+  - Both bosses show a bar at the top of the screen.
+- **Glider wings** (worn on the chest): jump again while falling to glide. Diving gains speed and
+  climbing loses it. Hitting a wall fast hurts. Landing or water ends the glide.
+- **Star beacon** (glass, a Revenant Star, obsidian) on a pyramid of metal or gem blocks (iron, gold,
+  diamond, jade, ruby, azurite, copper, tin, bronze), 1 to 4 levels.
+  - It shines a beam into the sky and gives everyone near its effect: swiftness or haste (level 1),
+    toughness or leaping (2), might (3), regeneration (4). Right-click it for the next effect.
+  - At level 4 the effect is level II, and the range grows with the pyramid.
+- **Tide heart** (tidestone, azurite blocks, a wail tear).
+  - It wakes under water inside a frame of at least 16 tidestone or azurite blocks two blocks out.
+  - Swimmers near it can breathe, see and dig faster.
+  - With 32 frame blocks it also strikes monsters in the water near it.
+- **Archaeology** (new worlds only: generation version 4; older worlds stay exactly as they were).
+  - Dig sites in sand and grass hide **disturbed sand and gravel**; there is more round desert shrines
+    and wells.
+  - A **brush** (right-click) uncovers what is in them: four kinds of relic shards, trim templates,
+    gold, jade.
+  - Four shards make a **relic pot**.
+- **Armour trims** at the smithing table: a trim template (wave, spire, ember, vine) + a piece of
+  armour + an ingot or gem (eight colours) trims the armour.
+  - Its tooltip names the trim, and its icon shows the colour in a corner.
+  - A template plus seven diamonds and a cobblestone makes two.
+- **Performance:**
+  - The Drift draws light: 9 draw calls and 26k triangles on desktop HIGH, 10 and 27k on a phone.
+  - Beacon beams are found among the world's edits every 2 s (never by scanning chunks). At most 8
+    are drawn (MEDIUM 4, LOW 2), each one draw call with shared geometry.
+
+## Final pass: coverage, balance, benchmarks (content phase 13)
+
+- **Recipe coverage** (`cd server && npm run coverage`, `server/src/sim/coverage.ts`). It walks every
+  way to get things: world blocks (sampled from generated chunks in every realm), crafting, smelting,
+  stonecutting, brewing, smithing, trades, loot tables, mob drops and brushing. It reports:
+  - items nobody can get;
+  - recipes whose ingredients nobody can get;
+  - items that are never used.
+
+  Today: **770 of 770 items can be had, 0 dead recipes, 0 unused items**. The only blocks that are
+  never obtainable are listed on purpose in `NOT_OBTAINABLE` (bedrock, and an ore that only exists to
+  be mined into its drop).
+- **Balance in one file** (`server/src/sim/content/data/balance.ts`). `BALANCE` holds the numbers that
+  set how the game plays:
+  - creature caps, breeding;
+  - townsfolk prices and discounts, patrols, the peddler;
+  - raid waves and effect lengths;
+  - boss healing, crystal bursts;
+  - circuit step, piston push limit, torch burnout;
+  - cart speed, friction, cart limit;
+  - beacon and tide heart ranges.
+
+  `checkBalance()` runs inside `validateContent`, so a bad value (negative, a chance above 1, caps
+  over the instance budget, a hero discount of 100 %) stops the server from starting. World
+  generation numbers are not here on purpose: they are frozen per generation version.
+- **Simulation benchmark** (`cd server && npm run simbench`, `server/scripts/simbench.ts`). It runs
+  real world ticks (20 a second) in the heaviest situations, against the server budget (average
+  10 ms or less, no tick at 100 ms or more):
+  - 25 players with every creature cap full;
+  - a village under a level V raid;
+  - the Void Wyrm fight;
+  - 40 carts on a loop;
+  - a 1600-wire field switched every 2 s;
+  - 200 torch clocks.
+
+  All pass, with averages of 0.2 ms or less.
+- **Client performance test** (`cd client && npm run perftest`, `client/scripts/perftest.mjs`). It
+  starts its own Vite and headless Chrome, builds each scene in single player and measures FPS, draw
+  calls and triangles:
+  - scenes: open land, a village, a raid, a 400-wire field, 40 carts, the Cinderlands, the Drift;
+  - desktop HIGH, and phone LOW with the CPU slowed 4x.
+
+  It exits 1 when a budget breaks.
+
+### Content overview (all phases)
+
+| Phase | What it added |
+|---|---|
+| 1 | Data-driven content: registries for blocks, items, recipes, loot and tags, checked at start |
+| 2 | Nature: trees and woods, rocks and ores, ground blocks, plants, farming |
+| 3 | Building: block shapes, stone families, wood sets, colours, copper, the stonecutter |
+| 4 | Combat and gear: tools, charged swings and critical hits, armour, shield, bow, off hand, food |
+| 5 | Workshop, storage, lights: smoker, blast furnace, campfire, barrel, composter, cauldron, buckets, lanterns, decoration |
+| 6 | Mobs: new monsters and animals, breeding, taming wolves, shears |
+| 7 | Biomes and structures (generation 2): six finer biomes, seven structures |
+| 8 | Enchanting, anvil, grindstone, experience |
+| 9 | The Cinderlands, brewing, status effects |
+| 10 | Townsfolk, trading, raids, villages (generation 3) |
+| 11 | Circuits, pistons, machines, rails and carts |
+| 12 | The Drift, two bosses, beacons, tide hearts, archaeology (generation 4), armour trims |
+| 13 | Coverage test, balance file, simulation benchmark, client performance test |
+
+In numbers: 774 items (770 that play can give; the rest are internal or `NOT_OBTAINABLE`), 1466 block states, 488 crafting + 46 smelting + 73 stonecutting + 111 brewing
+recipes, 26 enchantments, 27 status effects, 33 kinds of creature (2 bosses).
+
+## Every screen: touch controls, held items, other players
+
+- **Which controls.** Phones and tablets get on-screen controls; laptops and desktops (even with a
+  touch screen) play with mouse and keyboard and see none (`client/src/utils/index.ts`).
+  - iPads say they are Macs, so a Mac with touch counts as a tablet.
+  - `?touch=1` or `?touch=0` in the address forces it (remembered on that device); `?touch=auto`
+    goes back to detecting.
+  - **Touch screen laptops** switch as they are used: a tap on the screen brings the touch
+    controls (the mouse lock lets go); a mouse or trackpad click, or a movement key (WASD, Space,
+    arrows, E), goes back to mouse and keyboard. Typing in a text box never switches, and a tablet
+    with only a keyboard keeps its touch controls.
+  - **Options > Controls > Touch Controls**: Auto (the above), ON or OFF (pinned; same store as
+    `?touch=`).
+- **Touch controls** (`client/src/ui/joystick/`):
+  - a thumbstick on the left that jumps to where the thumb lands. Past a small dead zone it walks
+    at the keyboard's speed (4.3 blocks a second, the same game on every screen), however far it is
+    pushed. **Sprint** like a keyboard's double-tap W: push forward, let go, and push forward again
+    within 0.45 s (the knob turns gold); it lasts while the stick stays forward;
+  - on the right, two rows in portrait and landscape: **Use** and **Attack** (big, red) above,
+    sneak (a toggle) and jump (big) below, clear of the minimap;
+  - the thumb on **Attack** or **Use** looks as well: drag it (past a few pixels) and the view turns
+    while the button stays held, so mining, fighting and building aim with one thumb. The other
+    thumb can still drag the world to look;
+  - map, inventory and menu at the top. While an inventory, chest or machine screen is open only a
+    close button stays.
+  - **Attack** held: mines the block under the crosshair, or strikes a monster in reach (again each
+    time the swing is charged; aim assist, see Combat). **Use**: places the held block; held, it keeps
+    placing every 0.25 s while you turn or walk: walls, floors and bridges. It also eats, draws the
+    bow, raises the shield and opens doors, chests and tables.
+  - On the world: drag to look. Several fingers work at once.
+  - **Options > Controls > Touch Actions:** Buttons (the default) or Tap & Hold: no Attack / Use
+    buttons, tap the world to use or place, hold it to mine or attack (the old way; kept on the
+    device, `mc-touch-actions`).
+- **Fits every screen** (`client/src/ui/layout.ts`):
+  - the hotbar, hearts and hunger shrink to fit narrow screens (and beside the controls in landscape);
+    Options > GUI Scale sets their size (60-125 %) within that;
+  - the touch buttons grow on tablets;
+  - inventory, chest and machine screens shrink to fit;
+  - safe areas (notches) are kept clear.
+- **Held items** (`client/src/hand/index.ts`):
+  - stairs, slabs, fences, walls, anvils and other shaped blocks are held as their real shape;
+  - torches, flowers, saplings and small blocks (lanterns, doors, ladders, rails, levers) are held
+    upright from the bottom, sized from their drawn pixels.
+- **Other players** (`client/src/network/remotePlayers.ts`, `nameTags.ts`):
+  - **Names.** Every player's name floats over their head. All names are drawn in one draw call: an
+    atlas, plus an instanced quad per player that faces the camera. The names fade out from 36 to
+    48 blocks.
+  - **Avatars.** The nearest players wear their whole Boxity avatar: 10 on HIGH, 6 on MEDIUM, 3 on
+    LOW. A phone below 48 fps shows boxes (with names) until it is back at 57 fps or more.
+  - **Cost.** Each avatar now shares one skeleton between its body parts; there used to be six, each
+    uploading its bones every frame. On a phone-speed CPU, 4 avatars went from costing 30 fps to
+    about 10. Avatars out of view are not drawn.
+  - **In their hands.** Other players hold what they hold: the item in the main hand and the off
+    hand (a block in front of the fist, a tool or a sword with its handle in the fist, a torch
+    pointing forwards, a shield on the forearm). The server puts the ids in the room state from its
+    own inventory (`held`, `off` in `PlayerState`), so nobody can show a fake item. The meshes are
+    the first-person hand's own, cached once per item (`FirstPersonHand.heldModel`); each held
+    item is one more draw call per dressed avatar.
+  - **What they do** (`RemoteAvatar.animate` in `client/src/bloxity/avatar.ts`). Legs and arms
+    swing as they walk (wider when they run); the head turns up and down with their view; a hit,
+    a placed block or a use swings the right arm, and mining keeps it swinging; eating lifts the
+    food to the mouth; a drawn bow is held out with both arms; a raised shield comes up in front;
+    sneaking leans the body forward with the feet still on the ground (a box figure too). Each
+    player's position message also carries the pitch, the actions (`act`, `ACT_*` flags in
+    `server/src/sim/constants.ts`) and a swing counter; they are only looks, the server checks the
+    real hits, bites and blocks on their own messages. Six bones are turned from their rest pose,
+    no allocation per frame; players more than 40 blocks away keep their last pose.
+
+## Options
+
+The menu's **Options...** button (title screen and pause menu) opens a page of buttons and sliders,
+two columns (one on narrow screens), in the menu's own look (`client/src/ui/options/`). Every change
+applies at once; Done (or Esc) goes back a page. Kept on the device (`mc-options` in localStorage).
+
+| Page | Options |
+|---|---|
+| Options | FOV (50-110), Online..., Skin Customization (Boxity's avatar customizer; off outside Boxity), Music & Sounds..., Video Settings..., Controls..., Language..., Chat Settings..., Accessibility Settings..., Reset Settings |
+| Video Settings | Render Distance (of the graphics level in use), Graphics (Low / Medium / High / Auto; Low by default), Render Distance per Graphics... (Low, Medium and High each keep their own), Clouds, Particles (All / Fewer / OFF), GUI Scale, Show FPS, Fullscreen (Boxity's portal when embedded), Hand Bobbing, Reset Video Settings |
+| Music & Sounds | Master Volume, Music (0 stops it), Sound Effects (blocks, effects, creatures and the ambience share one gain) |
+| Controls | Mouse / Look Sensitivity (10-300 %), Invert Mouse / Look (mouse and touch), Touch Controls (Auto / ON / OFF), Touch Actions (phones), Key Binds... (every key can be changed) |
+| Accessibility Settings | GUI Scale, Show FPS, Minimap (N too), Hand Bobbing, Player Name Tags |
+| Online / Chat Settings | Player Name Tags, Chat (the world chat box), Chat Bubbles (Boxity's bubbles over players' heads) |
+| Language | English (US) |
+
+- **Boxity.** Master and music volume, Show FPS and sensitivity follow Boxity's own settings both
+  ways (Boxity's changes come in without being sent back).
+- **Render distance tops** keep each preset in its triangle budget (worst of 8 views on a hilly
+  world, `lowdist.mjs`; laptop 1366 x 768 for MEDIUM / HIGH):
+
+  | Preset | Top | Worst view at the top | Budget |
+  |---|---|---|---|
+  | LOW | 5 chunks | 91.4k (phone) | 100k |
+  | MEDIUM | 8 chunks | 194.6k, 72 draw calls | 300k |
+  | HIGH | 8 chunks | 244.2k, 76 draw calls (far meshes from 6; 307k without) | 300k |
+
+  Each level keeps its own distance (defaults Low 4, Medium 6, High 8; `distLow` / `distMedium` /
+  `distHigh`): choosing a level uses its distance. LOW's short view (a slow phone) still wins.
+  Saved options from before version 2 (`mc-options-v`) that still had Low at the old default 5 move
+  to 4 once; Low can still be raised to 5.
+- **Key Binds** (`client/src/keybinds.ts`, kept as `mc-keys`). Movement (forward, back, strafe,
+  jump, sneak (C), sprint (Shift, held: letting go walks again)), inventory, world map, waypoint, minimap, full screen and the nine hotbar
+  slots. Click a bind and press a key; Esc keeps the old one. Keys are physical keys (`code`), so they
+  stay put on any keyboard layout, and left / right Shift, Ctrl and Alt count as one. A key used
+  twice shows red (both happen). The arrow keys also move unless bound to something. Esc, F3 and the
+  mouse buttons are fixed. The touch buttons call the actions directly, so rebinding never changes
+  them. Binds saved before Shift sprinted (sneak on Shift, sprint on Ctrl) move to the new keys
+  once.
+- Nothing runs per frame: the options are read when they change (particles when a block breaks).
+
+## Low-end PCs: quality, resolution, greedy meshing
+
+- **Starting quality** (`client/src/bloxity/quality.ts`). A new player starts on **Low**
+  (`DEFAULT_GRAPHICS`). Choosing Auto in Options picks it from the graphics chip's name as well as
+  cores and memory:
+  - software or older Intel (HD/UHD) chips start on LOW;
+  - newer integrated chips (Iris, Radeon Graphics) start on MEDIUM;
+  - dedicated cards start on HIGH.
+- **Keeping it smooth while playing:**
+  - **Resolution first.** Under 50 fps the render resolution steps down: on a LOW PC to about
+    560 000 pixels (60 % of a small laptop screen, ~52 % of 1080p), elsewhere to 75 %. With room to
+    spare it comes back up. Phones are left out: their limit is the processor.
+  - **Preset.** Under 45 fps for 3 s it drops a step (under 30: straight to LOW).
+  - **View distance.** LOW at its lowest resolution and still slow shortens the view to 3 chunks.
+  - **Climbing.** An auto-detected preset climbs a step when there is plenty of room, never back to
+    one it dropped from.
+- **Graphics setting.** Low / Medium / High / Auto in Options > Video Settings, kept on the device
+  (`mc-graphics` in localStorage; nothing stored = Low).
+- **Greedy meshing** (`client/src/voxel/mesher.ts`).
+  - Full-cube faces with the same light and AO on all four corners are merged with their neighbours
+    of the same block, tile, tint, light and AO.
+  - The texture repeats per block: a `rep` attribute, wrapped inside the tile by the shader.
+  - Faces with uneven light or AO are drawn as before, so lighting looks the same.
+  - About 15 % fewer terrain triangles.
+- **Cave culling** (`client/src/voxel/sections.ts`).
+  - **Per section.** Each chunk is cut into 8 sections of 16 blocks. The worker flood-fills each one
+    through see-through blocks and records which of its 6 faces connect.
+  - **The search.** When the camera enters another section (or terrain changes), a search spreads
+    from the camera's section. It passes through a section only between connected faces, and never
+    turns back towards the camera. Sections it never reaches (caves behind rock, the stone under a
+    hill) are not drawn.
+  - **Drawing.** Each region's triangles are sorted section by section (merged quads stay inside a
+    section), and a region draws only the slice from its lowest to its highest reached section. That
+    is one draw call, or none when nothing is reached.
+  - **Inside a block.** With the camera inside a solid block it draws everything.
+  - **Testing.** `terrain.caveCulling = false` turns it off (tests compare both: the pictures match
+    pixel for pixel).
+  - **Savings.** 20-25 % fewer triangles on the surface, 40-55 % in caves.
+- **Plants by distance.** Grass, flowers, saplings and crops are see-through crossed quads (each pixel
+  tested and often thrown away, the costly kind on a weak GPU).
+  - They are drawn out to a distance set by the preset: LOW 24 blocks, MEDIUM 40, HIGH 64 (about the
+    fog).
+  - Past it a plant shrinks into its block in the shader (no pixels, no remeshing), growing back over
+    3 blocks so nothing pops.
+- **Grass on HIGH only.** Short grass is most of the plants (thousands of see-through blades in a
+  meadow, about 10 % of the screen on a phone). LOW and MEDIUM leave it out of the terrain meshes
+  (flowers, clover, crops and saplings stay): 5-9k fewer terrain triangles, 0.4-0.7 MB less mesh,
+  sometimes one draw call less. The grass block's green top stays, and the crosshair passes through
+  the hidden grass (nothing invisible to mine). Switching preset remeshes the loaded chunks in the
+  worker.
+- **View distance 5 on every preset, far meshes (LOD).** LOW used to see 3 chunks, MEDIUM 4.
+  - Chunks from 3 chunks away on LOW (4 on MEDIUM, 6 on HIGH) are meshed flat: one light per face,
+    in steps of 3 levels, no corner shading, tints rounded. Almost every face then merges with its
+    neighbours. They have no plants either (past the plant distance they were shrunk to nothing).
+  - The worker decides from the player's chunk: a chunk turns far at lod + 1 and near again under
+    lod, so walking to and fro over a chunk border remeshes nothing more.
+  - It looks the same: those chunks are 25+ blocks away and into the fog (a picture differs by
+    1.3 %, mostly moving sheep).
+- **Still water merged.** The surface of still water joins the greedy pass (2 px under the block top):
+  a sea was 2 triangles a block, now about one quad per chunk section.
+- **Measured** (`lowdist.mjs`, worst of 8 views, phone 412 x 915):
+
+  | LOW worst view | 3 chunks (before) | 5 chunks, no LOD | 5 chunks now |
+  |---|---|---|---|
+  | hilly world | 69.5k | 114.1k | 91.4k |
+  | hilly world 2 | 57.2k | 99.8k | 87.3k |
+  | coast | 29.4k | 73.1k | 42.6k |
+
+  Draw calls 23-28. Mesh memory 12.7 MB (18.4 without LOD). MEDIUM at 5 chunks: at most 120k
+  triangles, HIGH 152k (laptop 1366 x 768, budget 300k), up to 49 draw calls. LOW's triangle guard
+  (below, Load test) still pulls the view in by half a chunk when a view stays above 90k.
+- **Solid and cutout meshes.** Tiles with see-through pixels (leaves, plants, glass, panes, doors,
+  ladders, rails; found once from the atlas, `cutoutTiles`) go to a second mesh per region.
+  - That mesh shares the solid mesh's vertices (uploaded once) with its own index list.
+  - Only the cutout material tests alpha (`discard`). The solid terrain's shader has none, so a GPU
+    can reject hidden pixels early for nearly all terrain.
+  - It costs about one more draw call per region: LOW 22 to 29, HIGH 40 to 51.
+  - It looks the same: a before / after picture differs no more than two shots of the same build do.
+- **Dropped items and XP orbs.** They are two instanced meshes in all (`client/src/mobs/itemBillboards.ts`;
+  they were one sprite and one draw call each). How many are drawn and how far follows the preset
+  (LOW 96 within 24 blocks).
+- **Dev perf overlay.** **F3**, or `?perf` in the address, in dev builds shows:
+  - FPS and frame times;
+  - draw calls and triangles (now and peak);
+  - geometries, textures and shader programs;
+  - quality, resolution and view distance, and the JS heap.
+
+  Production builds leave it out.
+- **Already in place from earlier work:**
+  - flat `Uint16Array` chunks;
+  - face-culled chunk meshes merged per 2 x 2 chunks;
+  - a worker for generation and meshing (transferable arrays, region rebuilds capped per frame);
+  - one atlas and a cheap custom shader, no shadow maps;
+  - baked sky and block light with AO;
+  - box-vs-voxel physics and a DDA block raycast;
+  - multiplayer sending only edits per chunk, block changes only to players in range.
+
+## Feel and look
+
+- **Mining takes the same time everywhere.**
+- **No flying.** The game is survival everywhere, like other survival games: there is no fly key
+  and no fly button (they were a single player tool before).
+- **Held tools.** They reach forward out of the fist, turned about 80 degrees so their side and depth
+  show. Shields and bows face forward, and on narrow phone screens tools turn back towards the camera
+  a little.
+- **Colours.**
+  - Fresher grass and leaf greens (dry lands are sunny green, not mustard).
+  - A deeper day sky and a faintly warm sun.
+  - A gentle colour grade in the terrain shader: about 18 % more saturation, a soft contrast curve,
+    warmth in bright light. It costs a few multiplies per pixel and adds no extra pass, so phones
+    pay nothing for it.
+- **3D mushrooms.** The toadstool and the button mushroom are small models (a stem and a two-step
+  cap), not crossed pictures: the sides take the sprite's pixels, the cap tops their own tiles
+  (`toadstool_cap`, `button_mushroom_cap`). `emitMushroom` in `client/src/voxel/mesher.ts`; 8-9 quads
+  each, and they are rare. Their icons and potted versions stay flat.
+- **3D flowers (Medium and High graphics).** The eight flowers are small models too: a stem, leaves
+  and a head shaped per kind (cupped rose, round marigold and daisy, bell, spikes for lavender and
+  foxglove), coloured from a shared `flower_parts` swatch tile. Only chunks within 3 of the player
+  (`FLOWER_NEAR` in `client/src/voxel/worker.ts`) mesh them in 3D; farther ones keep the crossed
+  picture, so a flower meadow on High costs about +12k triangles (283k of the 300k budget). Low
+  keeps flat flowers (`flowers3d` in `client/src/bloxity/quality.ts`).
+- **The bottom HUD.** Ten pixel-art hearts on the left and ten drumsticks on the right, a segmented
+  green experience bar under them (the level above its middle), then the hotbar: nine joined slots
+  with grey borders and a thick white frame round the chosen one. The hearts are drawn once in code
+  (9 x 8 pixels: full, half, empty and golden for Absorption) and used as CSS images.
+
+## Art and sound
+
+All art and sound is original and made in code when the game starts. The game ships no image,
+sound or music files (the font is the only downloaded asset).
+
+- **Block textures:** 16 x 16 pixel art painted per texture (`client/src/voxel/textures.ts`;
+  ores, storage blocks, chests and beds in `atlas.ts`) into one 256 x 256 atlas. Grass,
+  leaves and short grass are grey and tinted per biome, as before.
+- **Item icons:** shapes with pixel-art shading (`client/src/items/icons.ts`). Block items are
+  rendered from the atlas.
+- **Mob skins:** painted into each mob's box UV layout (`client/src/mobs/skins.ts`). The
+  exploding mob is a mossy stone figure with glowing seams.
+- **Block sounds:** synthesized from filtered noise, grain crackle and decaying partials, with
+  4 variants per material (`client/src/audio/sfx.ts`). They are rendered one variant per idle
+  slot after startup (a few ms each), at the loudness of the sounds they replaced.
+- **Music:** generative ambient (`client/src/audio/music.ts`): pad chords, a soft bass and a
+  sparse plucked melody in a random key, through a small comb reverb. Pieces of 1.5 - 2.5
+  minutes alternate with quiet gaps. Notes are scheduled by a 300 ms timer (never per frame),
+  and music plays while the game holds pointer lock. Audio stays off on phones, as before.
+- **Title screen:** a still photo of the world's most beautiful spot behind the menu: a village
+  on terraced flower meadows under a snowy peak, on a warm morning (`client/src/ui/titlebg/`,
+  `title-1920.webp` 248 KB, and `title-1280.webp` 135 KB for phones, LOW and small screens). It
+  is the game's own render (HIGH) of `TITLE_VIEW` (fixed seed and spot, `client/src/ui/titleworld/`).
+  Nothing moves and nothing is drawn behind it: on the title the game renders no 3D scene and
+  generates no terrain. Until the photo has decoded, a hill town painted in code at 480 x 270
+  shows (about 25-60 ms once), and the photo fades in over it. The player's name badge sits in
+  the top-right corner. Favicon: `client/src/static/favicon.svg`.
+  - Dev tool: `?titleworld=1` (development only, not in the production bundle) puts the live
+    world back behind the menu, to re-take the photo (`node title-capture.mjs`-style screenshot of
+    the canvas with `sweep: 0`).
+- **Font:** [Pixelify Sans](https://github.com/eifetx/Pixelify-Sans) from
+  `@fontsource/pixelify-sans` (SIL Open Font License 1.1). Only the Latin subset loads (~8 KB).
+
+The earlier Minecraft textures, sounds, music, fonts and menu image were removed; they remain
+in the git history.
+
+## Mod-style features
+
+Java mods cannot run in a browser, so the most popular mod ideas are built into the game.
+They work the same in single player and multiplayer (where the server checks everything).
+Like the rest of the game's art, their textures and icons are original pixel art drawn in code.
+
+- **Extra ores.** Copper ore (y 8-70, a little less common than iron; needs a stone pickaxe)
+  drops raw copper, which smelts into copper ingots. Ruby ore (y 2-22, a little more common
+  than diamond; needs an iron pickaxe) drops rubies. Both make full tool sets and storage
+  blocks. Copper tools mine like stone ones but faster and last longer (190 uses); ruby tools
+  mine everything, sit between iron and diamond (900 uses). Existing saved worlds keep every
+  hill, tree and ore they had: the new ores only appear in stone that was never touched.
+- **Backpacks.** Cows drop leather (0-2). Seven leather around a copper ingot make a backpack:
+  right-click (tap on phones) while holding it to open its 27 slots. Shift-click moves items
+  between it and the inventory. Its contents travel with the item and are saved with it. A
+  backpack never goes inside a backpack or a furnace, and if one is dropped (death, full
+  inventory) its contents fall out next to it, so nothing is ever lost.
+- **Minimap.** Top right: a north-up map of the area around you (one pixel per block, the real
+  block colours, shading for hills, deeper water darker), your direction, other players (blue),
+  mobs (red hostile, white passive), waypoints, and your coordinates. `N` hides it.
+- **World map.** `M` (or the map button on phones): every chunk you explored this session,
+  drag to move, wheel or +/- to zoom, players and waypoints with names.
+- **Waypoints.** `B` marks the spot you stand on, or name one in the world map (Add here). They
+  float in the world with their distance, show on both maps, and can be hidden, recoloured or
+  deleted from the world map. Dying adds a `Death` waypoint where you fell. Up to 32 per world,
+  saved with single player saves and, in multiplayer, with your Boxity account per world.
 
 ## Multiplayer
 
-- One shared world (`world` room, up to 25 players). The server picks the terrain seed, so
-  every client generates the same terrain.
-- Block placing and removing is checked on the server (type, height, reach) and sent to
-  the other players.
+- **1 world = 1 room.** Every multiplayer world has a permanent id (`W01`, `W02`, ...) and at
+  most one live room. Joining a world (`joinOrCreate('world', { worldId })`) lands in its live
+  room, or loads the saved world and opens one; a new world is a `create` and gets the next id.
+  Up to 25 players online per world (`WORLD_MAX_ONLINE`). The server picks the seed and runs
+  the same world generator, so every client and the server see the same terrain. Players are
+  only ever placed by the matchmaker (`joinOrCreate` with the world id); the game never moves
+  anyone between rooms itself.
+- **Multiplayer menu.** **Multiplayer** opens it:
+  - **Continue**: the world you played last, with its online count (`?world=W02` picks one in
+    development). **Quick Play** (next to it; the only button for a new player) joins the most
+    populated active world that still has a public seat and no queue, and only makes a new world
+    when every active world is full.
+  - **My Worlds**: every world you have played, pinned ones first (with a star), then by last
+    played. Each row shows the name, the world id small under it (so friends can find the same
+    world), the online count, a **member** tag, and when you last played (or visited), with
+    **Play**, **Rename** and **Pin**.
+    Rename is private: only you see your name for a world ("TT"); everyone else still sees
+    the public name. A world is shown as your name, else its public name, else its id.
+  - **Browse Worlds**: worlds played in the last 14 days, most online first (full ones say so).
+  - **Create World**: a new world with a public name; you join it at once.
+  - **Join by Code**: a world id (`W05`) or an invite code (`W05-7KQ`). Only the creator sees
+    their world's invite code (in My Worlds, click it to copy). A wrong code is refused.
+  - **Join Friend**: friends playing the game (Boxity friend list and presence) and the world
+    each one is in; **Join** goes to that world.
+- **World chat** (`client/src/ui/chat/`, server `server/src/sim/chat.ts`): everyone in the same
+  multiplayer world can talk. **T** (or **/**) opens the chat box in game (the key can be rebound:
+  Key Binds > Chat), Enter sends, Esc closes; on touch screens the speech-bubble button at the top
+  opens it. New lines show bottom left for 10 seconds (6 at most), opened the last 50 show, and
+  each message also floats over the sender's head as a Boxity chat bubble.
+  - The server cleans every message (invisible formatting removed, line breaks made spaces, at most
+    120 characters) and passes it to the room with the sender's name. Nothing is stored.
+  - Rate limit per player: a burst of 4, then one more every 1.5 seconds; past it the sender alone
+    gets "You are sending messages too fast".
+  - Options > Chat Settings > Chat hides the box (and other players' lines); text only ever goes
+    in as text, never as HTML.
+- **Private Server** (title screen button, `client/src/ui/privateserver/`): play with friends only.
+  - **Join a Server**: type the server address a friend gave you (`W12-7KQ`: the world id and its
+    invite code). Members may type just the id.
+  - **Host a Private World**: **Create New World** saves a new survival world at once
+    (`POST /api/worlds/reserve`: the world record with `private: true` and its invite code) and shows
+    its address straight away, before anyone plays; **Copy Code & Start Server** copies it and joins.
+    It is never in Browse or Quick Play. Only its creator, its members (anyone who joined with the
+    address once, signed in) and people with the address get in; anyone else is told "That server is
+    private". Guests can host and join too (a guest needs the address each time). New servers are
+    rate limited (3 a minute per player or address, 120 a minute for the whole server).
+  - In game the creator sees its address in a banner (Copy, 20 s) and in the pause menu.
+    Signed-in players see their private servers under **Your Private Servers** (address, Copy,
+    Play). Only the creator is ever sent the address.
+  - New worlds never take the default world's id (`W01`), so a private server can never lock
+    plain Multiplayer out.
+  - Your names and pins are saved on the server with your account, so they follow you to every
+    device. Players who are not signed in have no list; Continue still takes them to the last
+    world played on that device. Bloxity's own friend invites (`?roomId=`) still join directly.
+- **Seats.** 25 players online per world (`WORLD_MAX_ONLINE`); capacity counts online players
+  only. 5 of the seats (`WORLD_RESERVED_SEATS`) are kept for the world's **members**: players
+  with 2 hours in that world (`WORLD_MEMBER_HOURS`), players who joined with the creator's invite
+  code, and the creator. The other 20 are open to anyone. A world whose public seats are taken
+  shows "members only".
+- **Queue.** A returning player always goes to the world they chose; they are never moved to
+  another one. If it is full (a member takes a reserved seat when one is free), they wait in a
+  queue: members first, then whoever came first. The queue shows their position and a wait
+  estimate (from how often players left lately) with **Wait**, **Play Single Player
+  Meanwhile**, **Visit Another World** and **Leave Queue**. While waiting in single player or in
+  another world, a small badge keeps the place. When a seat frees up: "Your world has space!
+  Join now?"; the seat is held for 30 s (`WORLD_QUEUE_OFFER_SECONDS`) and **Join Now** (or J)
+  saves and leaves what they are playing and joins. Nobody can take a held seat or jump the
+  queue. A missed offer gives the seat to the next player. Players who are not signed in cannot
+  queue (they are asked to sign in).
+- **Visits** (joining another world while queued) do not change the world played last, Continue
+  or pins; My Worlds shows "visited".
+- **AFK.** No input for 10 minutes (`WORLD_AFK_SECONDS`): the player is warned a minute before,
+  then leaves the world to free the seat, and the menu says why (no automatic rejoin).
+- **Inactive worlds.** No players for 14 days (`WORLD_INACTIVE_DAYS`): not in Browse or Quick
+  Play, data kept, only members can join; it is active again as soon as a member plays.
+- **World busy on another server.** With several pods, a world can be open on a pod the
+  matchmaker did not pick. The client then tries again after 1, 2 and 4 s; if the world is
+  still busy it shows "Your world is busy on another server, retrying..." with a countdown,
+  tries again every 10 s on its own, and has Retry and Cancel buttons. See
+  [docs/bloxity-routing.md](docs/bloxity-routing.md) for the question to Bloxity about routing
+  by world id across pods.
+- **Nearby only.** Each player receives only what is near them: other players within 128
+  blocks, mobs 64, items 48, furnaces 24 (Colyseus `StateView`, refreshed twice a second), block
+  changes and explosions within 192 blocks (chunks farther away bring their changes when they
+  load). Everyone sees how many players are online.
+- The server owns every player's inventory. Mining, placing, inventory clicks, crafting,
+  furnaces, eating and attacks are checked against it (block, reach, support, items held).
+  The browser predicts each action so it feels instant, and the server's answer corrects it:
+  refused edits are rolled back, and items that were never earned cannot be placed or crafted.
+  Furnaces, mobs, items and the time of day are server state shared by everyone.
+- Block edits stream per chunk. A joining player downloads only the edits of the chunks in
+  view, so joining an old world costs the same as joining a new one (a 200 000-edit world:
+  about 200 kB at render distance 5). Live edits arrive as small messages.
 - Player positions are sent 10 times per second and smoothed on the other clients.
-- The world stays in server memory while the server runs. Restarting the server makes a
-  new world.
+- Measured locally with 25 bot players spreading out over 270 blocks on a 200 000-edit world,
+  each asking for its whole view every 2 s: server tick 0.75 ms on average (worst 14 ms) of a
+  100 ms budget, mining round trip 5 ms (95th percentile 11 ms).
+
+## Load test
+
+```bash
+npm run build      # once: the test runs server/build
+npm run loadtest   # 25 bots in one world, then the client's fps as the 25th player
+npm --prefix client run loadtest -- --bots 25 --seconds 60 --fps-seconds 20 --no-browser --profile --out report.json
+```
+
+`client/scripts/loadtest.mjs` runs everything on this machine and removes it afterwards: the
+game server from `server/build` on a free port (saving into a temp folder), a stand-in for
+Boxity's token check (bots get accounts, so the creator's invite code makes five of them
+members and the world fills all 25 seats), 25 bots (builders mining near the spawn, players
+standing around, explorers walking out and asking for chunks like a real client), and, with
+Chrome or Edge installed, the Vite dev server and headless Chrome joining as the 25th player:
+desktop (HIGH, 2x pixels) and phone (LOW, CPU 4x slower). It prints pass / fail lines against
+the performance budgets, saves a JSON report, and exits with 1 when a line fails. `--profile`
+also saves a CPU profile per browser run (open it in Chrome DevTools).
+
+The server only answers `GET /api/stats` (CPU, memory, event loop delay, tick times) when
+`STATS_KEY` is set, and only to requests sending it in `x-stats-key`; the load test sets it.
+
+Last run (Ryzen 7 250, Radeon 780M integrated GPU): server tick 0.42 ms average (worst 10 ms)
+of 100 ms, CPU 6 % of one core (peak 11 %), 114 MB; mining round trip 2.3 ms (95th percentile
+6.7 ms); 2.4 kB/s download per player. Desktop HIGH about 144 fps (95 % of frames above 140),
+76 draw calls, 199k triangles; phone LOW with a 4x slower CPU 132 fps (95 % of frames above 71),
+14 draw calls, 79k triangles. Headless Chrome is not held to 60 Hz, so fps shows the headroom.
+On LOW, other players are simple figures: two fully dressed avatars took half of every frame on
+the slowed phone. Every preset also keeps under its triangle budget (LOW 100k on screen, MEDIUM and HIGH 300k):
+when a view stays above 90 % of it for a second (hilly worlds, lots of building), or any frame
+goes past it (turning towards a busy view), the render
+distance pulls in by half a chunk (the fog follows), again each second while it is still above,
+down to 2 chunks. It steps back out by half a chunk when the view, scaled to the wider distance,
+would stay under 80 % for 4 seconds, never past where it started. Choosing another preset or
+distance hands control back to the player (`client/src/main.ts`, `guardTriangles`). Each preset also caps how many terrain regions are
+re-merged per frame (`regionRebuilds`: LOW 1, MEDIUM 3, HIGH 8). With 25 players building
+nearby, the merges otherwise came in bursts that made long frames on the slowed phone.
+
+**Circuits and fast changes** (`client/src/voxel/index.ts`, `client/src/voxel/worker.ts`). A
+switched wire field (400 wires and lamps, switched twice a second) went from 45-47 fps (95 %: 26-30)
+to 53-60 fps (95 %: 34-43) on the slowed phone (three runs; the same field standing still: 59-60,
+95 %: 48-50). JS terrain work in its long frames went from 9-21 ms
+to 0-8 ms. It does four things:
+
+- **Patched in place.** A chunk whose mesh keeps its shape (a wire's colour, a lamp's tile, the
+  light) has only its vertices written into the region's buffers and only that range uploaded:
+  no merge of the other chunks, no new GPU buffers. The mesh worker fingerprints each mesh's
+  shape (`shapeOf` in `voxel/mesher.ts`), so the check is one comparison.
+- **Room to grow.** A region whose own chunks change (not one still filling up as chunks load)
+  is merged again with about 25 % spare room per chunk slot and index list. A chunk whose shape
+  changed (a lamp's light splitting merged faces, a block placed) usually still fits its slot:
+  its vertices and the index lists are rewritten in place. A merge only happens when it does not.
+- **One remesh per burst.** A chunk remeshed less than 150 ms ago waits for the rest of the burst
+  (`REMESH_GAP_MS`; circuits step every 0.1 s). A region updated less than 200 ms ago does the
+  same (`REGION_GAP_MS`). The first change of a burst (a block placed) still shows at once.
+- **Spread out.** A patch counts as a quarter of a merge against `regionRebuilds` (a full one
+  with new index lists), and past the first update a frame stops after 2 ms (`REGION_FRAME_MS`).
+
+`regionUpdates` (dev) counts patches, merges and chunk meshes. While a field was switched 12
+times, 100 updates were patches and 14 were merges.
+
+**One side, one pass** (`client/src/voxel/material.ts`, `client/src/sky/index.ts`). three.js draws
+a transparent double-sided mesh twice a frame (backs, then fronts) and marks its material changed
+each time, so every draw re-checks the shader program. Water did that: 11 water meshes, 22 draws
+and 420 material changes a second. Water now draws its fronts, and its backs only while the eye is
+under water (`setWaterView`, switched when the eye goes in or out). Clouds draw their undersides
+from below the layer and their tops from above. Avatar accessories cut their holes with alpha
+test and are no longer "transparent". No material changes per frame now (LOW and HIGH). On the
+slowed phone, open land's frame work went from 2.3 s to 1.4 s of every 5.4 s profiled (rendering
+1.6 s to 1.0 s); after it, open land ran at 60 fps (95 %: 51) and the switched wire field at 60
+(95 %: 48).
+Waypoint labels keep the screen size from resize events and move a label only when it moved a
+whole pixel: reading the window size each frame after moving labels made the page lay itself out
+again every frame.
+
+The load-test world's seed is random, so frame times vary from run to run with the terrain. Machine
+load matters too: Windows SmartScreen often keeps the CPU above 90 %, and the slowed phone run
+feels it most.
+
+## Saved worlds and players
+
+- Worlds survive server restarts and crashes: seed, every edited block, chests, furnaces and
+  the time of day.
+- Storage: MongoDB when `MONGODB_URI` is set (optional `MONGODB_DB` picks the database),
+  otherwise files under `server/data/` (or `DATA_DIR`) for local development. MongoDB
+  collections: `mc_worlds` (seed, time, furnaces, lease), `mc_chunks` (one small document per
+  edited chunk, 3 bytes per edit), `mc_chests` (one document per chest) and `mc_players`.
+- One live room per world, on any server: a lease (60 s, renewed every 15 s) makes sure only
+  one room or pod ever runs and writes a world; a second room for it is refused ("world ... is
+  open on another server"). A server restarted on the same machine takes its world back at
+  once; any other server can take it once the lease runs out. Worlds saved before permanent
+  ids (`world-1`) become `W01` ... when the file store starts.
+- Menu data comes from the server over HTTP (`/api/worlds/browse`, `/api/worlds/info`,
+  `/api/me/worlds`, `/api/me/world`, `/api/rooms/worlds`), read from the same store by any server:
+  rooms write their online count into it while they hold the world's lease, so counts are right
+  across servers and drop to 0 when a room is gone. The calls that touch a player's own data
+  need their Boxity token (checked with Boxity, remembered for a minute) and are rate limited.
+- The world is permanent, the room is temporary: changes are saved every 60 s
+  (`WORLD_SAVE_SECONDS`; only the chunks and chests that changed) and whenever a player
+  leaves; when the last player leaves the room saves and closes 30 s later
+  (`WORLD_EMPTY_CLOSE_SECONDS`, so a quick rejoin skips loading). Each world keeps its public
+  name, creator, creation and last-active time.
+- Player progress (inventory, health, hunger, position, playtime, last played, and the player's
+  private name and pin for the world) is saved per world for each verified Boxity account (`legion_<accountId>`, from the token the server checks with
+  Boxity). Players without a token play normally but are not saved. Progress made as a
+  Boxity guest moves to the account once, when that guest signs up.
+- Limits: 2 000 000 edited blocks per world (about 70 MB of server memory, 6 MB stored);
+  after that, new edits are refused. Each player can ask for 300 chunks per second (bursts
+  of 1200, about four full views), so one client cannot flood the server.
+
+## Fast loading
+
+The first frame on a phone with a 4x slower CPU on slow 4G went from 10.8 s to about 8 s, and
+the page was ready (DOMContentLoaded) in about 6 s instead of 28 s. What does it:
+
+- **Nothing that is not needed at boot is made at boot.**
+  - Item icons are drawn the first time they show, block icons from the atlas
+    (`client/src/items/`, `setBlockIconPainter`).
+  - Mob models are built the first time a mob is seen (`client/src/mobs/index.ts`).
+  - Both are warmed in idle time 3 s after the first frame, and only while the player is in a
+    menu or the browser has 10 ms to spare.
+- **Multiplayer code loads on demand:** Colyseus is its own chunk (`multiplayer`, 72 KB gzip),
+  fetched when a multiplayer screen first needs it and preloaded in idle time.
+- **Sounds are made in a worker** (`client/src/audio/synth.worker.ts`): block sounds and effects
+  are sample math, sent back as transferred buffers. On a slow phone one effect took longer than
+  a frame.
+- **Boot yields between steps** so the boot screen keeps painting. The title shows a photo, not
+  a live world. The build targets ES2022 (no down-levelling).
+- `performance.mark('mb:*')` marks the boot timeline (main, engine, ui, frame, enter, playable).
 
 ## Production
 
@@ -66,10 +1185,26 @@ npm run build   # client -> client/dist, server -> server/build
 npm start       # runs server/build/index.js
 ```
 
-The game ships to Boxity from GitHub Actions (`.github/workflows/deploy.yml`): `main`
-deploys the production channel, `dev` the playtest channel, each push to prod and (once
-`LEGION_DEPLOY_TOKEN_STAGE` exists) to stage. One build runs on every platform: the
-platform tells the game its environment, nothing is baked in at build time.
+The game ships to Boxity Legion (game id `minebuild`) from GitHub Actions
+(`.github/workflows/deploy.yml`): `main` deploys the `prod` channel, `dev` the `dev` channel,
+each push to the live platform and (once `LEGION_DEPLOY_TOKEN_STAGE` exists) to stage.
+
+1. **Server image.** `server/Dockerfile` builds the game server (node 24 alpine, runs as
+   the non-root `node` user, node is PID 1 so SIGTERM reaches it). The workflow pushes it to
+   `ghcr.io/<owner>/minebuild-server:<channel>-<sha>`; make that package public once after
+   the first push so Legion can pull it.
+2. **Deploy call.** A JSON `POST /v1/apps/minebuild/deploy` with the channel, image,
+   version (the commit) and `seatCap` 25 (one world's `MAX_ONLINE`).
+3. **Frontend.** `client/dist` is zipped (without source maps) and uploaded for the same
+   version.
+
+Legion injects `PORT`, `MONGODB_URI`, `BLOXITY_GAME_ID` and the rest; `/health` answers at
+once. On a deploy the old pod gets SIGTERM: every world tells its players a server update is
+coming, saves, and gives its world back; the browsers resolve the matchmaker again and rejoin
+the same world on the new pod (retrying for a few seconds while the old pod lets go of it).
+One build runs on every platform: the platform tells the game its environment, nothing is
+baked in at build time. The only secret is the repository secret `LEGION_DEPLOY_TOKEN`
+(never in a file).
 
 ## Boxity
 
@@ -80,6 +1215,7 @@ developer to-do (game slug, hosting id, deploy secrets). Highlights:
 - Multiplayer connects through the Boxity matchmaker (`Legion.SDK.net.resolveEndpoint`);
   the server verifies every player's token with Boxity and makes guest ids itself.
 - Other players wear their Boxity look (character kit, manual fallback, custom
-  characters) and play Boxity emotes; chat bubbles use Boxity's chat.
+  characters) and play Boxity emotes; world chat lines float over the sender as Boxity
+  chat bubbles.
 - Settings (volume, graphics quality, FPS, sensitivity, fullscreen), ad breaks, screen
   ads, friend-join toasts and `?roomId=` joins are handled in `client/src/bloxity/`.

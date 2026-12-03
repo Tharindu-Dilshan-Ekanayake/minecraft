@@ -13,14 +13,15 @@
 import { getBloxityEnv, onBloxityEnvChanged } from './env'
 import { loadEmotes } from './avatar'
 
-/** Slug this game is registered under on bloxity.io. */
-export const GAME_SLUG = 'minecraft-threejs'
+/** Game id this game is registered under on bloxity.io (same as the hosting id). */
+export const GAME_SLUG = 'minebuild'
 /**
  * Boxity hosting id of the game server (<id>.host.bloxity.io). Empty means
  * "not hosted on Boxity": the client then connects to a local dev server.
- * Never put host.bloxity.io anywhere; the matchmaker hands out endpoints.
+ * The game socket never goes to host.bloxity.io (the matchmaker hands out
+ * endpoints); only the menu's HTTP API calls do (network/api.ts).
  */
-export const HOSTING_ID = ''
+export const HOSTING_ID = 'minebuild'
 
 export const SETTING_KEYS = [
   'master_volume',
@@ -309,6 +310,15 @@ class Boxity {
   requestFullscreen(on: boolean) {
     if (!this.sdk) return
     on ? this.sdk.portal.requestFullscreen() : this.sdk.portal.exitFullscreen()
+  }
+
+  /** Boxity's avatar customizer (Options: Skin Customization) */
+  showCustomizer() {
+    try {
+      this.sdk?.avatar.showCustomizer()
+    } catch (e) {
+      console.warn('[bloxity] customizer failed', e)
+    }
   }
 
   dispose() {

@@ -6,10 +6,25 @@
  * spaghetti + cheese caves sampled on a 4-block grid and interpolated,
  * ore veins and trees placed per chunk from a hashed RNG. Trees from the
  * 8 neighbouring chunks are evaluated too, so trees cross chunk borders.
+ *
+ * Saved worlds keep only player edits, so generation must stay stable: every
+ * feature has its own random stream, and new features are added after the
+ * old ones (content phase 2: basalt deep layer, rock blobs, new ores, ground
+ * patches, new tree types, flowers and plants; amounts in content/data).
  */
 import { perlin } from './noise.ts'
-import { B } from './blocks.ts'
+import { B, BLOCK_LIMIT, SOLID } from './blocks.ts'
 import { CHUNK, HEIGHT, LAVA_LEVEL, SEA_LEVEL } from './constants.ts'
+import { FLOWERS, NATURE, ORES as ORE_DATA, WOODS } from './content/index.ts'
+import { hash32, hash3, rng } from './random.ts'
+import { buildCactus, buildTree } from './trees.ts'
+import { colorId } from './content/building-templates.ts'
+import { cinderLootAt, cinderRegion, generateCinder, isCinder, isCinderChunk } from './cinder.ts'
+import { driftLootAt, generateDrift, isDrift, isDriftChunk } from './drift.ts'
+import { buildStructure, STRUCTURES_IN, STRUCTURE_REACH, WOOD_IN, type Structure, type StructureKind } from './structures.ts'
+import { VILLAGE_CELL, VILLAGE_RADIUS, buildPart, nearVillagePart, onPath, partFoundation, planVillage, type Village } from './villages.ts'
+
+export { hash32, hash3, rng } from './random.ts'
 
 export const BIOME = {
   ocean: 0,
@@ -19,44 +34,44 @@ export const BIOME = {
   desert: 4,
   snowy: 5,
   mountains: 6,
-  peaks: 7
+  peaks: 7,
+  // content phase 7 (generation version 2): finer biomes inside the ones above (same terrain)
+  meadow: 8,
+  marsh: 9,
+  autumn_forest: 10,
+  redwood_grove: 11,
+  canyon: 12,
+  glacier: 13,
+  // content phase 9: the Cinderlands' regions (sim/cinder.ts)
+  cinder_wastes: 14,
+  charwood: 15,
+  ash_dunes: 16,
+  // content phase 12: the Drift (sim/drift.ts)
+  drift: 17
 } as const
 export type BiomeId = (typeof BIOME)[keyof typeof BIOME]
-export const BIOME_NAMES = ['ocean', 'beach', 'plains', 'forest', 'desert', 'snowy', 'mountains', 'peaks']
+export const BIOME_NAMES = ['ocean', 'beach', 'plains', 'forest', 'desert', 'snowy', 'mountains', 'peaks', 'meadow', 'marsh', 'autumn_forest', 'redwood_grove', 'canyon', 'glacier', 'cinder_wastes', 'charwood', 'ash_dunes', 'drift']
 
-// ------------------------------------------------------------ hashing
-
-export const hash32 = (a: number) => {
-  a |= 0
-  a = Math.imul(a ^ (a >>> 16), 0x85ebca6b)
-  a = Math.imul(a ^ (a >>> 13), 0xc2b2ae35)
-  return (a ^ (a >>> 16)) >>> 0
-}
-export const hash3 = (s: number, x: number, z: number, salt: number) =>
-  hash32(s ^ hash32(Math.imul(x, 374761393) ^ hash32(Math.imul(z, 668265263) + salt)))
-
-/** mulberry32: small fast deterministic PRNG */
-export const rng = (seed: number) => {
-  let t = seed >>> 0
-  return () => {
-    t = (t + 0x6d2b79f5) | 0
-    let r = Math.imul(t ^ (t >>> 15), 1 | t)
-    r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r
-    return ((r ^ (r >>> 14)) >>> 0) / 4294967296
-  }
-}
+/**
+ * World generation versions: 1 = worlds made before content phase 7 (they stay exactly as they
+ * were); 2 = the finer biomes (meadow, marsh, autumn forest, redwood grove, canyon, glacier) and
+ * structures; 3 = villages (content phase 10); 4 = dig sites, disturbed sand and gravel (content
+ * phase 12). New worlds get the latest; a world keeps its version for good.
+ */
+export const GEN_LATEST = 4
 
 // ------------------------------------------------------------ seed context
 
-type Ctx = { seed: number; si: number; o: Float64Array }
+export type Ctx = { seed: number; si: number; o: Float64Array }
 let lastCtx: Ctx | null = null
 
 const ctx = (seed: number): Ctx => {
   if (lastCtx && lastCtx.seed === seed) return lastCtx
   const si = Math.floor(seed * 4294967296) >>> 0
-  const o = new Float64Array(16)
+  // (each offset depends only on its index: more of them never change the first 16)
+  const o = new Float64Array(24)
   // fractional offsets in [0, 256): each picks an independent slice of the periodic noise
-  for (let i = 0; i < 16; i++) o[i] = (hash32(si + Math.imul(i + 1, 0x9e3779b9)) / 4294967296) * 256 + 0.37
+  for (let i = 0; i < 24; i++) o[i] = (hash32(si + Math.imul(i + 1, 0x9e3779b9)) / 4294967296) * 256 + 0.37
   lastCtx = { seed, si, o }
   return lastCtx
 }
@@ -117,10 +132,30 @@ export const biomeOf = (h: number, t: number, m: number): BiomeId => {
   return BIOME.plains
 }
 
-export const biomeAt = (seed: number, x: number, z: number) => {
+/**
+ * Generation version 2: the finer biome inside a biome (never changes the terrain's height): wet
+ * low plains and forests become marshes, the wetter plains meadows, warm forests autumn forests and
+ * cold ones redwood groves, hot dry mountains canyons, the coldest snowy lands glaciers.
+ */
+export const refineBiome = (b: BiomeId, h: number, t: number, m: number): BiomeId => {
+  if ((b === BIOME.plains || b === BIOME.forest) && h <= SEA_LEVEL + 4 && m > 0.1) return BIOME.marsh
+  if (b === BIOME.plains && m > -0.06) return BIOME.meadow
+  if (b === BIOME.forest) return t > 0.08 ? BIOME.autumn_forest : t < -0.08 ? BIOME.redwood_grove : b
+  if (b === BIOME.mountains && t > 0.1 && m < 0.05) return BIOME.canyon
+  if (b === BIOME.snowy && t < -0.28 && h > SEA_LEVEL + 1) return BIOME.glacier
+  return b
+}
+
+/** the biome a finer biome refines (what older generation code sees) */
+export const BIOME_BASE: BiomeId[] = [0, 1, 2, 3, 4, 5, 6, 7, BIOME.plains, BIOME.plains, BIOME.forest, BIOME.forest, BIOME.mountains, BIOME.snowy, BIOME.cinder_wastes, BIOME.charwood, BIOME.ash_dunes, BIOME.drift]
+
+export const biomeAt = (seed: number, x: number, z: number, gen = 1) => {
+  if (isCinder(x)) return (BIOME.cinder_wastes + cinderRegion(seed, x, z)) as BiomeId
+  if (isDrift(z)) return BIOME.drift as BiomeId
   const h = terrainHeight(seed, x, z)
   const { t, m } = climate(seed, x, z)
-  return biomeOf(h, t, m)
+  const b = biomeOf(h, t, m)
+  return gen >= 2 ? refineBiome(b, h, t, m) : b
 }
 
 // ------------------------------------------------------------ caves
@@ -180,20 +215,23 @@ export const isCarved = (seed: number, x: number, y: number, z: number, h = terr
 
 // ------------------------------------------------------------ ores
 
-const ORES = [
-  { id: B.coal_ore, attempts: 16, minY: 5, maxY: 90, size: 9 },
-  { id: B.iron_ore, attempts: 11, minY: 4, maxY: 50, size: 7 },
-  { id: B.gold_ore, attempts: 2, minY: 4, maxY: 28, size: 6 },
-  { id: B.diamond_ore, attempts: 1, minY: 2, maxY: 15, size: 5 }
-]
+/** ores from the content data, in data order: each has its own random stream (salt 300 + index) */
+const ORES = ORE_DATA.map(o => ({ id: o.stone, ...o.gen, biomes: o.gen.biomes ? new Set(o.gen.biomes.map(n => BIOME_NAMES.indexOf(n))) : null }))
+/** stone ore -> its basalt variant (the deep layer) */
+const BASALT_OF = new Uint16Array(BLOCK_LIMIT)
+for (const o of ORE_DATA) BASALT_OF[o.stone] = o.basalt
+BASALT_OF[B.stone] = B.basalt
 
 // ------------------------------------------------------------ trees
 
+/** kind: 0 oak, 1 birch, 2 spruce (= WOODS index), 3 cactus; extra trees: 10 + WOODS index */
 export type Tree = { x: number; z: number; ground: number; kind: number; height: number }
 const KIND_OAK = 0
 const KIND_BIRCH = 1
 const KIND_SPRUCE = 2
 const KIND_CACTUS = 3
+const KIND_EXTRA = 10
+const WOOD_INDEX = Object.fromEntries(WOODS.map((w, i) => [w.id, i]))
 
 /** tree attempts per chunk by the biome at the chunk centre */
 const TREE_ATTEMPTS = [0, 0, 1, 8, 2, 3, 2, 0]
@@ -243,11 +281,60 @@ const computeTrees = (seed: number, cx: number, cz: number): Tree[] => {
   return trees
 }
 
+const extraCache = new Map<string, Tree[]>()
+
+/**
+ * Trees of the new wood types whose trunk stands in chunk (cx, cz): palms on beaches, maples and
+ * willows in forests, jacarandas and willows on plains, redwoods in cold forests. Own random stream;
+ * never on top of an older tree.
+ */
+export const chunkExtraTrees = (seed: number, cx: number, cz: number): Tree[] => {
+  const key = `${seed}:${cx}:${cz}`
+  const hit = extraCache.get(key)
+  if (hit) return hit
+  const c = ctx(seed)
+  const r = rng(hash3(c.si, cx, cz, 7772))
+  const centre = biomeAt(seed, cx * CHUNK + 8, cz * CHUNK + 8)
+  const want: string[] = []
+  if (centre === BIOME.beach && r() < NATURE.palms) want.push('palm')
+  if (centre === BIOME.forest) for (let i = 0; i < NATURE.forestExtras; i++) want.push('maple')
+  if (centre === BIOME.plains && r() < NATURE.plainsExtras) want.push('jacaranda')
+  if (centre === BIOME.snowy || centre === BIOME.mountains) if (r() < NATURE.redwoods) want.push('redwood')
+  const old = chunkTrees(seed, cx, cz)
+  const trees: Tree[] = []
+  for (let wood of want) {
+    const x = cx * CHUNK + 2 + Math.floor(r() * 12)
+    const z = cz * CHUNK + 2 + Math.floor(r() * 12)
+    const hRoll = r()
+    const ground = terrainHeight(seed, x, z)
+    if (ground <= SEA_LEVEL) continue
+    const { t, m } = climate(seed, x, z)
+    const biome = biomeOf(ground, t, m)
+    // low and wet: willows instead of maples / jacarandas
+    if ((wood === 'maple' || wood === 'jacaranda') && ground <= SEA_LEVEL + 3) wood = 'willow'
+    if (wood === 'jacaranda' && t < -0.02) continue
+    const fits =
+      (wood === 'palm' && biome === BIOME.beach) ||
+      ((wood === 'maple' || wood === 'willow') && (biome === BIOME.forest || biome === BIOME.plains)) ||
+      (wood === 'jacaranda' && biome === BIOME.plains) ||
+      (wood === 'redwood' && (biome === BIOME.snowy || (biome === BIOME.mountains && t < 0)))
+    if (!fits) continue
+    if (old.some(o => Math.abs(o.x - x) <= 2 && Math.abs(o.z - z) <= 2) || trees.some(o => Math.abs(o.x - x) <= 3 && Math.abs(o.z - z) <= 3)) continue
+    if (isCarved(seed, x, ground, z, ground)) continue
+    const w = WOODS[WOOD_INDEX[wood]]
+    const height = w.height[0] + Math.floor(hRoll * (w.height[1] - w.height[0] + 1))
+    if (ground + height + 4 >= HEIGHT) continue
+    trees.push({ x, z, ground, kind: KIND_EXTRA + WOOD_INDEX[wood], height })
+  }
+  if (extraCache.size > 1024) extraCache.clear()
+  extraCache.set(key, trees)
+  return trees
+}
+
 const index = (lx: number, y: number, lz: number) => (y << 8) | (lz << 4) | lx
-const SPRUCE_RADII = [1, 1, 2, 1, 2, 3, 2, 3, 2, 3]
 
 /** write a tree into the chunk where its blocks fall inside it */
-const placeTree = (out: Uint8Array, cx: number, cz: number, t: Tree, si: number) => {
+const placeTree = (out: Uint16Array, cx: number, cz: number, t: Tree, si: number) => {
   const ox = cx * CHUNK
   const oz = cz * CHUNK
   const set = (x: number, y: number, z: number, id: number, overwrite: boolean) => {
@@ -255,62 +342,41 @@ const placeTree = (out: Uint8Array, cx: number, cz: number, t: Tree, si: number)
     const lz = z - oz
     if (lx < 0 || lx >= CHUNK || lz < 0 || lz >= CHUNK || y < 0 || y >= HEIGHT) return
     const i = index(lx, y, lz)
-    if (overwrite ? out[i] === B.air || out[i] === B.oak_leaves || out[i] === B.birch_leaves || out[i] === B.spruce_leaves : out[i] === B.air) out[i] = id
+    if (overwrite ? out[i] === B.air || LEAVES_ID[out[i]] === 1 : out[i] === B.air) out[i] = id
   }
   const base = t.ground + 1
-  if (t.kind === KIND_CACTUS) {
-    for (let i = 0; i < t.height; i++) set(t.x, base + i, t.z, B.cactus, true)
-    return
-  }
-  const log = t.kind === KIND_SPRUCE ? B.spruce_log : t.kind === KIND_BIRCH ? B.birch_log : B.oak_log
-  const leaf = t.kind === KIND_SPRUCE ? B.spruce_leaves : t.kind === KIND_BIRCH ? B.birch_leaves : B.oak_leaves
-  const top = base + t.height - 1
-  for (let y = base; y <= top; y++) set(t.x, y, t.z, log, true)
-
-  if (t.kind === KIND_SPRUCE) {
-    // layered cone: radii from the top down, single leaf above the trunk
-    set(t.x, top + 1, t.z, leaf, false)
-    for (let s = 0; s <= t.height - 3; s++) {
-      const y = top - s
-      const r = SPRUCE_RADII[Math.min(s, SPRUCE_RADII.length - 1)]
-      for (let dz = -r; dz <= r; dz++)
-        for (let dx = -r; dx <= r; dx++) {
-          if (dx * dx + dz * dz > r * r + 1) continue
-          if (dx === 0 && dz === 0) continue
-          set(t.x + dx, y, t.z + dz, leaf, false)
-        }
-    }
-    return
-  }
-
-  // oak / birch: two wide layers, two narrow layers, random corners (Java style)
-  for (let dy = -3; dy <= 0; dy++) {
-    const y = top + dy + 1
-    const radius = dy < -1 ? 2 : 1
-    for (let dz = -radius; dz <= radius; dz++)
-      for (let dx = -radius; dx <= radius; dx++) {
-        const corner = Math.abs(dx) === radius && Math.abs(dz) === radius
-        if (corner && (dy === 0 || (hash3(si, t.x + dx * 31 + dy, t.z + dz * 17, 991) & 1) === 0)) continue
-        if (dy === 0 && radius === 1 && corner) continue
-        set(t.x + dx, y, t.z + dz, leaf, false)
-      }
-  }
+  if (t.kind === KIND_CACTUS) return buildCactus(t.x, base, t.z, t.height, set)
+  buildTree(WOODS[t.kind >= KIND_EXTRA ? t.kind - KIND_EXTRA : t.kind], t.x, base, t.z, t.height, si, set)
 }
+const LEAVES_ID = new Uint8Array(BLOCK_LIMIT)
+for (const w of WOODS) LEAVES_ID[w.leaves] = 1
 
 // ------------------------------------------------------------ chunk generation
 
 const heights = new Int16Array(CHUNK * CHUNK)
 const biomes = new Uint8Array(CHUNK * CHUNK)
+const temps = new Float32Array(CHUNK * CHUNK)
+const humid = new Float32Array(CHUNK * CHUNK)
 const caveGrid = new Float32Array(5 * 5 * GRID_Y * 3)
 
-export type GenOptions = { ores?: boolean; caves?: boolean; trees?: boolean }
+/** version: the world's generation version (1 = before content phase 7; see GEN_LATEST) */
+export type GenOptions = { ores?: boolean; caves?: boolean; trees?: boolean; version?: number }
+/** the finer biome per column (generation version 2) */
+const fine = new Uint8Array(CHUNK * CHUNK)
 
 /** Generate chunk (cx, cz) into `out` (CHUNK * CHUNK * HEIGHT, index = y<<8 | z<<4 | x). */
-export const generateChunk = (seed: number, cx: number, cz: number, out: Uint8Array, opts: GenOptions = {}) => {
+export const generateChunk = (seed: number, cx: number, cz: number, out: Uint16Array, opts: GenOptions = {}) => {
+  // the far band is the Cinderlands (every generation version: never reachable on foot before)
+  if (isCinderChunk(cx)) return generateCinder(seed, cx, cz, out)
+  // content phase 12: the far z band is the Drift (every generation version: never reachable on foot before)
+  if (isDriftChunk(cz)) return generateDrift(seed, cx, cz, out)
   const c = ctx(seed)
   const ores = opts.ores !== false
   const caves = opts.caves !== false
   const trees = opts.trees !== false
+  const v2 = (opts.version ?? 1) >= 2
+  const v3 = (opts.version ?? 1) >= 3
+  const v4 = (opts.version ?? 1) >= 4
   out.fill(B.air)
   const ox = cx * CHUNK
   const oz = cz * CHUNK
@@ -325,6 +391,9 @@ export const generateChunk = (seed: number, cx: number, cz: number, out: Uint8Ar
       const { t, m } = climate(seed, x, z)
       heights[lz * CHUNK + lx] = h
       biomes[lz * CHUNK + lx] = biomeOf(h, t, m)
+      fine[lz * CHUNK + lx] = v2 ? refineBiome(biomes[lz * CHUNK + lx] as BiomeId, h, t, m) : biomes[lz * CHUNK + lx]
+      temps[lz * CHUNK + lx] = t
+      humid[lz * CHUNK + lx] = m
       if (h > maxH) maxH = h
     }
 
@@ -433,30 +502,496 @@ export const generateChunk = (seed: number, cx: number, cz: number, out: Uint8Ar
         const vx = r() * CHUNK
         const vy = ore.minY + r() * (ore.maxY - ore.minY)
         const vz = r() * CHUNK
+        // ores limited to some biomes (jade: mountains) look at the vein's column
+        const allowed = !ore.biomes || ore.biomes.has(biomes[Math.floor(vz) * CHUNK + Math.floor(vx)])
         for (let s = 0; s < ore.size; s++) {
           const px = Math.floor(vx + (r() - 0.5) * 3)
           const py = Math.floor(vy + (r() - 0.5) * 2)
           const pz = Math.floor(vz + (r() - 0.5) * 3)
           if (px < 0 || px >= CHUNK || pz < 0 || pz >= CHUNK || py < 1 || py >= HEIGHT) continue
           const i = index(px, py, pz)
-          if (out[i] === B.stone) out[i] = ore.id
+          if (allowed && out[i] === B.stone) out[i] = ore.id
         }
       }
     }
   }
 
+  // 4b. the deep layer: stone (and its ores) below a wavy line become basalt
+  for (let lz = 0; lz < CHUNK; lz++)
+    for (let lx = 0; lx < CHUNK; lx++) {
+      const top = Math.min(heights[lz * CHUNK + lx], NATURE.basaltTop + Math.round(perlin((ox + lx) / 40, (oz + lz) / 40, c.o[12]) * NATURE.basaltWave))
+      for (let y = 1; y <= top; y++) {
+        const i = index(lx, y, lz)
+        const to = BASALT_OF[out[i]]
+        if (to) out[i] = to
+      }
+    }
+
+  // 4c. granite / marble / limestone blobs in stone (blobs of the 8 neighbours too: no flat cuts)
+  if (ores) {
+    for (let k = 0; k < NATURE.rocks.length; k++) {
+      const rock = NATURE.rocks[k]
+      for (let dz = -1; dz <= 1; dz++)
+        for (let dx = -1; dx <= 1; dx++) {
+          const r = rng(hash3(c.si, cx + dx, cz + dz, 400 + k))
+          for (let a = 0; a < rock.attempts; a++) {
+            const bx = (dx * CHUNK) + r() * CHUNK
+            const by = rock.minY + r() * (rock.maxY - rock.minY)
+            const bz = (dz * CHUNK) + r() * CHUNK
+            const rad = rock.radius * (0.7 + r() * 0.5)
+            const rr = rad * rad
+            for (let y = Math.max(1, Math.floor(by - rad)); y <= Math.min(HEIGHT - 1, Math.ceil(by + rad)); y++)
+              for (let z = Math.max(0, Math.floor(bz - rad)); z <= Math.min(CHUNK - 1, Math.ceil(bz + rad)); z++)
+                for (let x = Math.max(0, Math.floor(bx - rad)); x <= Math.min(CHUNK - 1, Math.ceil(bx + rad)); x++) {
+                  const ddx = x + 0.5 - bx
+                  const ddy = (y + 0.5 - by) * 1.3
+                  const ddz = z + 0.5 - bz
+                  if (ddx * ddx + ddy * ddy + ddz * ddz > rr) continue
+                  const i = index(x, y, z)
+                  if (out[i] === B.stone) out[i] = rock.block
+                }
+          }
+        }
+    }
+  }
+
+  // 4d. ground patches from noise (no random stream): red sand, clay, mud, moss, ice, packed ice, obsidian
+  for (let lz = 0; lz < CHUNK; lz++)
+    for (let lx = 0; lx < CHUNK; lx++) {
+      const col = lz * CHUNK + lx
+      const h = heights[col]
+      const biome = biomes[col]
+      const x = ox + lx
+      const z = oz + lz
+      const top = index(lx, h, lz)
+      if (biome === BIOME.desert && perlin(x / 48, z / 48, c.o[13]) > NATURE.redSand) {
+        for (let y = h; y >= Math.max(1, h - 3); y--) if (out[index(lx, y, lz)] === B.sand) out[index(lx, y, lz)] = B.red_sand
+      } else if ((biome === BIOME.ocean || biome === BIOME.beach) && h < SEA_LEVEL && h >= SEA_LEVEL - 6 && perlin(x / 14, z / 14, c.o[13] + 2.1) > NATURE.clay) {
+        for (let y = h; y >= h - 1; y--) {
+          const b = out[index(lx, y, lz)]
+          if (b === B.sand || b === B.gravel) out[index(lx, y, lz)] = B.clay
+        }
+      } else if ((biome === BIOME.plains || biome === BIOME.forest) && h <= SEA_LEVEL + 2 && humid[col] > 0.08 && perlin(x / 20, z / 20, c.o[13] + 4.3) > NATURE.mud) {
+        if (out[top] === B.grass_block) out[top] = B.mud
+        if (out[index(lx, h - 1, lz)] === B.dirt) out[index(lx, h - 1, lz)] = B.mud
+      } else if (biome === BIOME.forest && out[top] === B.grass_block && perlin(x / 10, z / 10, c.o[13] + 6.7) > NATURE.moss) {
+        out[top] = B.moss_block
+      } else if (biome === BIOME.peaks && out[top] === B.snow_block && perlin(x / 12, z / 12, c.o[13] + 8.9) > NATURE.packedIce) {
+        out[top] = B.packed_ice
+      }
+      // frozen sea in the cold
+      if (temps[col] < -0.2 && h < SEA_LEVEL && out[index(lx, SEA_LEVEL, lz)] === B.water) out[index(lx, SEA_LEVEL, lz)] = B.ice
+      // the open top of a lava pool cooled into obsidian here and there
+      if (caves && LAVA_LEVEL + 1 < HEIGHT) {
+        const i = index(lx, LAVA_LEVEL, lz)
+        if (out[i] === B.lava && out[index(lx, LAVA_LEVEL + 1, lz)] === B.air && perlin(x / 6, z / 6, c.o[15]) > NATURE.obsidian) out[i] = B.obsidian
+      }
+    }
+
+  // 4e. (version 2) the finer biomes' ground: canyon bands, glacier ice, marsh mud and ponds, grove moss
+  if (v2) refineSurface(out, seed, c, ox, oz)
+
   // 5. trees and cacti from this chunk and its 8 neighbours
   if (trees) {
     for (let dz = -1; dz <= 1; dz++)
       for (let dx = -1; dx <= 1; dx++) {
-        for (const t of chunkTrees(seed, cx + dx, cz + dz)) placeTree(out, cx, cz, t, c.si)
+        const list = chunkTrees(seed, cx + dx, cz + dz)
+        for (const t of v2 ? keptTrees(seed, cx + dx, cz + dz, 0, list, v3) : list) placeTree(out, cx, cz, t, c.si)
       }
+    // the new wood types, after all older trees
+    for (let dz = -1; dz <= 1; dz++)
+      for (let dx = -1; dx <= 1; dx++) {
+        const list = chunkExtraTrees(seed, cx + dx, cz + dz)
+        for (const t of v2 ? keptTrees(seed, cx + dx, cz + dz, 1, list, v3) : list) placeTree(out, cx, cz, t, c.si)
+      }
+    // (version 2) the finer biomes' own trees: maples, redwoods, willows, jacarandas
+    if (v2)
+      for (let dz = -1; dz <= 1; dz++)
+        for (let dx = -1; dx <= 1; dx++) for (const t of keptTrees(seed, cx + dx, cz + dz, 2, chunkBiomeTrees(seed, cx + dx, cz + dz), v3)) placeTree(out, cx, cz, t, c.si)
   }
+
+  // 6. short grass on open grass (breaking it can give wheat seeds); its own random
+  //    stream and placed last, so everything generated before stays exactly as it was
+  if (trees) {
+    const r = rng(hash3(c.si, cx, cz, 700))
+    for (let lz = 0; lz < CHUNK; lz++)
+      for (let lx = 0; lx < CHUNK; lx++) {
+        const roll = r()
+        const biome = biomes[lz * CHUNK + lx]
+        if (roll >= (biome === BIOME.plains ? 0.2 : biome === BIOME.forest ? 0.1 : 0)) continue
+        const h = heights[lz * CHUNK + lx]
+        if (h + 1 >= HEIGHT || out[index(lx, h, lz)] !== B.grass_block || out[index(lx, h + 1, lz)] !== B.air) continue
+        out[index(lx, h + 1, lz)] = B.short_grass
+      }
+    placePlants(out, seed, c, cx, cz)
+    // (version 2) the finer biomes' plants, then the structures over everything
+    if (v2) placeBiomePlants(out, c, cx, cz)
+  }
+  if (v2) placeStructures(out, seed, cx, cz, v3)
+  // (version 3) villages over everything
+  if (v3) placeVillage(out, seed, cx, cz)
+  // (version 4) archaeology: dig sites, and disturbed sand round desert shrines and wells
+  if (v4) placeDigs(out, seed, cx, cz)
   return out
 }
 
+// ------------------------------------------------------------ generation version 2: finer biomes, structures
+
+/** canyon walls: bands of terracotta in these colours, by height */
+const CANYON_BANDS = [B.terracotta, ...[6, 7, 0, 6, 4, 5, 1, 7].map(i => colorId(i, 4))]
+
+/** the finer biomes' ground (noise only, no random stream) */
+const refineSurface = (out: Uint16Array, seed: number, c: Ctx, ox: number, oz: number) => {
+  const heightAt = (lx: number, lz: number) => (lx >= 0 && lx < CHUNK && lz >= 0 && lz < CHUNK ? heights[lz * CHUNK + lx] : terrainHeight(seed, ox + lx, oz + lz))
+  for (let lz = 0; lz < CHUNK; lz++)
+    for (let lx = 0; lx < CHUNK; lx++) {
+      const col = lz * CHUNK + lx
+      const b = fine[col]
+      if (b < BIOME.meadow) continue
+      const h = heights[col]
+      const x = ox + lx
+      const z = oz + lz
+      const top = index(lx, h, lz)
+      if (b === BIOME.canyon) {
+        const wave = perlin(x / 40, z / 40, c.o[16]) * 3
+        // a slope or cliff edge shows its bands; red sand settles only on the flats
+        const steep = heightAt(lx - 1, lz) < h - 1 || heightAt(lx + 1, lz) < h - 1 || heightAt(lx, lz - 1) < h - 1 || heightAt(lx, lz + 1) < h - 1
+        const sand = steep ? 0 : 2
+        for (let y = h; y > Math.max(2, h - 30); y--) {
+          const i = index(lx, y, lz)
+          const id = out[i]
+          if (id !== B.grass_block && id !== B.dirt && id !== B.stone && id !== B.snow_block && id !== B.gravel) continue
+          out[i] = h - y < sand ? B.red_sand : CANYON_BANDS[Math.floor((y + wave) / 2) % CANYON_BANDS.length]
+        }
+      } else if (b === BIOME.glacier) {
+        // snowfields with sheets of old blue ice
+        if (out[top] !== B.air && out[top] !== B.water) out[top] = perlin(x / 13, z / 13, c.o[17] + 4.1) > 0.22 ? B.packed_ice : B.snow_block
+        for (let y = h - 1; y >= h - 3; y--) if (out[index(lx, y, lz)] === B.dirt) out[index(lx, y, lz)] = B.packed_ice
+      } else if (b === BIOME.marsh) {
+        if (out[top] !== B.grass_block) continue
+        if (h <= SEA_LEVEL + 3 && perlin(x / 11, z / 11, c.o[18]) > 0.28) {
+          // a shallow pond on mud
+          out[top] = B.water
+          out[index(lx, h - 1, lz)] = B.mud
+        } else if (perlin(x / 7, z / 7, c.o[17]) > 0.1) out[top] = B.mud
+      } else if (b === BIOME.redwood_grove) {
+        if (out[top] === B.grass_block && perlin(x / 6, z / 6, c.o[19]) > 0.05) out[top] = B.moss_block
+      }
+    }
+}
+
+const biomeTreeCache = new Map<string, Tree[]>()
+/** trees of the finer biomes whose trunk stands in chunk (cx, cz) (version 2; own random stream) */
+const chunkBiomeTrees = (seed: number, cx: number, cz: number): Tree[] => {
+  const key = `${seed}:${cx}:${cz}`
+  const hit = biomeTreeCache.get(key)
+  if (hit) return hit
+  const c = ctx(seed)
+  const r = rng(hash3(c.si, cx, cz, 7800))
+  const centre = biomeAt(seed, cx * CHUNK + 8, cz * CHUNK + 8, 2)
+  const want: string[] =
+    centre === BIOME.autumn_forest ? ['maple', 'maple', 'maple', 'birch'] : centre === BIOME.redwood_grove ? ['redwood', 'redwood', 'spruce'] : centre === BIOME.marsh ? ['willow', 'willow'] : centre === BIOME.meadow && r() < 0.5 ? ['jacaranda'] : []
+  const older = [...chunkTrees(seed, cx, cz), ...chunkExtraTrees(seed, cx, cz)]
+  const trees: Tree[] = []
+  for (const wood of want) {
+    const x = cx * CHUNK + 2 + Math.floor(r() * 12)
+    const z = cz * CHUNK + 2 + Math.floor(r() * 12)
+    const hRoll = r()
+    const ground = terrainHeight(seed, x, z)
+    if (ground <= SEA_LEVEL) continue
+    if (biomeAt(seed, x, z, 2) !== centre) continue
+    if ([...older, ...trees].some(o => Math.abs(o.x - x) <= 3 && Math.abs(o.z - z) <= 3)) continue
+    if (isCarved(seed, x, ground, z, ground)) continue
+    if (wood === 'birch' || wood === 'spruce') {
+      const kind = wood === 'birch' ? KIND_BIRCH : KIND_SPRUCE
+      trees.push({ x, z, ground, kind, height: kind === KIND_SPRUCE ? 7 + Math.floor(hRoll * 4) : 5 + Math.floor(hRoll * 3) })
+      continue
+    }
+    const w = WOODS[WOOD_INDEX[wood]]
+    const height = w.height[0] + Math.floor(hRoll * (w.height[1] - w.height[0] + 1))
+    if (ground + height + 4 >= HEIGHT) continue
+    trees.push({ x, z, ground, kind: KIND_EXTRA + WOOD_INDEX[wood], height })
+  }
+  if (biomeTreeCache.size > 1024) biomeTreeCache.clear()
+  biomeTreeCache.set(key, trees)
+  return trees
+}
+
+const ALL_FLOWERS = FLOWERS.map(f => f.block)
+/** the finer biomes' plants on free ground (version 2; own random stream) */
+const placeBiomePlants = (out: Uint16Array, c: Ctx, cx: number, cz: number) => {
+  const r = rng(hash3(c.si, cx, cz, 7801))
+  for (let lz = 0; lz < CHUNK; lz++)
+    for (let lx = 0; lx < CHUNK; lx++) {
+      const roll = r()
+      const pick = r()
+      const col = lz * CHUNK + lx
+      const b = fine[col]
+      if (b < BIOME.meadow) continue
+      const h = heights[col]
+      if (h + 4 >= HEIGHT) continue
+      const at = index(lx, h + 1, lz)
+      if (out[at] !== B.air) continue
+      const ground = out[index(lx, h, lz)]
+      const soil = ground === B.grass_block || ground === B.moss_block || ground === B.mud
+      if (b === BIOME.meadow && ground === B.grass_block) {
+        if (roll < 0.16) out[at] = ALL_FLOWERS[Math.floor(pick * ALL_FLOWERS.length)]
+        else if (roll < 0.3) out[at] = B.short_grass
+      } else if (b === BIOME.marsh && soil) {
+        const wet = (lx > 0 && out[index(lx - 1, h, lz)] === B.water) || (lx < CHUNK - 1 && out[index(lx + 1, h, lz)] === B.water) || (lz > 0 && out[index(lx, h, lz - 1)] === B.water) || (lz < CHUNK - 1 && out[index(lx, h, lz + 1)] === B.water)
+        if (wet && roll < 0.35) {
+          const tall = 1 + Math.floor(pick * 3)
+          for (let k = 1; k <= tall && out[index(lx, h + k, lz)] === B.air; k++) out[index(lx, h + k, lz)] = B.reeds
+        } else if (roll < 0.06) out[at] = pick < 0.5 ? B.toadstool : B.button_mushroom
+        else if (roll < 0.3 && ground === B.grass_block) out[at] = B.short_grass
+      } else if (b === BIOME.redwood_grove && soil) {
+        if (roll < 0.03) out[at] = B.blueberry_bush_0 + 3
+        else if (roll < 0.07) out[at] = pick < 0.5 ? B.toadstool : B.button_mushroom
+        else if (roll < 0.17 && ground === B.grass_block) out[at] = B.short_grass
+      } else if (b === BIOME.autumn_forest && ground === B.grass_block) {
+        if (roll < 0.01) out[at] = B.pumpkin
+        else if (roll < 0.03) out[at] = pick < 0.5 ? B.toadstool : B.button_mushroom
+        else if (roll < 0.15) out[at] = B.short_grass
+      } else if (b === BIOME.glacier && (ground === B.snow_block || ground === B.packed_ice)) {
+        // now and then a spike of packed ice with a lower collar around it
+        if (roll < 0.004 && h + 9 < HEIGHT) {
+          const tall = 3 + Math.floor(pick * 6)
+          for (let k = 1; k <= tall; k++) out[index(lx, h + k, lz)] = B.packed_ice
+          for (const [ax, az] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+            const nx = lx + ax
+            const nz = lz + az
+            if (nx < 0 || nx >= CHUNK || nz < 0 || nz >= CHUNK || Math.abs(heights[nz * CHUNK + nx] - h) > 1) continue
+            const nh = heights[nz * CHUNK + nx]
+            for (let k = 1; k <= 1 + Math.floor(tall / 3); k++) if (out[index(nx, nh + k, nz)] === B.air) out[index(nx, nh + k, nz)] = B.packed_ice
+          }
+        }
+      } else if (b === BIOME.canyon && ground === B.red_sand) {
+        if (roll < 0.025) out[at] = B.dry_shrub
+        else if (roll < 0.033) for (let k = 1; k <= 1 + Math.floor(pick * 3); k++) out[index(lx, h + k, lz)] = B.cactus
+      }
+    }
+}
+
+const structureCache = new Map<string, Structure[]>()
+/**
+ * Structures whose origin is in chunk (cx, cz) (version 2): now and then one that fits the biome on
+ * flat, dry ground; rarely a vault deep underground. Own random stream; origins stay far enough
+ * inside the chunk that a structure never leaves it.
+ */
+export const chunkStructures = (seed: number, cx: number, cz: number): Structure[] => {
+  const key = `${seed}:${cx}:${cz}`
+  const hit = structureCache.get(key)
+  if (hit) return hit
+  const c = ctx(seed)
+  const r = rng(hash3(c.si, cx, cz, 7900))
+  const found: Structure[] = []
+  const surfaceRoll = r()
+  const lx = 4 + Math.floor(r() * 8)
+  const lz = 4 + Math.floor(r() * 8)
+  const rot = Math.floor(r() * 4)
+  const sseed = Math.floor(r() * 4294967296) >>> 0
+  const pick = r()
+  if (surfaceRoll < 0.075) {
+    const x = cx * CHUNK + lx
+    const z = cz * CHUNK + lz
+    const biome = BIOME_NAMES[biomeAt(seed, x, z, 2)]
+    const list = STRUCTURES_IN[biome]
+    if (list) {
+      const total = list.reduce((a, [, w]) => a + w, 0)
+      let p = pick * total
+      let kind: StructureKind = list[0][0]
+      for (const [k, w] of list) if ((p -= w) <= 0) {
+        kind = k
+        break
+      }
+      const reach = STRUCTURE_REACH[kind]
+      const h0 = terrainHeight(seed, x, z)
+      let ok = h0 > SEA_LEVEL + (kind === 'stilt_hut' ? 0 : 1) && !isCarved(seed, x, h0, z, h0)
+      for (const [dx, dz] of [[-reach, -reach], [reach, -reach], [-reach, reach], [reach, reach]])
+        if (Math.abs(terrainHeight(seed, x + dx, z + dz) - h0) > (kind === 'stilt_hut' ? 3 : 2)) ok = false
+      if (ok) found.push({ kind, x, y: h0 + 1, z, rot, seed: sseed, wood: WOOD_IN[biome] ?? 0 })
+    }
+  }
+  const vaultRoll = r()
+  const vx = cx * CHUNK + 4 + Math.floor(r() * 8)
+  const vz = cz * CHUNK + 4 + Math.floor(r() * 8)
+  const vy = 10 + Math.floor(r() * 18)
+  if (vaultRoll < 0.05 && biomeAt(seed, vx, vz) !== BIOME.ocean && terrainHeight(seed, vx, vz) > vy + 10 && !found.length)
+    found.push({ kind: 'vault', x: vx, y: vy, z: vz, rot: 0, seed: sseed ^ 0x5bd1e995, wood: 0 })
+  if (structureCache.size > 1024) structureCache.clear()
+  structureCache.set(key, found)
+  return found
+}
+
+/**
+ * Is (x, z) within `margin` blocks of a surface structure's reach? Structures never leave their
+ * origin chunk, so the chunk of (x, z) and its 8 neighbours hold every one that could be near.
+ */
+const nearStructure = (seed: number, x: number, z: number, margin: number) => {
+  const cx = Math.floor(x / CHUNK)
+  const cz = Math.floor(z / CHUNK)
+  for (let dz = -1; dz <= 1; dz++)
+    for (let dx = -1; dx <= 1; dx++)
+      for (const s of chunkStructures(seed, cx + dx, cz + dz)) {
+        if (s.kind === 'vault') continue
+        const r = STRUCTURE_REACH[s.kind] + margin
+        if (Math.abs(x - s.x) <= r && Math.abs(z - s.z) <= r) return true
+      }
+  return false
+}
+/** a tree (or cactus) whose trunk is this close to a structure is left out: no canopy over a roof */
+const treeBlocked = (seed: number, t: Tree, v3: boolean) => nearStructure(seed, t.x, t.z, 4) || (v3 && nearVillage(seed, t.x, t.z, 3))
+
+const keptCache = new Map<string, Tree[]>()
+/**
+ * (version 2) which trees of a pass in chunk (cx, cz) still grow: none where a structure stands; of
+ * the older passes' trees (pass 0, 1) only a few on glaciers (open ice) and fewer in marshes (ponds
+ * and reeds between willows). Cached per chunk and pass.
+ */
+const keptTrees = (seed: number, cx: number, cz: number, pass: number, list: Tree[], v3 = false): Tree[] => {
+  const key = `${seed}:${cx}:${cz}:${pass}:${v3 ? 3 : 2}`
+  const hit = keptCache.get(key)
+  if (hit) return hit
+  const si = ctx(seed).si
+  const out = list.filter(t => {
+    if (treeBlocked(seed, t, v3)) return false
+    if (pass === 2) return true
+    // only cold (glacier) or wet (marsh) ground thins trees: the climate rules most out cheaply
+    const cl = climate(seed, t.x, t.z)
+    if (cl.t >= -0.28 && cl.m <= 0.1) return true
+    const b = biomeAt(seed, t.x, t.z, 2)
+    const keep = (hash3(si, t.x, t.z, 7802) >>> 0) / 4294967296
+    if (b === BIOME.glacier) return keep < 0.1
+    if (b === BIOME.marsh) return keep < 0.35
+    return true
+  })
+  if (keptCache.size > 3072) keptCache.clear()
+  keptCache.set(key, out)
+  return out
+}
+
+/** what fills the ground under a structure's floor where the land dips */
+const FOUNDATION: Record<StructureKind, number> = { well: B.cobblestone, watchtower: B.cobblestone, camp: B.dirt, shrine: B.sandstone, stilt_hut: B.dirt, snow_hut: B.snow_block, vault: B.cobblestone }
+
+const placeStructures = (out: Uint16Array, seed: number, cx: number, cz: number, v3 = false) => {
+  const ox = cx * CHUNK
+  const oz = cz * CHUNK
+  for (let dz = -1; dz <= 1; dz++)
+    for (let dx = -1; dx <= 1; dx++)
+      for (const s of chunkStructures(seed, cx + dx, cz + dz)) {
+        // (version 3) a village takes the place of anything in its way
+        if (v3 && s.kind !== 'vault' && nearVillage(seed, s.x, s.z, STRUCTURE_REACH[s.kind] + 2)) continue
+        const floor: number[] = []
+        buildStructure(s, (x, y, z, id) => {
+          if (y === s.y - 1) floor.push(x, z)
+          const lx = x - ox
+          const lz = z - oz
+          if (lx < 0 || lx >= CHUNK || lz < 0 || lz >= CHUNK || y < 1 || y >= HEIGHT) return
+          out[index(lx, y, lz)] = id
+        })
+        if (s.kind === 'vault') continue
+        // a foundation down to the ground where the land dips under the floor
+        for (let k = 0; k < floor.length; k += 2) {
+          const lx = floor[k] - ox
+          const lz = floor[k + 1] - oz
+          if (lx < 0 || lx >= CHUNK || lz < 0 || lz >= CHUNK) continue
+          const h = terrainHeight(seed, floor[k], floor[k + 1])
+          for (let y = s.y - 2; y > h && y > 0; y--) out[index(lx, y, lz)] = FOUNDATION[s.kind]
+        }
+      }
+}
+
+/** the loot table of a generated chest at (x, y, z) (null: not a structure's chest) */
+export const structureLootAt = (seed: number, gen: number, x: number, y: number, z: number): string | null => {
+  if (isCinder(x)) return cinderLootAt(seed, x, y, z)
+  if (isDrift(z)) return driftLootAt(seed, x, y, z)
+  if (gen < 2) return null
+  const cx = Math.floor(x / CHUNK)
+  const cz = Math.floor(z / CHUNK)
+  for (let dz = -1; dz <= 1; dz++)
+    for (let dx = -1; dx <= 1; dx++)
+      for (const s of chunkStructures(seed, cx + dx, cz + dz))
+        for (const ch of buildStructure(s, null)) if (ch.x === x && ch.y === y && ch.z === z) return ch.table
+  return null
+}
+
+/** flower kinds that grow in each biome (the older passes see only the first 8 biomes) */
+const FLOWERS_IN = BIOME_NAMES.map(name => FLOWERS.filter(f => f.biomes.includes(name as never)).map(f => f.block))
+
+/**
+ * 7. flowers (in patches of one kind), mushrooms, dry shrubs, ripe berry bushes, reeds by the water,
+ * pumpkins, melons and wild vegetables. Own random stream, placed last on free ground.
+ */
+const placePlants = (out: Uint16Array, seed: number, c: Ctx, cx: number, cz: number) => {
+  const r = rng(hash3(c.si, cx, cz, 701))
+  const ox = cx * CHUNK
+  const oz = cz * CHUNK
+  const heightAt = (lx: number, lz: number) => (lx >= 0 && lx < CHUNK && lz >= 0 && lz < CHUNK ? heights[lz * CHUNK + lx] : terrainHeight(seed, ox + lx, oz + lz))
+  for (let lz = 0; lz < CHUNK; lz++)
+    for (let lx = 0; lx < CHUNK; lx++) {
+      const roll = r()
+      const pick = r()
+      const col = lz * CHUNK + lx
+      const h = heights[col]
+      if (h + 3 >= HEIGHT) continue
+      const at = index(lx, h + 1, lz)
+      if (out[at] !== B.air) continue
+      const ground = out[index(lx, h, lz)]
+      const biome = biomes[col]
+      const x = ox + lx
+      const z = oz + lz
+      const grass = ground === B.grass_block
+      // reeds: land at sea level with water beside it
+      if (h === SEA_LEVEL && (grass || ground === B.sand || ground === B.dirt || ground === B.mud || ground === B.red_sand)) {
+        const wet = heightAt(lx + 1, lz) < SEA_LEVEL || heightAt(lx - 1, lz) < SEA_LEVEL || heightAt(lx, lz + 1) < SEA_LEVEL || heightAt(lx, lz - 1) < SEA_LEVEL
+        if (wet && roll < NATURE.reeds) {
+          const tall = 1 + Math.floor(pick * 3)
+          for (let k = 1; k <= tall && out[index(lx, h + k, lz)] === B.air; k++) out[index(lx, h + k, lz)] = B.reeds
+          continue
+        }
+      }
+      if (grass && FLOWERS_IN[biome].length && perlin(x / 12, z / 12, c.o[14]) > NATURE.flowerPatches) {
+        if (roll < NATURE.flowerDensity) {
+          // one kind per patch: chosen from slow noise
+          const kinds = FLOWERS_IN[biome]
+          const k = Math.floor((perlin(x / 40, z / 40, c.o[14] + 5.5) * 0.5 + 0.5) * kinds.length * 1.999) % kinds.length
+          out[at] = kinds[Math.max(0, k)]
+        }
+        continue
+      }
+      let p = roll
+      if (grass && biome === BIOME.forest) {
+        if (p < NATURE.mushrooms) {
+          out[at] = pick < 0.5 ? B.toadstool : B.button_mushroom
+          continue
+        }
+        p -= NATURE.mushrooms
+      }
+      if ((ground === B.sand || ground === B.red_sand) && biome === BIOME.desert) {
+        if (p < NATURE.dryShrubs) out[at] = B.dry_shrub
+        continue
+      }
+      if ((grass || ground === B.snowy_grass) && (biome === BIOME.forest || biome === BIOME.snowy)) {
+        if (p < NATURE.berryBushes) {
+          out[at] = B.blueberry_bush_0 + 3
+          continue
+        }
+        p -= NATURE.berryBushes
+      }
+      if (!grass || (biome !== BIOME.plains && biome !== BIOME.forest)) continue
+      if (p < NATURE.pumpkins) out[at] = B.pumpkin
+      else if ((p -= NATURE.pumpkins) < NATURE.melons) {
+        if (temps[col] > 0.05) out[at] = B.melon
+      } else if ((p -= NATURE.melons) < NATURE.wildCarrots) {
+        if (biome === BIOME.plains) out[at] = B.wild_carrots
+      } else if ((p -= NATURE.wildCarrots) < NATURE.wildPotatoes) {
+        if (biome === BIOME.plains) out[at] = B.wild_potatoes
+      }
+    }
+}
+
 /** A dry, open land column near (x0, z0) to spawn on. */
-export const findSpawn = (seed: number, x0 = 0, z0 = 0) => {
+export const findSpawn = (seed: number, x0 = 0, z0 = 0, gen = 1) => {
   for (let r = 0; r <= 512; r += 4) {
     const steps = r === 0 ? 1 : Math.ceil((2 * Math.PI * r) / 4)
     for (let s = 0; s < steps; s++) {
@@ -468,8 +1003,149 @@ export const findSpawn = (seed: number, x0 = 0, z0 = 0) => {
       const b = biomeAt(seed, x, z)
       if (b === BIOME.ocean || b === BIOME.peaks) continue
       if (isCarved(seed, x, h, z, h) || isCarved(seed, x, h - 1, z, h)) continue
+      // never inside a structure (version 2)
+      if (gen >= 2 && nearStructure(seed, x, z, 1)) continue
       return { x: x + 0.5, y: h + 1, z: z + 0.5 }
     }
   }
   return { x: x0 + 0.5, y: terrainHeight(seed, x0, z0) + 1, z: z0 + 0.5 }
+}
+
+// ------------------------------------------------------------ generation version 3: villages
+
+const villageCache = new Map<string, Village | null>()
+/** the village of cell (gx, gz) (version 3), or null; cached */
+export const villageInCell = (seed: number, gx: number, gz: number): Village | null => {
+  const key = `${seed}:${gx}:${gz}`
+  const hit = villageCache.get(key)
+  if (hit !== undefined) return hit
+  const c = ctx(seed)
+  // never in the Cinderlands' band
+  const v = isCinder(gx * VILLAGE_CELL) || isCinder((gx + 1) * VILLAGE_CELL - 1) || isDrift((gz + 1) * VILLAGE_CELL - 1)
+    ? null
+    : planVillage(
+        {
+          si: c.si,
+          height: (x, z) => terrainHeight(seed, x, z),
+          biome: (x, z) => BIOME_NAMES[biomeAt(seed, x, z, 2)],
+          dry: (x, z) => {
+            const h = terrainHeight(seed, x, z)
+            return h > SEA_LEVEL && !isCarved(seed, x, h, z, h)
+          }
+        },
+        gx,
+        gz
+      )
+  if (villageCache.size > 256) villageCache.clear()
+  villageCache.set(key, v)
+  return v
+}
+/** the village whose cell holds (x, z) (version 3), or null */
+export const villageAt = (seed: number, x: number, z: number) => villageInCell(seed, Math.floor(x / VILLAGE_CELL), Math.floor(z / VILLAGE_CELL))
+/** is (x, z) near a village building or path? */
+const nearVillage = (seed: number, x: number, z: number, margin: number) => {
+  const v = villageAt(seed, x, z)
+  return !!v && nearVillagePart(v, x, z, margin)
+}
+
+/** gravel paths (on the ground as it lies), then the buildings, each on its own levelled floor */
+const placeVillage = (out: Uint16Array, seed: number, cx: number, cz: number) => {
+  const ox = cx * CHUNK
+  const oz = cz * CHUNK
+  const v = villageAt(seed, ox, oz)
+  if (!v) return
+  if (ox + CHUNK <= v.x - VILLAGE_RADIUS || ox > v.x + VILLAGE_RADIUS || oz + CHUNK <= v.z - VILLAGE_RADIUS || oz > v.z + VILLAGE_RADIUS) return
+  for (let lz = 0; lz < CHUNK; lz++)
+    for (let lx = 0; lx < CHUNK; lx++) {
+      if (!onPath(v, ox + lx, oz + lz)) continue
+      const h = terrainHeight(seed, ox + lx, oz + lz)
+      const top = out[index(lx, h, lz)]
+      if (top === B.air || top === B.water || h + 1 >= HEIGHT) continue
+      out[index(lx, h, lz)] = B.gravel
+      if (!SOLID[out[index(lx, h + 1, lz)]]) out[index(lx, h + 1, lz)] = B.air
+    }
+  const floor: number[] = []
+  for (const p of v.parts) {
+    floor.length = 0
+    buildPart(
+      v,
+      p,
+      (x, y, z, id) => {
+        const lx = x - ox
+        const lz = z - oz
+        if (lx < 0 || lx >= CHUNK || lz < 0 || lz >= CHUNK || y < 1 || y >= HEIGHT || id < 0) return
+        out[index(lx, y, lz)] = id
+      },
+      floor
+    )
+    const base = partFoundation(v, p)
+    for (let k = 0; k < floor.length; k += 2) {
+      const lx = floor[k] - ox
+      const lz = floor[k + 1] - oz
+      if (lx < 0 || lx >= CHUNK || lz < 0 || lz >= CHUNK) continue
+      const h = terrainHeight(seed, floor[k], floor[k + 1])
+      for (let y = p.y - 2; y > h && y > 0; y--) out[index(lx, y, lz)] = base
+    }
+  }
+}
+
+// ------------------------------------------------------------ generation version 4: archaeology
+
+const DIG_BIOMES = new Set<number>([BIOME.desert, BIOME.beach, BIOME.plains, BIOME.meadow, BIOME.canyon, BIOME.forest, BIOME.autumn_forest])
+/**
+ * (version 4) Now and then a dig site: a small patch of gravel (or the sand as it is) over the land
+ * with a few disturbed blocks in it; under desert shrines and round wells, a few disturbed sand blocks.
+ * Its own random stream, after everything else.
+ */
+const placeDigs = (out: Uint16Array, seed: number, cx: number, cz: number) => {
+  const c = ctx(seed)
+  const r = rng(hash3(c.si, cx, cz, 9900))
+  const ox = cx * CHUNK
+  const oz = cz * CHUNK
+  const topAt = (lx: number, lz: number) => {
+    for (let y = HEIGHT - 2; y > 1; y--) {
+      const id = out[index(lx, y, lz)]
+      if (id !== B.air && SOLID[id]) return y
+      if (id !== B.air && !SOLID[id] && id !== B.short_grass) return -1
+    }
+    return -1
+  }
+  if (r() < 0.07) {
+    const lx0 = 5 + Math.floor(r() * 6)
+    const lz0 = 5 + Math.floor(r() * 6)
+    const biome = biomeAt(seed, ox + lx0, oz + lz0, 2)
+    if (DIG_BIOMES.has(biome)) {
+      for (let dx = -2; dx <= 2; dx++)
+        for (let dz = -2; dz <= 2; dz++) {
+          if (Math.abs(dx) + Math.abs(dz) > 3) continue
+          const lx = lx0 + dx
+          const lz = lz0 + dz
+          const y = topAt(lx, lz)
+          if (y < SEA_LEVEL) continue
+          const top = out[index(lx, y, lz)]
+          const sandy = top === B.sand || top === B.red_sand
+          if (!sandy && top !== B.grass_block && top !== B.dirt && top !== B.snowy_grass) continue
+          if (out[index(lx, y + 1, lz)] === B.short_grass) out[index(lx, y + 1, lz)] = B.air
+          const roll = r()
+          if (sandy) out[index(lx, roll < 0.35 ? y : y - 1, lz)] = roll < 0.6 ? B.disturbed_sand : top
+          else {
+            out[index(lx, y, lz)] = B.gravel
+            if (roll < 0.4) out[index(lx, y - 1, lz)] = B.disturbed_gravel
+          }
+        }
+    }
+  }
+  for (const st of chunkStructures(seed, cx, cz)) {
+    if (st.kind !== 'shrine' && st.kind !== 'well') continue
+    for (let k = 0; k < 4; k++) {
+      const lx = st.x - ox + Math.floor(r() * 7) - 3
+      const lz = st.z - oz + Math.floor(r() * 7) - 3
+      if (lx < 0 || lx >= CHUNK || lz < 0 || lz >= CHUNK) continue
+      for (let y = st.y - 1; y > st.y - 5 && y > 1; y--)
+        if (out[index(lx, y, lz)] === B.sand || out[index(lx, y, lz)] === B.sandstone) {
+          out[index(lx, y, lz)] = B.disturbed_sand
+          break
+        }
+    }
+  }
 }

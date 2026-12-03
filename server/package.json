@@ -7,11 +7,14 @@
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "build": "tsc",
-    "start": "node build/index.js"
+    "start": "node build/index.js",
+    "coverage": "tsx scripts/coverage.ts",
+    "simbench": "tsx scripts/simbench.ts"
   },
   "dependencies": {
     "@colyseus/schema": "^5.0.52",
-    "colyseus": "^0.18.12"
+    "colyseus": "^0.18.12",
+    "mongodb": "^6.22.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

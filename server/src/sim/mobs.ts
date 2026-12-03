@@ -4,30 +4,91 @@
  * three.js. Block coordinates follow Minecraft: block (x, y, z) fills
  * [x, x+1) etc., so a mob standing on block g has its feet at y = g + 1.
  *
- * Mobs: zombie, skeleton, creeper (hostile), cow, pig, sheep (passive).
- * Hostiles spawn in darkness (night on the surface, caves at any time, never
- * near torches); zombies and skeletons burn in daylight.
+ * What each mob is and does comes from content/data/mobs.ts: its behaviour (ai), where it spawns
+ * (monsters in darkness - night on the surface, caves at any time, never near bright light - by
+ * biome; animals by day on their ground, in herds), what breeds it, tames it, what it lays or grows.
+ *
+ * Animals fed their food fall in love and find a partner: a baby comes along that grows up in 10
+ * minutes. Animals follow a player holding their food. Wolves are tamed with bones: a tamed wolf
+ * follows its owner (and jumps to them when far), sits / stands on a right-click, fights what its
+ * owner fights. Shears take a sheep's wool (it grows back); chickens lay eggs; a big gloop dies into
+ * two small ones. Fed, bred and tamed animals never despawn and are saved with the world (toJSON).
  */
-import { B, LIQUID } from './blocks.ts'
-import { EYE_HEIGHT } from './constants.ts'
+import { BALANCE } from './content/data/balance.ts'
+import { B, BLOCK_DEFS, LEAVES, LIGHT_EMIT, LIQUID } from './blocks.ts'
+import { EFFECT_REGISTRY, ITEM_REGISTRY, LOOT_REGISTRY, MOB_DATA, rollLoot, type MobAI, type MobSpawn } from './content/index.ts'
+import { DAY_LENGTH, EYE_HEIGHT } from './constants.ts'
+import { BIOME_NAMES, biomeAt, villageAt } from './worldgen.ts'
+import { houseSpots } from './villages.ts'
+import { KIND_CODE, SHAPE_KIND } from './shapes.ts'
+import { DRIFT_X0, DRIFT_Z0, crystalSpots, isDrift } from './drift.ts'
+import { RAIL_BASE, RAIL_ENDS, RAIL_RISE, RAIL_SHAPE, isRail, railToward } from './rails.ts'
+import { JOB_OF, PEDDLER_TRADES, hasTraded, loadTown, newTown, restock, saveTown, type Town, type TownSave } from './townsfolk.ts'
+import { XP_ORB, splitOrbs } from './xp.ts'
+import { effectLevel, tickSeconds, type Effects } from './effects.ts'
 
-/** what the simulation needs from the world (VoxelWorld provides it) */
+/** what the simulation needs from the world (VoxelWorld provides it); seed: biomes for spawning */
 export type SimWorld = {
   getBlock(x: number, y: number, z: number): number
   isSolid(x: number, y: number, z: number): boolean
   groundY(x: number, z: number, fromY: number): number
   topY(x: number, z: number): number
   skyExposed(x: number, y: number, z: number): boolean
+  seed?: number
+  /** world generation version (2: the finer biomes; 3: villages); missing = 1 */
+  genVersion?: number
 }
 
 export const MobType = {
   zombie: 0,
   skeleton: 1,
-  creeper: 2,
+  boomer: 2,
   cow: 3,
   pig: 4,
-  sheep: 5
+  sheep: 5,
+  chicken: 6,
+  deer: 7,
+  wolf: 8,
+  spider: 9,
+  gloop: 10,
+  small_gloop: 11,
+  mummy: 12,
+  frost_skeleton: 13,
+  // content phase 9
+  cinderwisp: 14,
+  wailer: 15,
+  ember_gloop: 16,
+  small_ember_gloop: 17,
+  ashen_husk: 18,
+  // content phase 10
+  townsfolk: 19,
+  hollow: 20,
+  marauder: 21,
+  brute: 22,
+  hexer: 23,
+  hag: 24,
+  tusker: 25,
+  peddler: 26,
+  // content phase 11
+  cart: 27,
+  chest_cart: 28,
+  funnel_cart: 29,
+  // content phase 12
+  voidstalker: 30,
+  void_wyrm: 31,
+  ashen_revenant: 32
 } as const
+/** bosses: never despawn; their health shows in a bar */
+const BOSSES = new Set<number>([31, 32])
+/** what goes after townsfolk (zombie kinds turn them hollow), and what townsfolk run from */
+const HUNTERS = new Set<number>([0, 12, 20, 21, 22, 23, 25])
+const ZOMBIES = new Set<number>([0, 12, 20])
+const TOWNSFOLK = new Set<number>([19, 26])
+const THREATS = new Set<number>([0, 12, 20, 21, 22, 23, 24, 25])
+/** at most this many townsfolk per world (saved with it) */
+export const TOWN_LIMIT = BALANCE.creatures.townsfolk
+/** the Cinderlands' regions: only their own creatures spawn there */
+const CINDER_BIOMES = new Set(['cinder_wastes', 'charwood', 'ash_dunes'])
 export type MobTypeId = (typeof MobType)[keyof typeof MobType]
 
 export type MobDef = {
@@ -40,27 +101,63 @@ export type MobDef = {
   height: number
   /** melee damage (half hearts) */
   attack: number
-  /** burns in daylight */
   undead: boolean
+  ai: MobAI
+  /** burns in daylight */
+  burns: boolean
+  spawn?: MobSpawn
+  breed: Set<string>
+  tame?: { item: string; chance: number }
+  splits?: { type: number; count: number }
+  lays?: { item: string; seconds: number }
+  shear?: { item: string; min: number; max: number; regrow: number }
+  /** what its loot table can drop (for display; kill() rolls the table) */
   drops: { id: string; min: number; max: number }[]
+  fireproof: boolean
+  neutral: boolean
+  flight?: { hover: number; damage: number; every: number; volley: number; big?: boolean; range: number; fx?: string }
+  /** one of a raid */
+  raider: boolean
 }
 
-export const MOB_DEFS: Record<MobTypeId, MobDef> = {
-  [MobType.zombie]: { name: 'Zombie', hostile: true, health: 20, speed: 3, width: 0.6, height: 1.95, attack: 3, undead: true, drops: [{ id: 'rotten_flesh', min: 0, max: 2 }] },
-  [MobType.skeleton]: { name: 'Skeleton', hostile: true, health: 20, speed: 3.2, width: 0.6, height: 1.99, attack: 2, undead: true, drops: [{ id: 'bone', min: 0, max: 2 }] },
-  [MobType.creeper]: { name: 'Creeper', hostile: true, health: 20, speed: 3.3, width: 0.6, height: 1.7, attack: 0, undead: false, drops: [{ id: 'gunpowder', min: 0, max: 2 }] },
-  [MobType.cow]: { name: 'Cow', hostile: false, health: 10, speed: 2, width: 0.9, height: 1.4, attack: 0, undead: false, drops: [{ id: 'beef', min: 1, max: 3 }] },
-  [MobType.pig]: { name: 'Pig', hostile: false, health: 10, speed: 2.2, width: 0.9, height: 0.9, attack: 0, undead: false, drops: [{ id: 'porkchop', min: 1, max: 3 }] },
-  [MobType.sheep]: { name: 'Sheep', hostile: false, health: 8, speed: 2.2, width: 0.9, height: 1.3, attack: 0, undead: false, drops: [{ id: 'mutton', min: 1, max: 2 }] }
-}
+/** mob stats and behaviour (content/data/mobs.ts) */
+export const MOB_DEFS = Object.fromEntries(
+  MOB_DATA.filter(Boolean).map(m => [
+    m.type,
+    {
+      name: m.name,
+      hostile: m.hostile,
+      health: m.health,
+      speed: m.speed,
+      width: m.width,
+      height: m.height,
+      attack: m.attack,
+      undead: m.undead,
+      ai: m.ai,
+      burns: m.burns ?? m.undead,
+      spawn: m.spawn,
+      breed: new Set(m.breed ?? []),
+      tame: m.tame,
+      splits: m.splits,
+      lays: m.lays,
+      shear: m.shear,
+      drops: (LOOT_REGISTRY.get(m.loot)?.entries ?? []).map(e => ({ id: e.item, min: e.min ?? 1, max: e.max ?? e.min ?? 1 })),
+      fireproof: !!m.fireproof,
+      neutral: !!m.neutral,
+      flight: m.flight,
+      raider: !!m.raider
+    } satisfies MobDef
+  ])
+) as Record<MobTypeId, MobDef>
 
-/** melee damage by held item id (Java 1.9+ values); anything else is a fist */
-export const WEAPON_DAMAGE: Record<string, number> = {
-  wooden_sword: 4, stone_sword: 5, iron_sword: 6, diamond_sword: 7,
-  wooden_axe: 7, stone_axe: 9, iron_axe: 9, diamond_axe: 9,
-  wooden_pickaxe: 2, stone_pickaxe: 3, iron_pickaxe: 4, diamond_pickaxe: 5,
-  wooden_shovel: 2.5, stone_shovel: 3.5, iron_shovel: 4.5, diamond_shovel: 5.5
-}
+/** who can spawn where: monsters in the dark, animals by day */
+const SPAWN_DARK = MOB_DATA.filter(m => m?.spawn?.dark).map(m => ({ type: m.type as MobTypeId, spawn: m.spawn! }))
+const SPAWN_DAY = MOB_DATA.filter(m => m?.spawn && !m.spawn.dark).map(m => ({ type: m.type as MobTypeId, spawn: m.spawn! }))
+
+/** melee damage by held item id (tool data, Java 1.9+ values); anything else is a fist */
+export const WEAPON_DAMAGE: Record<string, number> = Object.fromEntries(
+  [...ITEM_REGISTRY.values()].filter(i => i.attack !== undefined).map(i => [i.id, i.attack!])
+)
 export const weaponDamage = (itemId: string | null | undefined) =>
   (itemId && WEAPON_DAMAGE[itemId]) || 1
 
@@ -81,10 +178,68 @@ export type Mob = {
   attackCd: number
   fuse: number
   hurtAt: number
+  /** the hit that started the current invulnerability (a harder hit in it does the difference) */
+  lastDamage: number
   burning: boolean
   burnTimer: number
+  /** set alight (Ember, Kindle) until this time */
+  fireUntil: number
+  /** the last player (or a tamed wolf's owner) who hurt it, and when: the kill's experience goes to them */
+  lastBy: string
+  lastByAt: number
+  /** Plunder level of the weapon that last hit it (more drops) */
+  plunder: number
+  /** status effects from splash potions (poison, withering, regeneration, sluggishness) */
+  fx?: Effects
+  /** seconds to the next poison / withering / regeneration tick */
+  fxTimer?: number
   bornAt: number
+  /** below 0: a baby, that many seconds from growing up */
+  age: number
+  /** seconds left in love (fed: looking for a partner) */
+  love: number
+  /** seconds before it can breed again */
+  breedCd: number
+  /** tamed: its owner's key */
+  owner: string | null
+  sitting: boolean
+  /** shorn: seconds until its wool is back (0 = woolly) */
+  sheared: number
+  /** seconds to its next egg */
+  layTimer: number
+  /** fed, bred or tamed: never despawns, saved with the world */
+  keep: boolean
+  /** wolves and spiders: seconds left being angry at `target` */
+  angry: number
+  /** seconds of hearts over it (just tamed) */
+  hearts: number
+  /** gloops and leaping spiders: the direction of the jump */
+  hopX: number
+  hopZ: number
+  /** content phase 10: townsfolk, hollow townsfolk and the peddler: their work and trades */
+  town?: Town
+  /** a patrol's captain (killing it brings an Ill Omen) */
+  captain?: boolean
+  /** one of raid `raid` (it heads for the village and never despawns while it lasts) */
+  raid?: number
+  /** a hag's next drink (sim time) */
+  drinkCd?: number
+  /** the mob type that last bit it (a zombie's victim may rise hollow) */
+  bitten?: number
+  /** a hollow townsperson being cured: seconds left */
+  curing?: number
+  /** townsfolk: seconds to the next look at their work */
+  think?: number
+  /** content phase 12: the Void Wyrm's flight: circling, diving at a player, climbing back */
+  wyrm?: { mode: 0 | 1 | 2; t: number; a: number; target: string | null }
+  /** content phase 11: a cart's motion, its rider (player id) and its container key ("c..." in the chest store) */
+  cart?: { vx: number; vy: number; vz: number; rider: string | null; key?: string }
 }
+
+/** what a single item carries besides its id and count (wear, enchantments, an anvil name) */
+export type ItemExtra = { damage?: number; ench?: Record<string, number>; name?: string; work?: number; trim?: string }
+/** a stack to drop: an id and count, maybe with its extras */
+export type ItemDrop = { id: string; count: number } & ItemExtra
 
 export type ItemEntity = {
   id: number
@@ -92,22 +247,102 @@ export type ItemEntity = {
   y: number
   z: number
   vy: number
+  /** item id (XP_ORB: an experience orb, count = its points) */
   item: string
   count: number
   bornAt: number
   pickupAt: number
+  /** a single item's wear, enchantments and name (kept when picked up again) */
+  extra?: ItemExtra
+  /** thrown out sideways (a dropper): blocks per second, slowing on the ground */
+  vx?: number
+  vz?: number
 }
 
-/** x, y, z = the player's eye (camera) position */
-export type SimPlayer = { id: string; x: number; y: number; z: number; dead: boolean }
+/** what hurt a player (armour enchantments reduce some kinds more) */
+export type HurtKind = 'melee' | 'arrow' | 'blast' | 'fire'
+/** experience orbs fly to a player this close */
+const ORB_PULL = 7
+
+/**
+ * x, y, z = the player's eye (camera) position; ry = the yaw they look at (sin ry, cos ry). key: who
+ * they are for good (an account; owners of tamed wolves); held: the item in their hand (animals follow
+ * their food).
+ */
+export type SimPlayer = { id: string; x: number; y: number; z: number; dead: boolean; ry?: number; key?: string; held?: string; hidden?: boolean; push?: [number, number] }
+
+/** what a right-click on a mob did with the held item: use one up, wear it, or nothing */
+export type MobUse = 'take' | 'wear' | 'none' | 'milk' | 'trade' | 'ride' | 'open' | null
+
+/**
+ * a saved mob (kept animals, townsfolk); tw: a townsperson's trades, cu: curing seconds left. The
+ * entry with t = -1 is the record of the villages townsfolk already moved into (vl).
+ */
+export type SavedMob = { t: number; x: number; y: number; z: number; ry: number; h: number; a: number; o: string | null; s: boolean; sh: number; tw?: TownSave; cu?: number; vl?: string[]; ck?: string; wd?: boolean }
+
+/** state bits sent to browsers (network state `flags`) */
+export const FLAG_BABY = 1
+export const FLAG_TAMED = 2
+export const FLAG_SITTING = 4
+export const FLAG_SHEARED = 8
+export const FLAG_LOVE = 16
+export const FLAG_ANGRY = 32
+/** content phase 10: a patrol's captain (a banner on its back); a hollow townsperson being cured (it shakes) */
+export const FLAG_CAPTAIN = 64
+export const FLAG_CURING = 128
+/** network state `v`: a townsperson's profession + 1 (low 4 bits) and level - 1 (above); 0 = none */
+export const mobVariant = (m: Mob) => (m.town && m.town.prof >= 0 ? (m.town.prof + 1) | ((m.town.level - 1) << 4) : 0)
+export const mobFlags = (m: Mob) =>
+  (m.age < 0 ? FLAG_BABY : 0) |
+  (m.owner ? FLAG_TAMED : 0) |
+  (m.sitting ? FLAG_SITTING : 0) |
+  (m.sheared > 0 ? FLAG_SHEARED : 0) |
+  (m.love > 0 || m.hearts > 0 ? FLAG_LOVE : 0) |
+  (m.angry > 0 ? FLAG_ANGRY : 0) |
+  (m.captain ? FLAG_CAPTAIN : 0) |
+  (m.curing ? FLAG_CURING : 0)
+
+/** a mob can be hurt again this long after a hit (Java: 10 ticks) */
+const MOB_IFRAMES = 0.5
+/** a baby grows up in this long; love lasts; then a pause before breeding again (Java: 5 min) */
+const BABY_SECONDS = BALANCE.creatures.babySeconds
+const LOVE_SECONDS = BALANCE.creatures.loveSeconds
+const BREED_COOLDOWN = BALANCE.creatures.breedCooldown
+/** at most this many kept (fed / bred / tamed) mobs per world */
+export const KEEP_LIMIT = BALANCE.creatures.keptAnimals
+/** a tamed wolf is tougher */
+const TAMED_HEALTH = 20
+/** animals notice a player holding their food this far away */
+const TEMPT_RANGE = 8
 
 export type SimEvents = {
-  onHurt(playerId: string, amount: number, x: number, z: number): void
-  /** creeper explosion: blocks to remove (caller applies them to the world) */
+  onHurt(playerId: string, amount: number, x: number, z: number, kind?: HurtKind, mobId?: number): void
+  /** a boomer burst: blocks to remove (caller applies them to the world) */
   onExplosion(x: number, y: number, z: number, blocks: { x: number; y: number; z: number; type: number }[]): void
-  onPickup(playerId: string, item: string, count: number): void
-  onArrow(fx: number, fy: number, fz: number, tx: number, ty: number, tz: number): void
+  /** a player touches an item entity (or an experience orb): returns how many they took (inventory room) */
+  onPickup(playerId: string, item: string, count: number, extra?: ItemExtra): number
+  /** content phase 9: a fireball flies from (fx..) to (tx..) in t s (big: a wailer's, it bursts) */
+  onFireball?(fx: number, fy: number, fz: number, tx: number, ty: number, tz: number, t: number, big: boolean): void
+  /** a player gets a lasting effect from the world (a wailer's wail: darkness; level: amplifier, -1 = one more than now) */
+  onEffect?(playerId: string, effect: string, seconds: number, level?: number): void
+  /** content phase 10: something to see and hear: fangs (a hexer's, at x y z), drink (a hag), cure / cured, work (found work), convert (risen hollow), horn (a raid comes), victory, peddler */
+  onSpell?(kind: string, x: number, y: number, z: number): void
+  /** content phase 11: a player got onto a cart (mobId) or off it (null) */
+  onRide?(playerId: string, mobId: number | null): void
+  /** content phase 12: the Void Wyrm fell (the exit gate rises) */
+  onWyrmDead?(x: number, y: number, z: number): void
+  /** a cart with a chest or funnel broke: its container (key) spills */
+  onCartGone?(key: string, x: number, y: number, z: number): void
+  /** a hag's potion flies (t s; colour of its effect) */
+  onThrow?(fx: number, fy: number, fz: number, tx: number, ty: number, tz: number, t: number, color: string): void
+  /** an arrow flies (t = flight seconds; a player's arrow arcs) */
+  onArrow(fx: number, fy: number, fz: number, tx: number, ty: number, tz: number, t?: number): void
 }
+
+/** a player's arrow on its way: lands at `at` (hits the mob if it is still there, else drops) */
+type Shot = { at: number; mobId: number; damage: number; x: number; y: number; z: number; fromX: number; fromZ: number; by: string; drop: boolean; fire: boolean; knock: number }
+/** a player's bow enchantments on a shot: Kindle (burning arrow), Thrust (knockback blocks) */
+export type ShotExtra = { fire?: boolean; knock?: number }
 
 export type SimOptions = {
   maxHostile: number
@@ -116,12 +351,29 @@ export type SimOptions = {
   random?: () => number
 }
 
-const DEFAULTS: SimOptions = { maxHostile: 12, maxPassive: 16, despawnDistance: 72 }
+const DEFAULTS: SimOptions = { maxHostile: BALANCE.creatures.maxHostile, maxPassive: BALANCE.creatures.maxPassive, despawnDistance: BALANCE.creatures.despawnDistance }
 
 const GRAVITY = 25
 const ITEM_LIFETIME = 300 // Java: 5 minutes
-const CREEPER_FUSE = 1.5
-const CREEPER_RADIUS = 3
+const BOOMER_FUSE = 1.5
+const BOOMER_RADIUS = 3
+
+/** a raid on a village: waves of raiders, one after another */
+export type Raid = { id: number; village: string; x: number; z: number; level: number; wave: number; waves: number; state: 'wait' | 'fight' | 'won' | 'lost'; timer: number; idle: number; raiders: number[]; total: number }
+/** what a player near a raid sees */
+export type RaidInfo = { wave: number; waves: number; left: number; state: Raid['state'] }
+/** each wave: [mob type, how many] (marauder 21, brute 22, hexer 23, hag 24, tusker 25) */
+const WAVES: [number, number][][] = [
+  [[21, 3], [22, 1]],
+  [[21, 3], [22, 2], [24, 1]],
+  [[21, 3], [22, 2], [23, 1], [25, 1]],
+  [[21, 4], [22, 3], [24, 1], [25, 1]],
+  [[21, 4], [22, 3], [23, 1], [24, 1], [25, 1]],
+  [[21, 5], [22, 3], [23, 2], [24, 1], [25, 1]],
+  [[21, 5], [22, 4], [23, 2], [24, 2], [25, 2]]
+]
+/** where patrols roam */
+const PATROL_BIOMES = new Set(['plains', 'meadow', 'desert', 'snowy', 'forest', 'autumn_forest', 'mountains', 'canyon'])
 
 export class MobSim {
   constructor(world: SimWorld, events: SimEvents, options: Partial<SimOptions> = {}) {
@@ -141,7 +393,23 @@ export class MobSim {
   isDay = true
   private nextId = 1
   private spawnTimer = 0
-  private arrows: { at: number; playerId: string; amount: number; x: number; z: number }[] = []
+  private arrows: { at: number; playerId: string; amount: number; x: number; z: number; kind?: HurtKind; mobId?: number; tx?: number; ty?: number; tz?: number; effect?: string; fx?: string }[] = []
+  /** fireballs about to leave their flyer (a volley goes one after another) */
+  private launches: { at: number; mobId: number; targetId: string; damage: number; big: boolean; fx?: string }[] = []
+  private shots: Shot[] = []
+  /** what each player last fought (player key -> mob id): their tamed wolves go for it */
+  private foes = new Map<string, number>()
+  /** villages townsfolk already moved into (ids) */
+  populated = new Set<string>()
+  raids: Raid[] = []
+  private nextRaid = 1
+  private townTimer = 0
+  private patrolTimer = 360
+  private peddlerTimer = 300
+  // a mob's move this tick (no allocation)
+  private mx = 0
+  private mz = 0
+  private sp = 1
 
   // ------------------------------------------------------------ public
 
@@ -157,6 +425,16 @@ export class MobSim {
       this.despawnFar(players)
     }
 
+    // townsfolk move into villages players come to; now and then a patrol or the peddler
+    this.townTimer -= dt
+    if (this.townTimer <= 0) {
+      this.townTimer = 2
+      this.populate(alive)
+      this.visitors(alive)
+      this.driftWatch(alive)
+    }
+    if (this.raids.length) this.tickRaids(dt, alive)
+
     for (const mob of this.mobs.values()) this.tickMob(mob, dt, alive)
     this.tickItems(dt, alive)
 
@@ -164,38 +442,271 @@ export class MobSim {
       const a = this.arrows[i]
       if (this.time >= a.at) {
         this.arrows.splice(i, 1)
+        if (a.kind === 'blast' && a.tx !== undefined) {
+          // a big fireball bursts: everyone close to where it lands
+          for (const q of alive) {
+            const d = Math.hypot(q.x - a.tx, q.y - EYE_HEIGHT + 0.9 - a.ty!, q.z - a.tz!)
+            if (d < 3.5) {
+              this.events.onHurt(q.id, Math.round(a.amount * (1 - d / 3.5)), a.tx, a.tz!, a.fx ? 'blast' : 'fire', a.mobId)
+              // a withering bolt withers
+              if (a.fx) this.events.onEffect?.(q.id, a.fx, 8)
+            }
+          }
+          continue
+        }
         const p = alive.find(p => p.id === a.playerId)
-        if (p) this.events.onHurt(p.id, a.amount, a.x, a.z)
+        // a fireball (fangs, a hag's potion) misses a player who stepped aside
+        if (!p || (a.tx !== undefined && Math.hypot(p.x - a.tx, p.z - a.tz!) >= 1.8)) continue
+        if (a.effect) this.events.onEffect?.(p.id, a.effect, a.amount)
+        else this.events.onHurt(p.id, a.amount, a.x, a.z, a.kind ?? 'arrow', a.mobId)
       }
+    }
+
+    for (let i = this.launches.length - 1; i >= 0; i--) {
+      const l = this.launches[i]
+      if (this.time < l.at) continue
+      this.launches.splice(i, 1)
+      const mob = this.mobs.get(l.mobId)
+      const p = alive.find(p => p.id === l.targetId)
+      if (!mob || !p) continue
+      const def = MOB_DEFS[mob.type]
+      const fy = mob.y + def.height * 0.5
+      const ty = p.y - 0.6
+      const d = Math.hypot(p.x - mob.x, ty - fy, p.z - mob.z)
+      const t = d / (l.big ? 11 : 15)
+      this.events.onFireball?.(mob.x, fy, mob.z, p.x, ty, p.z, t, l.big)
+      this.arrows.push({ at: this.time + t, playerId: p.id, amount: l.damage, x: mob.x, z: mob.z, kind: l.big ? 'blast' : 'fire', mobId: mob.id, tx: p.x, ty, tz: p.z, fx: l.fx })
+      // a wailer's wail darkens the eyes of everyone near
+      if (l.big && !l.fx && mob.type === MobType.wailer) for (const q of alive) if (dist2(q, mob) < 20 * 20) this.events.onEffect?.(q.id, 'darkness', 5)
+    }
+
+    for (let i = this.shots.length - 1; i >= 0; i--) {
+      const s = this.shots[i]
+      if (this.time < s.at) continue
+      this.shots.splice(i, 1)
+      const mob = s.mobId >= 0 ? this.mobs.get(s.mobId) : undefined
+      // it flew for a while: the mob must still be about where it was aimed
+      if (mob && Math.abs(mob.x - s.x) < 1.5 && Math.abs(mob.z - s.z) < 1.5) {
+        if (s.fire) mob.fireUntil = Math.max(mob.fireUntil, this.time + 5)
+        this.hurtMob(mob, s.damage, s.by, mob.x - s.fromX, mob.z - s.fromZ, s.knock)
+      } else if (s.drop) this.spawnItems(s.x, s.y, s.z, [{ id: 'arrow', count: 1 }], 0.2)
     }
   }
 
-  /** A player hits a mob. Returns false when out of reach or unknown. */
-  attack(player: SimPlayer, mobId: number, damage: number) {
+  /**
+   * A player hits a mob (damage after the swing's strength). Returns false when out of reach,
+   * unknown, the player's own pet, or the mob shrugged it off (still invulnerable from a harder hit).
+   */
+  attack(player: SimPlayer, mobId: number, damage: number, knock = 1, extra?: { plunder?: number; fire?: number }) {
     const mob = this.mobs.get(mobId)
     if (!mob || player.dead) return false
+    const key = player.key ?? player.id
+    if (mob.owner === key) return false
     const dx = mob.x - player.x
     const dz = mob.z - player.z
     const dy = mob.y + MOB_DEFS[mob.type].height / 2 - player.y
-    if (dx * dx + dz * dz + dy * dy > 5 * 5) return false
-    mob.health -= Math.max(0, damage)
-    mob.hurtAt = this.time
-    const len = Math.hypot(dx, dz) || 1
-    this.moveTo(mob, mob.x + (dx / len) * 0.8, mob.z + (dz / len) * 0.8, true)
+    const reach = 5 + MOB_DEFS[mob.type].width / 2
+    if (dx * dx + dz * dz + dy * dy > reach * reach) return false
+    const plunderBefore = mob.plunder
+    mob.plunder = extra?.plunder ?? 0
+    if (extra?.fire) mob.fireUntil = Math.max(mob.fireUntil, this.time + extra.fire)
+    const hit = this.hurtMob(mob, damage, player.id, dx, dz, 0.8 * knock)
+    if (!hit) mob.plunder = plunderBefore
+    // the player's wolves join in
+    if (hit && this.mobs.has(mobId)) this.foes.set(key, mobId)
+    return hit
+  }
+
+  /**
+   * Hurt a mob from a direction (knocked `knock` blocks away). Within half a second of a hit only a
+   * harder one counts, and only by the difference (Java). Wolves call their pack; spiders get angry.
+   */
+  hurtMob(mob: Mob, damage: number, by: string, dirX: number, dirZ: number, knock: number) {
+    if (damage <= 0) return false
+    let amount = damage
+    if (this.time - mob.hurtAt < MOB_IFRAMES) {
+      if (damage <= mob.lastDamage) return false
+      amount = damage - mob.lastDamage
+    } else mob.hurtAt = this.time
+    mob.lastDamage = damage
+    mob.health -= amount
+    mob.sitting = false
+    if (by) {
+      mob.lastBy = by
+      mob.lastByAt = this.time
+    }
+    const len = Math.hypot(dirX, dirZ) || 1
     const def = MOB_DEFS[mob.type]
-    mob.target = player.id
-    if (!def.hostile) mob.fleeTimer = 4
+    if (knock > 0 && def.ai !== 'cart' && !BOSSES.has(mob.type)) this.moveTo(mob, mob.x + (dirX / len) * knock, mob.z + (dirZ / len) * knock, true)
+    // a voidstalker hit blinks away (and comes back for whoever hit it)
+    if (mob.type === MobType.voidstalker && mob.health - amount > 0 && this.random() < 0.7) this.blink(mob)
+    if (!mob.owner) mob.target = by
+    if (def.ai === 'passive' || def.ai === 'townsfolk') mob.fleeTimer = 4
+    if (def.ai === 'spider') mob.angry = 30
+    // a neutral one hit: it and its kind close by turn on the attacker
+    if (def.neutral && by) {
+      mob.angry = 40
+      for (const o of this.mobs.values()) if (o.type === mob.type && dist2(o, mob) < 16 * 16) {
+        o.angry = 40
+        o.target = by
+      }
+    }
+    if (def.ai === 'wolf' && !mob.owner) {
+      // the whole pack nearby turns on whoever hit one of them
+      for (const w of this.mobs.values())
+        if (w.type === mob.type && !w.owner && dist2(w, mob) < 12 * 12) {
+          w.angry = 30
+          w.target = by
+        }
+    }
     if (mob.health <= 0) this.kill(mob)
     return true
   }
 
+  /**
+   * A right-click on a mob with the held item: shears shear, a taming item tames (by chance), food
+   * makes an animal fall in love (a baby grows faster), a tamed wolf's owner feeds it or makes it sit.
+   */
+  interact(player: SimPlayer, mobId: number, held: string | undefined): MobUse {
+    const mob = this.mobs.get(mobId)
+    if (!mob || player.dead) return null
+    const def = MOB_DEFS[mob.type]
+    const dx = mob.x - player.x
+    const dz = mob.z - player.z
+    const dy = mob.y + def.height / 2 - player.y
+    if (dx * dx + dz * dz + dy * dy > 5 * 5) return null
+    const key = player.key ?? player.id
+    // carts: get on (or off) a plain one; open one with a chest or a funnel
+    if (def.ai === 'cart' && mob.cart) {
+      if (mob.type !== MobType.cart) return 'open'
+      if (mob.cart.rider === player.id) {
+        mob.cart.rider = null
+        this.events.onRide?.(player.id, null)
+        return 'none'
+      }
+      if (mob.cart.rider) return null
+      for (const o of this.mobs.values()) if (o.cart?.rider === player.id) o.cart.rider = null
+      mob.cart.rider = player.id
+      this.events.onRide?.(player.id, mob.id)
+      return 'ride'
+    }
+    // townsfolk with work (and the peddler) trade; one without shakes its head
+    if (def.ai === 'townsfolk') {
+      if (mob.fleeTimer > 0) return null
+      if (mob.type === MobType.peddler || (mob.town && mob.town.prof >= 0)) {
+        mob.ry = Math.atan2(-dx, -dz)
+        return 'trade'
+      }
+      return 'none'
+    }
+    // a hollow townsperson weakened (a splash of Frailty) and given a gilded apple is cured in a while
+    if (mob.type === MobType.hollow && held === 'gilded_apple' && !mob.curing && mob.fx && effectLevel(mob.fx, 'weakness', this.time)) {
+      mob.curing = BALANCE.townsfolk.cureSeconds + this.random() * BALANCE.townsfolk.cureExtra
+      mob.keep = true
+      this.events.onSpell?.('cure', mob.x, mob.y + 1, mob.z)
+      return 'take'
+    }
+    // a bucket milks a grown cow
+    if (held === 'bucket' && mob.type === MobType.cow && mob.age >= 0) return 'milk'
+    if (held === 'shears' && def.shear && mob.sheared <= 0 && mob.age >= 0) {
+      mob.sheared = def.shear.regrow * (0.8 + this.random() * 0.4)
+      const n = def.shear.min + Math.floor(this.random() * (def.shear.max - def.shear.min + 1))
+      this.spawnItems(mob.x, mob.y + def.height * 0.7, mob.z, [{ id: def.shear.item, count: n }], 0.3)
+      return 'wear'
+    }
+    if (mob.owner) {
+      if (mob.owner !== key) return null
+      if (held && def.breed.has(held)) {
+        if (mob.health < TAMED_HEALTH) {
+          mob.health = Math.min(TAMED_HEALTH, mob.health + 4)
+          return 'take'
+        }
+        return this.feed(mob) ? 'take' : null
+      }
+      mob.sitting = !mob.sitting
+      mob.target = null
+      return 'none'
+    }
+    if (def.tame && held === def.tame.item && mob.angry <= 0) {
+      if (this.keptCount() >= KEEP_LIMIT) return null
+      if (this.random() < def.tame.chance) {
+        mob.owner = key
+        mob.keep = true
+        mob.sitting = true
+        mob.health = TAMED_HEALTH
+        mob.target = null
+        mob.hearts = 3
+      }
+      return 'take'
+    }
+    if (held && def.breed.has(held) && def.ai !== 'wolf') return this.feed(mob) ? 'take' : null
+    return null
+  }
+
+  /** food for an animal: a baby grows faster, an adult falls in love (not again too soon) */
+  private feed(mob: Mob) {
+    const keep = mob.keep || this.keptCount() < KEEP_LIMIT
+    if (mob.age < 0) {
+      mob.age *= 0.9
+      mob.keep = keep
+      return true
+    }
+    if (mob.love > 0 || mob.breedCd > 0) return false
+    mob.love = LOVE_SECONDS
+    mob.keep = keep
+    return true
+  }
+
+  /** kept animals (townsfolk have their own limit) */
+  private keptCount() {
+    let n = 0
+    for (const m of this.mobs.values()) if (m.keep && !m.town && !m.cart) n++
+    return n
+  }
+
+  private townCount() {
+    let n = 0
+    for (const m of this.mobs.values()) if (m.town && m.keep) n++
+    return n
+  }
+
+  /** every mob's box (arrow tests); babies are half size */
+  *boxes() {
+    for (const m of this.mobs.values()) {
+      const d = MOB_DEFS[m.type]
+      const s = m.age < 0 ? 0.5 : 1
+      yield { id: m.id, x: m.x, y: m.y, z: m.z, w: d.width * s, h: d.height * s }
+    }
+  }
+
+  /** a player's arrow, traced already: it shows at once and lands after its flight time */
+  shoot(by: SimPlayer, fx: number, fy: number, fz: number, hit: { hit: string; x: number; y: number; z: number; t: number; mobId: number }, damage: number, extra?: ShotExtra & { keep?: boolean }) {
+    this.events.onArrow(fx, fy, fz, hit.x, hit.y, hit.z, hit.t)
+    if (this.shots.length >= 64) this.shots.shift()
+    this.shots.push({
+      at: this.time + hit.t,
+      mobId: hit.mobId,
+      damage,
+      x: hit.x,
+      y: hit.y,
+      z: hit.z,
+      fromX: by.x,
+      fromZ: by.z,
+      by: by.id,
+      // an Endless Quiver arrow is not picked up again
+      drop: hit.hit === 'block' && !extra?.keep,
+      fire: !!extra?.fire,
+      knock: 0.5 + (extra?.knock ?? 0)
+    })
+  }
+
   /** Spawn item entities (block / mob drops, a dead player's inventory). */
-  spawnItems(x: number, y: number, z: number, stacks: { id: string; count: number }[], delay = 0.5) {
+  spawnItems(x: number, y: number, z: number, stacks: ItemDrop[], delay = 0.5) {
     for (const s of stacks) {
       if (!s || s.count <= 0) continue
       if (this.items.size >= 256) this.dropOldestItem()
       const a = this.random() * Math.PI * 2
-      this.items.set(this.nextId, {
+      const it: ItemEntity = {
         id: this.nextId++,
         x: x + Math.cos(a) * 0.2,
         y,
@@ -205,98 +716,49 @@ export class MobSim {
         count: s.count,
         bornAt: this.time,
         pickupAt: this.time + delay
+      }
+      if (s.damage || s.ench || s.name || s.work || s.trim) {
+        it.extra = {}
+        if (s.damage) it.extra.damage = s.damage
+        if (s.ench) it.extra.ench = { ...s.ench }
+        if (s.name) it.extra.name = s.name
+        if (s.work) it.extra.work = s.work
+        if (s.trim) it.extra.trim = s.trim
+      }
+      this.items.set(it.id, it)
+    }
+  }
+
+  /** experience orbs worth `amount` points in all (a few orbs, scattered a little) */
+  spawnOrbs(x: number, y: number, z: number, amount: number) {
+    if (amount < 1) return
+    for (const v of splitOrbs(amount)) {
+      if (this.items.size >= 256) this.dropOldestItem()
+      const a = this.random() * Math.PI * 2
+      const r = 0.2 + this.random() * 0.5
+      this.items.set(this.nextId, {
+        id: this.nextId++,
+        x: x + Math.cos(a) * r,
+        y: y + 0.2,
+        z: z + Math.sin(a) * r,
+        vy: 2 + this.random() * 2,
+        item: XP_ORB,
+        count: v,
+        bornAt: this.time,
+        pickupAt: this.time + 0.4
       })
     }
   }
 
-  private dropOldestItem() {
-    let oldest: ItemEntity | null = null
-    for (const it of this.items.values()) if (!oldest || it.bornAt < oldest.bornAt) oldest = it
-    if (oldest) this.items.delete(oldest.id)
-  }
-
-  // ------------------------------------------------------------ spawning
-
-  private countHostile() {
-    let n = 0
-    for (const m of this.mobs.values()) if (MOB_DEFS[m.type].hostile) n++
-    return n
-  }
-
-  private torchNear(x: number, y: number, z: number) {
-    for (let dy = -4; dy <= 4; dy++)
-      for (let dz = -6; dz <= 6; dz++)
-        for (let dx = -6; dx <= 6; dx++) if (this.world.getBlock(x + dx, y + dy, z + dz) === B.torch) return true
-    return false
-  }
-
-  /** a free 2-high cell with solid ground, not in liquid */
-  private standable(x: number, y: number, z: number) {
-    const w = this.world
-    if (!w.isSolid(x, y - 1, z)) return false
-    const below = w.getBlock(x, y - 1, z)
-    if (below === B.oak_leaves || below === B.birch_leaves || below === B.spruce_leaves || below === B.cactus || below === B.unloaded) return false
-    const a = w.getBlock(x, y, z)
-    const b = w.getBlock(x, y + 1, z)
-    return a === B.air && (b === B.air || b === B.torch)
-  }
-
-  private trySpawn(players: SimPlayer[]) {
-    if (players.length === 0) return
-    const hostile = this.countHostile()
-    const passive = this.mobs.size - hostile
-    const p = players[Math.floor(this.random() * players.length)]
-    const angle = this.random() * Math.PI * 2
-    const dist = 20 + this.random() * 20
-    const x = Math.floor(p.x + Math.cos(angle) * dist)
-    const z = Math.floor(p.z + Math.sin(angle) * dist)
-    const roll = this.random()
-
-    let spot: { y: number; dark: boolean } | null = null
-    // caves first: scan around the player's height for a dark, enclosed spot
-    if (roll < 0.5 && hostile < this.options.maxHostile) {
-      const py = Math.floor(p.y - EYE_HEIGHT)
-      for (let dy = 8; dy >= -16; dy--) {
-        const y = py + dy
-        if (y < 2) break
-        if (this.standable(x, y, z) && !this.world.skyExposed(x, y, z)) {
-          spot = { y, dark: true }
-          break
-        }
-      }
-    }
-    if (!spot) {
-      const top = this.world.topY(x, z)
-      if (top < 0) return
-      if (this.standable(x, top + 1, z)) spot = { y: top + 1, dark: !this.isDay }
-    }
-    if (!spot) return
-
-    for (const q of players) {
-      const dx = q.x - x
-      const dz = q.z - z
-      if (dx * dx + dz * dz < 16 * 16) return
-    }
-
-    let type: MobTypeId
-    if (spot.dark) {
-      if (hostile >= this.options.maxHostile) return
-      if (this.torchNear(x, spot.y, z)) return
-      const h = this.random()
-      type = h < 0.45 ? MobType.zombie : h < 0.8 ? MobType.skeleton : MobType.creeper
-    } else {
-      if (!this.isDay || passive >= this.options.maxPassive) return
-      if (this.world.getBlock(x, spot.y - 1, z) !== B.grass_block) return
-      const s = this.random()
-      type = s < 0.34 ? MobType.cow : s < 0.67 ? MobType.pig : MobType.sheep
-    }
+  /** a new mob at (x, y, z) (feet), full health */
+  spawnMob(type: MobTypeId, x: number, y: number, z: number): Mob {
     const def = MOB_DEFS[type]
-    this.mobs.set(this.nextId, {
+    const m: Mob = {
       id: this.nextId++,
       type,
-      x: x + 0.5,
-      y: spot.y,
-      z: z + 0.5,
+      x,
+      y,
+      z,
       ry: this.random() * Math.PI * 2,
       vy: 0,
       health: def.health,
@@ -308,15 +770,208 @@ export class MobSim {
       attackCd: 0,
       fuse: 0,
       hurtAt: -10,
+      lastDamage: 0,
       burning: false,
       burnTimer: 0,
-      bornAt: this.time
-    })
+      fireUntil: 0,
+      lastBy: '',
+      lastByAt: -1e9,
+      plunder: 0,
+      bornAt: this.time,
+      age: 0,
+      love: 0,
+      breedCd: 0,
+      owner: null,
+      sitting: false,
+      sheared: 0,
+      layTimer: def.lays ? def.lays.seconds * (0.5 + this.random()) : 0,
+      keep: false,
+      angry: 0,
+      hearts: 0,
+      hopX: 0,
+      hopZ: 0
+    }
+    // townsfolk start without work; a hollow one was once something; carts are kept, their containers keyed
+    if (def.ai === 'cart') {
+      m.cart = { vx: 0, vy: 0, vz: 0, rider: null }
+      if (type !== MobType.cart) m.cart.key = `c${Math.floor(this.random() * 2176782336).toString(36)}${(this.nextId).toString(36)}`
+      m.keep = true
+    } else if (def.ai === 'townsfolk') m.town = newTown()
+    else if (type === MobType.hollow) m.town = newTown(Math.floor(this.random() * 13))
+    this.mobs.set(m.id, m)
+    return m
+  }
+
+  /** kept mobs (fed, bred, tamed; townsfolk) for saving, then the villages record */
+  toJSON(): SavedMob[] {
+    const out: SavedMob[] = []
+    for (const m of this.mobs.values())
+      if (m.keep) {
+        const s: SavedMob = { t: m.type, x: m.x, y: m.y, z: m.z, ry: m.ry, h: m.health, a: m.age, o: m.owner, s: m.sitting, sh: m.sheared }
+        if (m.town) s.tw = saveTown(m.town)
+        if (m.curing) s.cu = m.curing
+        if (m.cart?.key) s.ck = m.cart.key
+        out.push(s)
+      }
+    if (this.populated.size || this.wyrmDefeated) out.push({ t: -1, x: 0, y: 0, z: 0, ry: 0, h: 0, a: 0, o: null, s: false, sh: 0, vl: [...this.populated], ...(this.wyrmDefeated ? { wd: true } : {}) })
+    return out
+  }
+
+  /** bring saved mobs back (anything odd in the data is left out) */
+  load(data: unknown) {
+    if (!Array.isArray(data)) return
+    for (const d of data as Partial<SavedMob>[])
+      if (d && d.t === -1) {
+        if (Array.isArray(d.vl)) for (const v of d.vl.slice(0, 4096)) if (typeof v === 'string' && v.length < 32) this.populated.add(v)
+        if (d.wd === true) this.wyrmDefeated = true
+      }
+    for (const d of (data as Partial<SavedMob>[]).filter(d => d && d.t !== -1).slice(0, KEEP_LIMIT + TOWN_LIMIT)) {
+      const def = d && MOB_DEFS[d.t as MobTypeId]
+      if (!def || ![d.x, d.y, d.z].every(v => typeof v === 'number' && Number.isFinite(v))) continue
+      const m = this.spawnMob(d.t as MobTypeId, d.x!, d.y!, d.z!)
+      m.keep = true
+      m.ry = Number(d.ry) || 0
+      m.owner = typeof d.o === 'string' && d.o ? d.o.slice(0, 64) : null
+      m.sitting = !!d.s && !!m.owner
+      m.age = Math.max(-BABY_SECONDS, Math.min(0, Number(d.a) || 0))
+      m.sheared = Math.max(0, Number(d.sh) || 0)
+      const max = m.owner ? TAMED_HEALTH : def.health
+      m.health = Math.max(1, Math.min(max, Number(d.h) || max))
+      if (m.town && d.tw) m.town = loadTown(d.tw)
+      if (m.type === MobType.hollow && Number(d.cu) > 0) m.curing = Math.min(90, Number(d.cu))
+      if (m.cart && typeof d.ck === 'string' && /^c[0-9a-z]{1,16}$/.test(d.ck)) m.cart.key = d.ck
+    }
+  }
+
+  private dropOldestItem() {
+    let oldest: ItemEntity | null = null
+    for (const it of this.items.values()) if (!oldest || it.bornAt < oldest.bornAt) oldest = it
+    if (oldest) this.items.delete(oldest.id)
+  }
+
+  // ------------------------------------------------------------ spawning
+
+  /** a bright light nearby (torches, lanterns, lamps, campfires...) keeps monsters away */
+  private torchNear(x: number, y: number, z: number) {
+    for (let dy = -4; dy <= 4; dy++)
+      for (let dz = -6; dz <= 6; dz++)
+        for (let dx = -6; dx <= 6; dx++) if (LIGHT_EMIT[this.world.getBlock(x + dx, y + dy, z + dz)] >= 10) return true
+    return false
+  }
+
+  /** a free 2-high cell with solid ground, not in liquid */
+  private standable(x: number, y: number, z: number) {
+    const w = this.world
+    if (!w.isSolid(x, y - 1, z)) return false
+    const below = w.getBlock(x, y - 1, z)
+    if (LEAVES[below] || below === B.cactus || below === B.unloaded) return false
+    const a = w.getBlock(x, y, z)
+    const b = w.getBlock(x, y + 1, z)
+    return a === B.air && (b === B.air || b === B.torch)
+  }
+
+  /** a weighted pick among the mobs that may spawn here (-1 = none) */
+  private pick(list: { type: MobTypeId; spawn: MobSpawn }[], biome: string | undefined, underground: boolean, ground: string | undefined) {
+    let total = 0
+    for (const c of list) if (this.fits(c.spawn, biome, underground, ground)) total += c.spawn.weight
+    if (total <= 0) return -1
+    let r = this.random() * total
+    for (const c of list) {
+      if (!this.fits(c.spawn, biome, underground, ground)) continue
+      r -= c.spawn.weight
+      if (r <= 0) return c.type
+    }
+    return -1
+  }
+
+  private fits(s: MobSpawn, biome: string | undefined, underground: boolean, ground: string | undefined) {
+    // the Cinderlands: only creatures that live there
+    if (biome && CINDER_BIOMES.has(biome) && !s.biomes?.includes(biome as never)) return false
+    if (biome === 'drift' && !s.biomes?.includes('drift')) return false
+    if (s.biomes && biome && !s.biomes.includes(biome as never)) return false
+    // cave mobs; some also come out on the surface in their biomes (gloops in marshes)
+    if (s.underground && !underground && !(biome && s.surface?.includes(biome as never))) return false
+    if (s.ground && (!ground || !s.ground.includes(ground))) return false
+    return true
+  }
+
+  private trySpawn(players: SimPlayer[]) {
+    if (players.length === 0) return
+    let hostile = 0
+    let passive = 0
+    for (const m of this.mobs.values()) {
+      if (m.keep) continue
+      if (MOB_DEFS[m.type].hostile) hostile++
+      else passive++
+    }
+    const p = players[Math.floor(this.random() * players.length)]
+    const angle = this.random() * Math.PI * 2
+    const dist = 20 + this.random() * 20
+    const x = Math.floor(p.x + Math.cos(angle) * dist)
+    const z = Math.floor(p.z + Math.sin(angle) * dist)
+    const roll = this.random()
+
+    let spot: { y: number; dark: boolean; underground: boolean } | null = null
+    // caves first: scan around the player's height for a dark, enclosed spot
+    if (roll < 0.5 && hostile < this.options.maxHostile) {
+      const py = Math.floor(p.y - EYE_HEIGHT)
+      for (let dy = 8; dy >= -16; dy--) {
+        const y = py + dy
+        if (y < 2) break
+        if (this.standable(x, y, z) && !this.world.skyExposed(x, y, z)) {
+          spot = { y, dark: true, underground: true }
+          break
+        }
+      }
+    }
+    if (!spot) {
+      const top = this.world.topY(x, z)
+      if (top < 0) return
+      if (this.standable(x, top + 1, z)) spot = { y: top + 1, dark: !this.isDay, underground: false }
+    }
+    if (!spot) return
+
+    for (const q of players) {
+      const dx = q.x - x
+      const dz = q.z - z
+      if (dx * dx + dz * dz < 16 * 16) return
+    }
+
+    const biome = this.world.seed !== undefined ? BIOME_NAMES[biomeAt(this.world.seed, x, z, this.world.genVersion ?? 1)] : undefined
+    // the Drift is always dark enough for its creatures
+    if (biome === 'drift') spot.dark = true
+    let type: MobTypeId | -1
+    if (spot.dark) {
+      if (hostile >= this.options.maxHostile) return
+      // light keeps monsters away (not in the Cinderlands, where everything glows)
+      if (!(biome && (CINDER_BIOMES.has(biome) || biome === 'drift')) && this.torchNear(x, spot.y, z)) return
+      type = this.pick(SPAWN_DARK, biome, spot.underground, undefined)
+    } else {
+      if (!this.isDay || passive >= this.options.maxPassive) return
+      type = this.pick(SPAWN_DAY, biome, false, BLOCK_DEFS[this.world.getBlock(x, spot.y - 1, z)]?.name)
+    }
+    if (type < 0) return
+    const t = type as MobTypeId
+    this.spawnMob(t, x + 0.5, spot.y, z + 0.5)
+    // herds: the rest of the group nearby, on the same kind of ground
+    const g = MOB_DEFS[t].spawn?.group
+    if (!g || spot.underground) return
+    const n = g[0] + Math.floor(this.random() * (g[1] - g[0] + 1))
+    const ground = this.world.getBlock(x, spot.y - 1, z)
+    for (let k = 1; k < n; k++) {
+      const gx = x + Math.floor(this.random() * 7) - 3
+      const gz = z + Math.floor(this.random() * 7) - 3
+      const gy = this.world.topY(gx, gz) + 1
+      if (Math.abs(gy - spot.y) > 2 || !this.standable(gx, gy, gz) || this.world.getBlock(gx, gy - 1, gz) !== ground) continue
+      if (!MOB_DEFS[t].hostile && passive + k >= this.options.maxPassive) break
+      this.spawnMob(t, gx + 0.5, gy, gz + 0.5)
+    }
   }
 
   private despawnFar(players: SimPlayer[]) {
     const limit = this.options.despawnDistance * this.options.despawnDistance
     for (const [id, m] of this.mobs) {
+      if (m.keep || m.raid || BOSSES.has(m.type)) continue
       let near = false
       for (const p of players) {
         const dx = p.x - m.x
@@ -336,9 +991,9 @@ export class MobSim {
     let best: SimPlayer | null = null
     let bestD = range * range
     for (const p of players) {
-      const dx = p.x - mob.x
-      const dz = p.z - mob.z
-      const d = dx * dx + dz * dz
+      const d = dist2(p, mob)
+      // an invisible player is only noticed right next to it
+      if (p.hidden && d > 4) continue
       if (d < bestD) {
         bestD = d
         best = p
@@ -347,19 +1002,53 @@ export class MobSim {
     return best
   }
 
+  private toward(mob: Mob, x: number, z: number, speed = 1) {
+    const dx = x - mob.x
+    const dz = z - mob.z
+    const d = Math.hypot(dx, dz) || 1
+    this.mx = dx / d
+    this.mz = dz / d
+    this.sp = speed
+  }
+
   private tickMob(mob: Mob, dt: number, players: SimPlayer[]) {
     const def = MOB_DEFS[mob.type]
     if (mob.attackCd > 0) mob.attackCd -= dt
     if (mob.fleeTimer > 0) mob.fleeTimer -= dt
+    if (mob.love > 0) mob.love -= dt
+    if (mob.breedCd > 0) mob.breedCd -= dt
+    if (mob.angry > 0) mob.angry -= dt
+    if (mob.hearts > 0) mob.hearts -= dt
+    if (mob.age < 0) mob.age = Math.min(0, mob.age + dt)
+    if (mob.sheared > 0) mob.sheared = Math.max(0, mob.sheared - dt)
+    // chickens lay eggs now and then
+    if (def.lays && mob.age >= 0 && (mob.layTimer -= dt) <= 0) {
+      mob.layTimer = def.lays.seconds * (0.7 + this.random() * 0.6)
+      this.spawnItems(mob.x, mob.y + 0.3, mob.z, [{ id: def.lays.item, count: 1 }], 1)
+    }
 
-    // undead burn in daylight under open sky (1 damage per second)
-    mob.burning = def.undead && this.isDay && this.world.skyExposed(Math.floor(mob.x), Math.floor(mob.y + 1), Math.floor(mob.z))
+    // splash potions' lasting effects: poison (never below half a heart), withering, regeneration
+    if (mob.fx && this.tickMobEffects(mob, dt)) return
+    // a hollow townsperson's cure takes its time; the peddler moves on
+    if (mob.curing && (mob.curing -= dt) <= 0) {
+      this.cure(mob)
+      return
+    }
+    if (mob.town?.leaveAt && this.time > mob.town.leaveAt) {
+      this.mobs.delete(mob.id)
+      return
+    }
+
+    // the undead (not mummies) burn in daylight under open sky (1 damage per second)
+    mob.burning = (def.burns && this.isDay && this.world.skyExposed(Math.floor(mob.x), Math.floor(mob.y + 1), Math.floor(mob.z))) || this.time < mob.fireUntil
+    if (mob.burning && def.fireproof) mob.burning = false
     if (mob.burning) {
       mob.burnTimer += dt
       if (mob.burnTimer >= 1) {
         mob.burnTimer = 0
         mob.health -= 1
         mob.hurtAt = this.time
+        mob.lastDamage = 1
         if (mob.health <= 0) {
           this.kill(mob)
           return
@@ -367,102 +1056,358 @@ export class MobSim {
       }
     }
 
-    let moveX = 0
-    let moveZ = 0
-    let speed = def.speed
-
-    if (def.hostile) {
-      let target = mob.target ? players.find(p => p.id === mob.target) ?? null : null
-      if (!target || dist2(mob, target) > 24 * 24) target = this.nearest(mob, players, 16)
-      mob.target = target?.id ?? null
-
-      if (target) {
-        const dx = target.x - mob.x
-        const dz = target.z - mob.z
-        const d = Math.hypot(dx, dz)
-        mob.ry = Math.atan2(dx, dz)
-        const feetDy = target.y - EYE_HEIGHT - mob.y
-
-        if (mob.type === MobType.zombie) {
-          if (d > 1.3) {
-            moveX = dx / d
-            moveZ = dz / d
-          } else if (mob.attackCd <= 0 && Math.abs(feetDy) <= 2) {
-            mob.attackCd = 1
-            this.events.onHurt(target.id, def.attack, mob.x, mob.z)
-          }
-        } else if (mob.type === MobType.skeleton) {
-          if (d > 9) {
-            moveX = dx / d
-            moveZ = dz / d
-          } else if (d < 5) {
-            moveX = -dx / d
-            moveZ = -dz / d
-            speed *= 0.7
-          }
-          if (d <= 15 && mob.attackCd <= 0 && this.canSee(mob, target)) {
-            mob.attackCd = 2
-            const fy = mob.y + 1.5
-            this.events.onArrow(mob.x, fy, mob.z, target.x, target.y - 0.4, target.z)
-            if (this.random() < 0.75) this.arrows.push({ at: this.time + d / 30, playerId: target.id, amount: def.attack, x: mob.x, z: mob.z })
-          }
-        } else if (mob.type === MobType.creeper) {
-          if (d > 2.5 && mob.fuse <= 0) {
-            moveX = dx / d
-            moveZ = dz / d
-          }
-          if (d <= 3 && Math.abs(feetDy) <= 3) {
-            mob.fuse = Math.min(1, mob.fuse + dt / CREEPER_FUSE)
-            if (mob.fuse >= 1) {
-              this.explode(mob, players)
-              return
-            }
-          } else if (d > 6 && mob.fuse > 0) {
-            mob.fuse = Math.max(0, mob.fuse - dt / CREEPER_FUSE)
-          }
-        }
-      } else {
-        mob.fuse = 0
-        this.wander(mob, dt)
-        moveX = mob.dx
-        moveZ = mob.dz
-      }
-    } else if (mob.fleeTimer > 0 && mob.target) {
-      const t = players.find(p => p.id === mob.target)
-      if (t) {
-        const dx = mob.x - t.x
-        const dz = mob.z - t.z
-        const d = Math.hypot(dx, dz) || 1
-        moveX = dx / d
-        moveZ = dz / d
-        speed *= 1.6
-        mob.ry = Math.atan2(moveX, moveZ)
-      }
-    } else {
-      this.wander(mob, dt)
-      moveX = mob.dx
-      moveZ = mob.dz
-    }
-
-    if (moveX || moveZ) {
-      const ok = this.moveTo(mob, mob.x + moveX * speed * dt, mob.z + moveZ * speed * dt, false)
-      if (!ok) mob.moveTimer = 0
-      else if (!def.hostile || !mob.target) mob.ry = Math.atan2(moveX, moveZ)
-    }
-
-    // gravity onto the block below
     const ground = this.world.groundY(Math.floor(mob.x), Math.floor(mob.z), mob.y + 0.5) + 1
-    if (mob.y > ground + 0.01) {
+    const onGround = mob.y <= ground + 0.01
+    this.mx = 0
+    this.mz = 0
+    this.sp = 1
+    const ai = def.ai
+    if (ai === 'flyer') {
+      this.flyer(mob, def, dt, players)
+      return
+    }
+    if (ai === 'cart') {
+      this.cartTick(mob, dt, players)
+      return
+    }
+    if (ai === 'wyrm') {
+      this.wyrmTick(mob, def, dt, players)
+      return
+    }
+    if (ai === 'passive') this.passive(mob, def, dt, players)
+    else if (ai === 'wolf') this.wolf(mob, def, dt, players)
+    else if (ai === 'townsfolk') this.townsfolk(mob, dt, players)
+    else if (!this.hostile(mob, def, dt, players, onGround)) return
+
+    const slow = mob.fx ? Math.max(0.1, 1 - 0.15 * effectLevel(mob.fx, 'slowness', this.time)) : 1
+    const speed = def.speed * this.sp * (mob.age < 0 ? 1.2 : 1) * slow
+    if (this.mx || this.mz) {
+      const ok = this.moveTo(mob, mob.x + this.mx * speed * dt, mob.z + this.mz * speed * dt, false)
+      if (!ok) mob.moveTimer = 0
+      else if (!mob.target || ai === 'passive' || ai === 'townsfolk') mob.ry = Math.atan2(this.mx, this.mz)
+    }
+
+    // gravity onto the block below (chickens flutter down)
+    const below = this.world.groundY(Math.floor(mob.x), Math.floor(mob.z), mob.y + 0.5) + 1
+    if (mob.y > below + 0.01 || mob.vy > 0) {
       mob.vy -= GRAVITY * dt
-      mob.y = Math.max(ground, mob.y + mob.vy * dt)
+      if (mob.type === MobType.chicken && mob.vy < -3) mob.vy = -3
+      mob.y = Math.max(below, mob.y + mob.vy * dt)
+      if (mob.y <= below) {
+        mob.vy = 0
+        mob.hopX = mob.hopZ = 0
+      }
     } else {
-      mob.y = ground
+      mob.y = below
       mob.vy = 0
     }
     if (mob.y < -20) this.mobs.delete(mob.id)
   }
 
-  /** line of sight from the mob's head to the player's eye (skeletons) */
+  /** monsters: find a player, then each ai its own way. Returns false when the mob is gone (burst). */
+  private hostile(mob: Mob, def: MobDef, dt: number, players: SimPlayer[], onGround: boolean) {
+    // spiders leave players alone in daylight unless provoked
+    const calm = (def.neutral && mob.angry <= 0) || (def.ai === 'spider' && mob.angry <= 0 && this.isDay && this.world.skyExposed(Math.floor(mob.x), Math.floor(mob.y + 1), Math.floor(mob.z)))
+    // zombies and raiders go for townsfolk when no player is close
+    if (HUNTERS.has(mob.type) && this.hunt(mob, def, players)) return true
+    let target = !calm && mob.target ? players.find(p => p.id === mob.target) ?? null : null
+    if (!calm && (!target || dist2(mob, target) > 24 * 24)) target = this.nearest(mob, players, 16)
+    mob.target = target?.id ?? null
+
+    if (!target) {
+      mob.fuse = 0
+      const raid = mob.raid ? this.raids.find(r => r.id === mob.raid) : undefined
+      if (def.ai === 'gloop') this.hop(mob, dt, onGround, null)
+      else if (raid && dist2(mob, raid) > 6 * 6) this.toward(mob, raid.x, raid.z, 0.9)
+      else {
+        this.wander(mob, dt)
+        this.mx = mob.dx
+        this.mz = mob.dz
+      }
+      return true
+    }
+    const dx = target.x - mob.x
+    const dz = target.z - mob.z
+    const d = Math.hypot(dx, dz)
+    mob.ry = Math.atan2(dx, dz)
+    const feetDy = target.y - EYE_HEIGHT - mob.y
+
+    switch (def.ai) {
+      case 'melee':
+        if (d > 1.3) this.toward(mob, target.x, target.z)
+        else if (mob.attackCd <= 0 && Math.abs(feetDy) <= 2) this.bite(mob, def, target)
+        break
+      case 'archer':
+        if (d > 9) this.toward(mob, target.x, target.z)
+        else if (d < 5) {
+          this.toward(mob, 2 * mob.x - target.x, 2 * mob.z - target.z, 0.7)
+        }
+        if (d <= 15 && mob.attackCd <= 0 && this.canSee(mob, target)) {
+          mob.attackCd = 2
+          const fy = mob.y + 1.5
+          this.events.onArrow(mob.x, fy, mob.z, target.x, target.y - 0.4, target.z)
+          if (this.random() < 0.75) this.arrows.push({ at: this.time + d / 30, playerId: target.id, amount: def.attack, x: mob.x, z: mob.z })
+        }
+        break
+      case 'boomer':
+        if (d > 2.5 && mob.fuse <= 0) this.toward(mob, target.x, target.z)
+        if (d <= 3 && Math.abs(feetDy) <= 3) {
+          mob.fuse = Math.min(1, mob.fuse + dt / BOOMER_FUSE)
+          if (mob.fuse >= 1) {
+            this.explode(mob, players)
+            return false
+          }
+        } else if (d > 6 && mob.fuse > 0) mob.fuse = Math.max(0, mob.fuse - dt / BOOMER_FUSE)
+        break
+      case 'spider': {
+        const reach = 1.2 + def.width / 2
+        if (!onGround && (mob.hopX || mob.hopZ)) {
+          // mid-pounce
+          this.mx = mob.hopX
+          this.mz = mob.hopZ
+          this.sp = 1.7
+        } else if (d > reach) this.toward(mob, target.x, target.z)
+        if (onGround && d > 2 && d < 4.5 && mob.attackCd <= 0) {
+          mob.vy = 6.5
+          mob.hopX = dx / d
+          mob.hopZ = dz / d
+          mob.attackCd = 0.6
+        }
+        if (d <= reach && mob.attackCd <= 0 && Math.abs(feetDy) <= 1.5) this.bite(mob, def, target)
+        break
+      }
+      case 'gloop':
+        this.hop(mob, dt, onGround, target)
+        if (d <= def.width / 2 + 0.6 && mob.attackCd <= 0 && Math.abs(feetDy) <= 1.5) {
+          this.bite(mob, def, target)
+          mob.attackCd = 0.9
+        }
+        break
+      case 'hexer':
+        // keeps its distance; fangs snap up where the player stands a moment later (step aside)
+        if (d > 10) this.toward(mob, target.x, target.z)
+        else if (d < 6) this.toward(mob, 2 * mob.x - target.x, 2 * mob.z - target.z, 0.8)
+        if (d <= 12 && mob.attackCd <= 0 && this.canSee(mob, target)) {
+          mob.attackCd = 3.5
+          const fy = target.y - EYE_HEIGHT
+          this.events.onSpell?.('fangs', target.x, fy, target.z)
+          this.arrows.push({ at: this.time + 0.9, playerId: target.id, amount: 6, x: mob.x, z: mob.z, kind: 'melee', mobId: mob.id, tx: target.x, ty: fy, tz: target.z })
+        }
+        break
+      case 'hag': {
+        // drinks to heal when hurt; throws potions (sluggishness, poison, frailty, harming)
+        if (mob.health < def.health * 0.5 && (mob.drinkCd ?? 0) <= this.time) {
+          mob.drinkCd = this.time + 12
+          mob.health = Math.min(def.health, mob.health + 8)
+          this.events.onSpell?.('drink', mob.x, mob.y + 1.6, mob.z)
+          break
+        }
+        if (d > 9) this.toward(mob, target.x, target.z)
+        else if (d < 4) this.toward(mob, 2 * mob.x - target.x, 2 * mob.z - target.z, 0.8)
+        if (d <= 10 && mob.attackCd <= 0 && this.canSee(mob, target)) {
+          mob.attackCd = 3
+          const roll = this.random()
+          const effect = roll < 0.3 ? 'slowness' : roll < 0.55 ? 'poison' : roll < 0.7 ? 'weakness' : 'instant_damage'
+          const t = d / 12 + 0.2
+          const ty = target.y - 1
+          this.events.onThrow?.(mob.x, mob.y + 1.5, mob.z, target.x, ty, target.z, t, EFFECT_REGISTRY.get(effect)?.color ?? '#ffffff')
+          const harm = effect === 'instant_damage'
+          this.arrows.push({ at: this.time + t, playerId: target.id, amount: harm ? 6 : effect === 'poison' ? 12 : 25, x: mob.x, z: mob.z, kind: 'melee', mobId: mob.id, tx: target.x, ty, tz: target.z, effect: harm ? undefined : effect })
+        }
+        break
+      }
+    }
+    return true
+  }
+
+  /** a monster's hit on a player (that player's wolves will go for it) */
+  private bite(mob: Mob, def: MobDef, target: SimPlayer) {
+    mob.attackCd = 1
+    this.events.onHurt(target.id, def.attack, mob.x, mob.z, 'melee', mob.id)
+    this.foes.set(target.key ?? target.id, mob.id)
+  }
+
+  /** gloops only move while hopping: a jump every second or so, towards the target (else anywhere) */
+  private hop(mob: Mob, dt: number, onGround: boolean, target: SimPlayer | null) {
+    if (onGround) {
+      mob.moveTimer -= dt
+      if (mob.moveTimer > 0) return
+      mob.moveTimer = (target ? 0.7 : 2) + this.random() * 0.8
+      let ax: number
+      let az: number
+      if (target) {
+        ax = target.x - mob.x
+        az = target.z - mob.z
+      } else {
+        const a = this.random() * Math.PI * 2
+        ax = Math.cos(a)
+        az = Math.sin(a)
+      }
+      const l = Math.hypot(ax, az) || 1
+      mob.hopX = ax / l
+      mob.hopZ = az / l
+      mob.vy = 7
+      return
+    }
+    this.mx = mob.hopX
+    this.mz = mob.hopZ
+    this.sp = 1.2
+  }
+
+  /** animals: flee when hit, find a partner when in love, follow their food, deer shy away, else wander */
+  private passive(mob: Mob, def: MobDef, dt: number, players: SimPlayer[]) {
+    if (mob.fleeTimer > 0 && mob.target) {
+      const t = players.find(p => p.id === mob.target)
+      if (t) {
+        this.toward(mob, 2 * mob.x - t.x, 2 * mob.z - t.z, 1.6)
+        return
+      }
+    }
+    if (mob.love > 0 && mob.age >= 0) {
+      const partner = this.partner(mob)
+      if (partner) {
+        this.toward(mob, partner.x, partner.z)
+        if (dist2(mob, partner) < 1.4 * 1.4) this.breed(mob, partner)
+        return
+      }
+    }
+    const tempt = this.tempter(mob, def, players)
+    if (tempt) {
+      if (dist2(mob, tempt) > 2.2 * 2.2) this.toward(mob, tempt.x, tempt.z, 0.9)
+      mob.ry = Math.atan2(tempt.x - mob.x, tempt.z - mob.z)
+      return
+    }
+    // deer are shy: they bolt from a player who comes close without food
+    if (mob.type === MobType.deer) {
+      const near = this.nearest(mob, players, 6)
+      if (near) {
+        this.toward(mob, 2 * mob.x - near.x, 2 * mob.z - near.z, 1.3)
+        return
+      }
+    }
+    // babies keep close to a grown-up of their kind
+    if (mob.age < 0) {
+      const parent = this.nearestOfType(mob, 10, m => m.age >= 0)
+      if (parent && dist2(mob, parent) > 3 * 3) {
+        this.toward(mob, parent.x, parent.z)
+        return
+      }
+    }
+    this.wander(mob, dt)
+    this.mx = mob.dx
+    this.mz = mob.dz
+  }
+
+  /** wolves: a tamed one follows / defends its owner (or sits); a wild one bites back with its pack */
+  private wolf(mob: Mob, def: MobDef, dt: number, players: SimPlayer[]) {
+    if (mob.owner) {
+      if (mob.sitting) return
+      const owner = players.find(p => (p.key ?? p.id) === mob.owner)
+      const foeId = owner ? this.foes.get(mob.owner) : undefined
+      const foe = foeId !== undefined ? this.mobs.get(foeId) : undefined
+      if (foe && foe !== mob && foe.owner !== mob.owner && dist2(foe, mob) < 16 * 16) {
+        const d = Math.sqrt(dist2(foe, mob))
+        mob.ry = Math.atan2(foe.x - mob.x, foe.z - mob.z)
+        if (d > 1 + MOB_DEFS[foe.type].width / 2) this.toward(mob, foe.x, foe.z, 1.1)
+        else if (mob.attackCd <= 0) {
+          mob.attackCd = 1
+          this.hurtMob(foe, def.attack, owner!.id, foe.x - mob.x, foe.z - mob.z, 0.4)
+        }
+        return
+      }
+      if (!owner) return
+      const ofx = owner.x
+      const ofz = owner.z
+      const d2 = dist2(mob, owner)
+      if (d2 > 12 * 12) {
+        // too far behind: it catches up at once (beside its owner, on the ground)
+        const tx = Math.floor(ofx + (this.random() - 0.5) * 3)
+        const tz = Math.floor(ofz + (this.random() - 0.5) * 3)
+        const ty = this.world.groundY(tx, tz, Math.floor(owner.y)) + 1
+        if (this.standable(tx, ty, tz)) {
+          mob.x = tx + 0.5
+          mob.z = tz + 0.5
+          mob.y = ty
+          mob.vy = 0
+        }
+      } else if (d2 > 3 * 3) this.toward(mob, ofx, ofz, 1.2)
+      return
+    }
+    if (mob.angry > 0 && mob.target) {
+      const t = players.find(p => p.id === mob.target)
+      if (t) {
+        const d = Math.sqrt(dist2(mob, t))
+        mob.ry = Math.atan2(t.x - mob.x, t.z - mob.z)
+        if (d > 1.2) this.toward(mob, t.x, t.z, 1.1)
+        else if (mob.attackCd <= 0 && Math.abs(t.y - EYE_HEIGHT - mob.y) <= 2) {
+          mob.attackCd = 1
+          this.events.onHurt(t.id, def.attack, mob.x, mob.z, 'melee', mob.id)
+        }
+        return
+      }
+    }
+    this.passive(mob, def, dt, players)
+  }
+
+  /** the nearest grown-up of the same kind also in love (8 blocks) */
+  private partner(mob: Mob) {
+    let best: Mob | null = null
+    let bestD = 8 * 8
+    for (const m of this.mobs.values()) {
+      if (m === mob || m.type !== mob.type || m.love <= 0 || m.age < 0) continue
+      const d = dist2(m, mob)
+      if (d < bestD) {
+        bestD = d
+        best = m
+      }
+    }
+    return best
+  }
+
+  private nearestOfType(mob: Mob, range: number, ok: (m: Mob) => boolean) {
+    let best: Mob | null = null
+    let bestD = range * range
+    for (const m of this.mobs.values()) {
+      if (m === mob || m.type !== mob.type || !ok(m)) continue
+      const d = dist2(m, mob)
+      if (d < bestD) {
+        bestD = d
+        best = m
+      }
+    }
+    return best
+  }
+
+  /** two in love meet: a baby between them (a wolf's baby is its parents' owner's) */
+  private breed(a: Mob, b: Mob) {
+    a.love = b.love = 0
+    a.breedCd = b.breedCd = BREED_COOLDOWN
+    if (this.keptCount() >= KEEP_LIMIT) return
+    const baby = this.spawnMob(a.type, (a.x + b.x) / 2, Math.max(a.y, b.y), (a.z + b.z) / 2)
+    baby.age = -BABY_SECONDS
+    baby.keep = true
+    baby.owner = a.owner
+    baby.hearts = 2
+    this.spawnOrbs(baby.x, baby.y + 0.3, baby.z, 1 + Math.floor(this.random() * 7))
+  }
+
+  /** a player holding this animal's food, close enough */
+  private tempter(mob: Mob, def: MobDef, players: SimPlayer[]) {
+    if (!def.breed.size) return null
+    let best: SimPlayer | null = null
+    let bestD = TEMPT_RANGE * TEMPT_RANGE
+    for (const p of players) {
+      if (!p.held || !def.breed.has(p.held)) continue
+      const d = dist2(p, mob)
+      if (d < bestD) {
+        bestD = d
+        best = p
+      }
+    }
+    return best
+  }
+
+  /** line of sight from the mob's head to the player's eye (archers) */
   private canSee(mob: Mob, p: SimPlayer) {
     const sx = mob.x
     const sy = mob.y + 1.6
@@ -494,22 +1439,28 @@ export class MobSim {
     }
   }
 
-  /** Move with a 1-block step up; no walls, no liquids, no deep drops (unless knocked back). */
+  /** Move with a 1-block step up; no walls, no liquids, no deep drops (unless knocked back / jumping). */
   private moveTo(mob: Mob, nx: number, nz: number, knockback: boolean) {
     const bx = Math.floor(nx)
     const bz = Math.floor(nz)
     const feet = Math.floor(mob.y + 0.01)
     const ground = this.world.groundY(bx, bz, feet + 1) + 1
     if (ground - mob.y > 1.05) return false // wall
-    if (!knockback && mob.y - ground > 3.5 && !mob.target) return false // cliff
+    if (!knockback && mob.y - ground > 3.5 && !mob.target && !mob.owner) return false // cliff
     if (ground > mob.y + 0.05 && this.world.isSolid(bx, ground + 1, bz)) return false // no headroom
     const standOn = Math.max(feet, ground)
     if (LIQUID[this.world.getBlock(bx, standOn, bz)] || LIQUID[this.world.getBlock(bx, ground - 1, bz)]) return false
-    if (this.world.isSolid(bx, standOn, bz) || this.world.isSolid(bx, standOn + 1, bz)) return false
+    if (this.blocks(mob, bx, standOn, bz) || this.blocks(mob, bx, standOn + 1, bz)) return false
     mob.x = nx
     mob.z = nz
     if (ground > mob.y) mob.y = ground
     return true
+  }
+
+  /** is (x, y, z) in the way? townsfolk open doors (they walk through them) */
+  private blocks(mob: Mob, x: number, y: number, z: number) {
+    if (!this.world.isSolid(x, y, z)) return false
+    return !(mob.town && MOB_DEFS[mob.type].ai === 'townsfolk' && SHAPE_KIND[this.world.getBlock(x, y, z)] === KIND_CODE.door)
   }
 
   private explode(mob: Mob, players: SimPlayer[]) {
@@ -517,7 +1468,7 @@ export class MobSim {
     const cx = Math.floor(mob.x)
     const cy = Math.floor(mob.y + 0.5)
     const cz = Math.floor(mob.z)
-    const r = CREEPER_RADIUS
+    const r = BOOMER_RADIUS
     const blocks: { x: number; y: number; z: number; type: number }[] = []
     for (let x = -r; x <= r; x++)
       for (let y = -r; y <= r; y++)
@@ -533,7 +1484,7 @@ export class MobSim {
       const dy = p.y - EYE_HEIGHT / 2 - mob.y
       const dz = p.z - mob.z
       const d = Math.sqrt(dx * dx + dy * dy + dz * dz)
-      if (d < 6) this.events.onHurt(p.id, Math.round((1 - d / 6) * 30), mob.x, mob.z)
+      if (d < 6) this.events.onHurt(p.id, Math.round((1 - d / 6) * 30), mob.x, mob.z, 'blast')
     }
     this.events.onExplosion(mob.x, mob.y, mob.z, blocks)
   }
@@ -541,12 +1492,759 @@ export class MobSim {
   private kill(mob: Mob) {
     this.mobs.delete(mob.id)
     const def = MOB_DEFS[mob.type]
-    const stacks: { id: string; count: number }[] = []
-    for (const d of def.drops) {
-      const n = d.min + Math.floor(this.random() * (d.max - d.min + 1))
-      if (n > 0) stacks.push({ id: d.id, count: n })
+    if (mob.type === MobType.void_wyrm) {
+      this.wyrmDefeated = true
+      this.events.onWyrmDead?.(mob.x, mob.y, mob.z)
     }
-    this.spawnItems(mob.x, mob.y + 0.5, mob.z, stacks, 0.3)
+    if (mob.cart) {
+      if (mob.cart.rider) this.events.onRide?.(mob.cart.rider, null)
+      if (mob.cart.key) this.events.onCartGone?.(mob.cart.key, mob.x, mob.y, mob.z)
+    }
+    // a townsperson a zombie killed may rise again, hollow (half the time)
+    if (mob.type === MobType.townsfolk && mob.bitten !== undefined && ZOMBIES.has(mob.bitten) && this.random() < BALANCE.townsfolk.hollowChance) {
+      const h = this.spawnMob(MobType.hollow, mob.x, mob.y, mob.z)
+      h.town = mob.town
+      h.keep = true
+      h.ry = mob.ry
+      this.events.onSpell?.('convert', mob.x, mob.y + 1, mob.z)
+      return
+    }
+    // whoever brought down a patrol's captain carries an Ill Omen to the next village
+    if (mob.captain && mob.lastBy && this.time - mob.lastByAt < 6) this.events.onEffect?.(mob.lastBy, 'bad_omen', BALANCE.raids.omenSeconds, -1)
+    // babies drop nothing; a big gloop falls apart into small ones
+    if (mob.age >= 0) {
+      const loot = rollLoot(MOB_DATA[mob.type]?.loot, this.random)
+      // Plunder: up to its level more of each drop
+      if (mob.plunder > 0) for (const s of loot) s.count += Math.floor(this.random() * (mob.plunder + 1))
+      this.spawnItems(mob.x, mob.y + 0.5, mob.z, loot, 0.3)
+      // experience when a player (or their wolf) brought it down
+      if (mob.lastBy && this.time - mob.lastByAt < 6) this.spawnOrbs(mob.x, mob.y + 0.5, mob.z, MOB_DATA[mob.type]?.xp ?? (def.hostile ? 5 : 2))
+    }
+    if (def.splits)
+      for (let k = 0; k < def.splits.count; k++) {
+        const s = this.spawnMob(def.splits.type as MobTypeId, mob.x + (k - 0.5) * 0.6, mob.y, mob.z + (this.random() - 0.5) * 0.6)
+        s.target = mob.target
+        s.vy = 4
+      }
+  }
+
+  /**
+   * A flyer (cinderwisp, wailer): hovers over the ground (or near its target's height), keeps its
+   * range, circles, and shoots volleys of fireballs at a player it can see. No gravity.
+   */
+  private flyer(mob: Mob, def: MobDef, dt: number, players: SimPlayer[]) {
+    const f = def.flight!
+    let target = mob.target ? (players.find(p => p.id === mob.target) ?? null) : null
+    if (!target || dist2(mob, target) > (f.range + 8) ** 2) target = this.nearest(mob, players, f.range)
+    mob.target = target?.id ?? null
+    const ground = this.world.groundY(Math.floor(mob.x), Math.floor(mob.z), mob.y + 0.5) + 1
+    const want = target ? Math.max(ground + 1, target.y - EYE_HEIGHT + Math.min(f.hover, 4)) : ground + f.hover
+    const dy = Math.max(-1.6 * dt, Math.min(1.6 * dt, want - mob.y)) + Math.sin(this.time * 2 + mob.id) * 0.25 * dt
+    if (!this.flyBlocked(mob, mob.x, mob.y + dy, mob.z)) mob.y += dy
+    let mx = 0
+    let mz = 0
+    if (target) {
+      const dx = target.x - mob.x
+      const dz = target.z - mob.z
+      const d = Math.hypot(dx, dz) || 1
+      mob.ry = Math.atan2(dx, dz)
+      if (d > f.range * 0.7) {
+        mx = dx / d
+        mz = dz / d
+      } else if (d < f.range * 0.35) {
+        mx = -dx / d
+        mz = -dz / d
+      } else {
+        // circle slowly round the target
+        const side = mob.id % 2 ? 1 : -1
+        mx = (-dz / d) * 0.5 * side
+        mz = (dx / d) * 0.5 * side
+      }
+      if (mob.attackCd <= 0 && d <= f.range && this.canSee(mob, target)) {
+        mob.attackCd = f.every
+        for (let k = 0; k < f.volley; k++) this.launches.push({ at: this.time + 0.5 + k * 0.35, mobId: mob.id, targetId: target.id, damage: f.damage, big: !!f.big, fx: f.fx })
+      }
+    } else {
+      this.wander(mob, dt)
+      mx = mob.dx * 0.6
+      mz = mob.dz * 0.6
+      if (mx || mz) mob.ry = Math.atan2(mx, mz)
+    }
+    const slow = mob.fx ? Math.max(0.1, 1 - 0.15 * effectLevel(mob.fx, 'slowness', this.time)) : 1
+    const nx = mob.x + mx * def.speed * slow * dt
+    const nz = mob.z + mz * def.speed * slow * dt
+    if (!this.flyBlocked(mob, nx, mob.y, nz)) {
+      mob.x = nx
+      mob.z = nz
+    } else mob.moveTimer = 0
+    mob.vy = 0
+  }
+
+  /** would a flyer at (x, y, z) be inside rock? (its middle column, feet to head) */
+  private flyBlocked(mob: Mob, x: number, y: number, z: number) {
+    const h = MOB_DEFS[mob.type].height
+    for (let k = 0; k <= Math.ceil(h); k++) if (this.world.isSolid(Math.floor(x), Math.floor(y + Math.min(k, h - 0.1)), Math.floor(z))) return true
+    return y < 1
+  }
+
+  /** a mob's lasting effects; true when it died of them */
+  private tickMobEffects(mob: Mob, dt: number) {
+    const fx = mob.fx!
+    const poison = effectLevel(fx, 'poison', this.time)
+    const wither = effectLevel(fx, 'wither', this.time)
+    const regen = effectLevel(fx, 'regeneration', this.time)
+    if (!poison && !wither && !regen) {
+      if (!Object.values(fx).some(e => e.t > this.time)) mob.fx = undefined
+      return false
+    }
+    mob.fxTimer = (mob.fxTimer ?? 0) - dt
+    if (mob.fxTimer > 0) return false
+    const level = Math.max(poison, wither, regen)
+    mob.fxTimer = tickSeconds(wither ? 'wither' : poison ? 'poison' : 'regeneration', level)
+    const undead = MOB_DEFS[mob.type].undead
+    if (regen && !undead) mob.health = Math.min(MOB_DEFS[mob.type].health, mob.health + 1)
+    // the undead shrug off poison
+    if ((poison && !undead && mob.health > 1) || wither) {
+      mob.health -= 1
+      mob.hurtAt = this.time
+      if (mob.health <= 0) {
+        this.kill(mob)
+        return true
+      }
+    }
+    return false
+  }
+
+  // ------------------------------------------------------------ the Drift (content phase 12)
+
+  /** the Void Wyrm has fallen in this world (saved) */
+  wyrmDefeated = false
+  private crystalsAlive = 0
+  private crystalTimer = 0
+
+  /** a voidstalker blinks to a free spot up to 10 blocks away */
+  private blink(mob: Mob) {
+    for (let k = 0; k < 8; k++) {
+      const x = Math.floor(mob.x + (this.random() - 0.5) * 20)
+      const z = Math.floor(mob.z + (this.random() - 0.5) * 20)
+      const y = this.world.groundY(x, z, Math.floor(mob.y) + 6) + 1
+      if (Math.abs(y - mob.y) > 6 || !this.standable(x, y, z) || this.world.isSolid(x, y + 2, z)) continue
+      this.events.onSpell?.('blink', mob.x, mob.y + 1.4, mob.z)
+      mob.x = x + 0.5
+      mob.y = y
+      mob.z = z + 0.5
+      this.events.onSpell?.('blink', mob.x, mob.y + 1.4, mob.z)
+      return
+    }
+  }
+
+  /** the boss a player at (x, z) sees in their bar (within 128 blocks), or null */
+  bossNear(x: number, z: number): { name: string; left: number } | null {
+    let best: Mob | null = null
+    let bestD = 128 * 128
+    for (const m of this.mobs.values()) {
+      if (!BOSSES.has(m.type)) continue
+      const d = (m.x - x) ** 2 + (m.z - z) ** 2
+      if (d < bestD) {
+        bestD = d
+        best = m
+      }
+    }
+    return best ? { name: MOB_DEFS[best.type].name, left: Math.max(0, best.health) / MOB_DEFS[best.type].health } : null
+  }
+
+  /** (every 2 s) a player on the Drift's main island wakes the Wyrm, unless it has fallen */
+  private driftWatch(players: SimPlayer[]) {
+    if (this.wyrmDefeated) return
+    const near = players.some(p => isDrift(p.z) && Math.hypot(p.x - DRIFT_X0, p.z - DRIFT_Z0) < 100)
+    if (!near) return
+    for (const m of this.mobs.values()) if (m.type === MobType.void_wyrm) return
+    const w = this.spawnMob(MobType.void_wyrm, DRIFT_X0 + 0.5, 92, DRIFT_Z0 + 40.5)
+    w.wyrm = { mode: 0, t: 8, a: 0, target: null }
+    this.events.onSpell?.('roar_wyrm', w.x, w.y, w.z)
+  }
+
+  /**
+   * The Void Wyrm: circles the spires (breathing void fire at players now and then), every so often
+   * dives at one (a heavy bite) and climbs back; while heart crystals stand it heals.
+   */
+  private wyrmTick(mob: Mob, def: MobDef, dt: number, players: SimPlayer[]) {
+    const w = (mob.wyrm ??= { mode: 0, t: 8, a: 0, target: null })
+    if ((this.crystalTimer -= dt) <= 0) {
+      this.crystalTimer = 2
+      this.crystalsAlive = 0
+      const seed = this.world.seed
+      if (seed !== undefined) for (const c of crystalSpots(seed)) if (this.world.getBlock(c.x, c.y, c.z) === B.heart_crystal) this.crystalsAlive++
+    }
+    if (this.crystalsAlive > 0) mob.health = Math.min(def.health, mob.health + dt * (BALANCE.bosses.wyrmHeal + BALANCE.bosses.wyrmHealPerCrystal * this.crystalsAlive))
+    const near = players.filter(p => isDrift(p.z) && Math.hypot(p.x - DRIFT_X0, p.z - DRIFT_Z0) < 110)
+    w.t -= dt
+    let tx: number
+    let ty: number
+    let tz: number
+    let speed = def.speed
+    if (w.mode === 1) {
+      const p = near.find(q => q.id === w.target)
+      if (!p || w.t <= 0) {
+        w.mode = 2
+        w.t = 4
+      } else {
+        tx = p.x
+        ty = p.y - EYE_HEIGHT
+        tz = p.z
+        speed = def.speed * 1.6
+        if (Math.hypot(p.x - mob.x, p.y - EYE_HEIGHT - mob.y, p.z - mob.z) < 3.5) {
+          this.events.onHurt(p.id, def.attack, mob.x, mob.z, 'melee', mob.id)
+          w.mode = 2
+          w.t = 4
+        }
+      }
+    }
+    if (w.mode === 2) {
+      tx = mob.x + Math.sin(mob.ry) * 10
+      tz = mob.z + Math.cos(mob.ry) * 10
+      ty = 94
+      if (mob.y > 88 || w.t <= 0) {
+        w.mode = 0
+        w.t = 10 + this.random() * 5
+      }
+    }
+    if (w.mode === 0) {
+      w.a += dt * 0.32
+      tx = DRIFT_X0 + Math.cos(w.a) * 40
+      tz = DRIFT_Z0 + Math.sin(w.a) * 40
+      ty = 86 + Math.sin(w.a * 2) * 6
+      // void fire at someone now and then
+      if (mob.attackCd <= 0 && near.length) {
+        mob.attackCd = def.flight!.every
+        const p = near[Math.floor(this.random() * near.length)]
+        this.launches.push({ at: this.time + 0.3, mobId: mob.id, targetId: p.id, damage: def.flight!.damage, big: true })
+      }
+      if (w.t <= 0 && near.length) {
+        w.mode = 1
+        w.t = 6
+        w.target = near[Math.floor(this.random() * near.length)].id
+        this.events.onSpell?.('roar_wyrm', mob.x, mob.y, mob.z)
+      }
+    }
+    const dx = tx! - mob.x
+    const dy = ty! - mob.y
+    const dz = tz! - mob.z
+    const d = Math.hypot(dx, dy, dz) || 1
+    const step = Math.min(d, speed * dt)
+    mob.x += (dx / d) * step
+    mob.y += (dy / d) * step
+    mob.z += (dz / d) * step
+    if (Math.hypot(dx, dz) > 0.1) mob.ry = Math.atan2(dx, dz)
+    mob.vy = 0
+  }
+
+  // ------------------------------------------------------------ carts (content phase 11)
+
+  /** an item thrown out with a speed (a dropper, a launcher, a crafter's result) */
+  launchItem(x: number, y: number, z: number, st: ItemDrop, vx: number, vy: number, vz: number) {
+    if (this.items.size >= 256) this.dropOldestItem()
+    const it: ItemEntity = { id: this.nextId++, x, y, z, vy, vx, vz, item: st.id, count: st.count, bornAt: this.time, pickupAt: this.time + 0.5 }
+    if (st.damage || st.ench || st.name || st.work) it.extra = { damage: st.damage, ench: st.ench, name: st.name, work: st.work }
+    this.items.set(it.id, it)
+  }
+
+  /** is a cart on (the rail in) cell (x, y, z)? (detector rails) */
+  cartAt(x: number, y: number, z: number) {
+    for (const m of this.mobs.values()) if (m.cart && Math.floor(m.x) === x && Math.floor(m.z) === z && Math.abs(m.y - y) < 1) return true
+    return false
+  }
+
+  /** the cart a player rides (null: none) */
+  ridden(playerId: string) {
+    for (const m of this.mobs.values()) if (m.cart?.rider === playerId) return m
+    return null
+  }
+
+  /**
+   * A cart: on a rail it runs along it (each rail is a line between its two ends, rising ones climb a
+   * block): slopes pull it, powered rails push it on (or start it away from a wall) and brake it when
+   * unpowered, a rider pushes it the way they look, a player walking into it shoves it; it runs into
+   * the next rail at each end, and stops where the track ends. Off rails it falls and slides to a stop.
+   */
+  private cartTick(mob: Mob, dt: number, players: SimPlayer[]) {
+    const c = mob.cart!
+    const w = this.world
+    const get = (x: number, y: number, z: number) => w.getBlock(x, y, z)
+    // a rider who is gone or dead gets off
+    if (c.rider && !players.some(p => p.id === c.rider)) {
+      this.events.onRide?.(c.rider, null)
+      c.rider = null
+    }
+    const fx = Math.floor(mob.x)
+    const fz = Math.floor(mob.z)
+    let by = Math.floor(mob.y + 0.01)
+    let id = get(fx, by, fz)
+    if (!isRail(id) && isRail(get(fx, by - 1, fz))) id = get(fx, --by, fz)
+    if (!isRail(id)) {
+      c.vy -= GRAVITY * dt
+      const ground = w.groundY(fx, fz, mob.y + 0.5) + 1
+      mob.y = Math.max(ground, mob.y + c.vy * dt)
+      if (mob.y <= ground) c.vy = 0
+      const k = Math.exp(-(mob.y <= ground ? 4 : 0.5) * dt)
+      c.vx *= k
+      c.vz *= k
+      const nx = mob.x + c.vx * dt
+      const nz = mob.z + c.vz * dt
+      if (!w.isSolid(Math.floor(nx), Math.floor(mob.y + 0.2), Math.floor(nz))) {
+        mob.x = nx
+        mob.z = nz
+      } else c.vx = c.vz = 0
+      if (mob.y < -20) this.mobs.delete(mob.id)
+      return
+    }
+    const shape = RAIL_SHAPE[id]
+    const [a, b] = RAIL_ENDS[shape]
+    const rise = RAIL_RISE[shape]
+    const ax = fx + 0.5 + D4[a][0] * 0.5
+    const az = fz + 0.5 + D4[a][1] * 0.5
+    const ay = by + (rise === a ? 1 : 0)
+    let ex = fx + 0.5 + D4[b][0] * 0.5 - ax
+    let ey = by + (rise === b ? 1 : 0) - ay
+    let ez = fz + 0.5 + D4[b][1] * 0.5 - az
+    const len = Math.hypot(ex, ey, ez)
+    ex /= len
+    ey /= len
+    ez /= len
+    let s = c.vx * ex + c.vy * ey + c.vz * ez
+    // slopes
+    s -= 9.8 * ey * dt
+    // a rider pushes it the way they look (gently)
+    if (c.rider) {
+      const r = players.find(p => p.id === c.rider)
+      if (r?.push && Math.abs(s) < 4) s += (r.push[0] * ex + r.push[1] * ez) * 4 * dt
+    }
+    // someone walking into it shoves it
+    for (const p of players) {
+      if (p.id === c.rider) continue
+      const dx = mob.x - p.x
+      const dz = mob.z - p.z
+      const d = Math.hypot(dx, dz)
+      if (d < 0.9 && d > 0.01 && Math.abs(p.y - EYE_HEIGHT - mob.y) < 1 && Math.abs(s) < 3) s += ((dx / d) * ex + (dz / d) * ez) * 8 * dt
+    }
+    const base = RAIL_BASE[id]
+    if (base === B.powered_rail_0) {
+      if (id & 1) {
+        if (Math.abs(s) < 0.1) {
+          // standing still: off away from a wall at one end
+          if (w.isSolid(fx + D4[a][0], by, fz + D4[a][1])) s = 2
+          else if (w.isSolid(fx + D4[b][0], by, fz + D4[b][1])) s = -2
+        } else s += Math.sign(s) * BALANCE.carts.poweredBoost * dt
+      } else s *= Math.max(0, 1 - BALANCE.carts.brake * dt)
+    } else if (base === B.activator_rail_0 && id & 1 && c.rider) {
+      this.events.onRide?.(c.rider, null)
+      c.rider = null
+    }
+    s *= Math.exp(-(c.rider ? BALANCE.carts.frictionRidden : BALANCE.carts.frictionEmpty) * dt)
+    if (Math.abs(s) < 0.02) s = 0
+    s = Math.max(-BALANCE.carts.maxSpeed, Math.min(BALANCE.carts.maxSpeed, s))
+    let t = ((mob.x - ax) * ex + (mob.y - ay) * ey + (mob.z - az) * ez) / len
+    t = Math.max(0, Math.min(1, t)) + (s * dt) / len
+    if (t > 1 || t < 0) {
+      const exit = t > 1 ? b : a
+      const next = railToward(fx, by, fz, exit, get)
+      const nid = next ? get(next[0], next[1], next[2]) : 0
+      const entry = (exit + 2) & 3
+      const ns = next ? RAIL_SHAPE[nid] : -1
+      if (next && ns >= 0 && (RAIL_ENDS[ns][0] === entry || RAIL_ENDS[ns][1] === entry)) {
+        const [nx, ny, nz] = next
+        const other = RAIL_ENDS[ns][0] === entry ? RAIL_ENDS[ns][1] : RAIL_ENDS[ns][0]
+        const px = nx + 0.5 + D4[entry][0] * 0.5
+        const pz = nz + 0.5 + D4[entry][1] * 0.5
+        const py = ny + (RAIL_RISE[ns] === entry ? 1 : 0)
+        let ox = nx + 0.5 + D4[other][0] * 0.5 - px
+        let oy = ny + (RAIL_RISE[ns] === other ? 1 : 0) - py
+        let oz = nz + 0.5 + D4[other][1] * 0.5 - pz
+        const ol = Math.hypot(ox, oy, oz)
+        ox /= ol
+        oy /= ol
+        oz /= ol
+        // just inside the next cell, moving on along its rail
+        mob.x = px + ox * 0.02
+        mob.y = py + oy * 0.02
+        mob.z = pz + oz * 0.02
+        const speed = Math.abs(s)
+        c.vx = ox * speed
+        c.vy = oy * speed
+        c.vz = oz * speed
+        if (speed > 0.01) mob.ry = Math.atan2(ox, oz)
+        return
+      }
+      // the end of the track
+      s = 0
+      t = Math.max(0, Math.min(1, t))
+    }
+    mob.x = ax + ex * t * len
+    mob.y = ay + ey * t * len
+    mob.z = az + ez * t * len
+    c.vx = ex * s
+    c.vy = ey * s
+    c.vz = ez * s
+    mob.vy = 0
+    if (s > 0.01) mob.ry = Math.atan2(ex, ez)
+    else if (s < -0.01) mob.ry = Math.atan2(-ex, -ez)
+  }
+
+  // ------------------------------------------------------------ townsfolk, raids (content phase 10)
+
+  /** the nearest mob of one of `types` within `range` */
+  private nearestMob(mob: Mob, range: number, types: Set<number>) {
+    let best: Mob | null = null
+    let bestD = range * range
+    for (const m of this.mobs.values()) {
+      if (m === mob || !types.has(m.type) || m.curing) continue
+      const d = dist2(m, mob)
+      if (d < bestD) {
+        bestD = d
+        best = m
+      }
+    }
+    return best
+  }
+
+  /**
+   * Townsfolk: run from monsters and raiders, stop to look at a player near, restock at their
+   * workstation (twice a day), keep close to their village (by night at their workstation), find work.
+   */
+  private townsfolk(mob: Mob, dt: number, players: SimPlayer[]) {
+    const t = (mob.town ??= newTown())
+    if ((mob.think = (mob.think ?? this.random() * 3) - dt) <= 0) {
+      mob.think = 3 + this.random() * 2
+      this.work(mob, t)
+    }
+    const threat = this.nearestMob(mob, 9, THREATS)
+    if (threat) {
+      this.toward(mob, 2 * mob.x - threat.x, 2 * mob.z - threat.z, 1.5)
+      return
+    }
+    if (mob.fleeTimer > 0 && mob.target) {
+      const p = players.find(q => q.id === mob.target)
+      if (p) {
+        this.toward(mob, 2 * mob.x - p.x, 2 * mob.z - p.z, 1.5)
+        return
+      }
+    }
+    const near = this.nearest(mob, players, 3.5)
+    if (near) {
+      mob.ry = Math.atan2(near.x - mob.x, near.z - mob.z)
+      return
+    }
+    if (t.job) {
+      const [jx, , jz] = t.job
+      const dj = (mob.x - jx - 0.5) ** 2 + (mob.z - jz - 0.5) ** 2
+      if (this.isDay && this.time >= t.restockAt) {
+        if (dj < 2.4 * 2.4) {
+          restock(t)
+          t.restockAt = this.time + DAY_LENGTH / BALANCE.townsfolk.restocksPerDay
+        } else this.toward(mob, jx + 0.5, jz + 0.5, 0.8)
+        return
+      }
+      if (!this.isDay) {
+        if (dj > 2.5 * 2.5) this.toward(mob, jx + 0.5, jz + 0.5, 0.8)
+        return
+      }
+    }
+    if (t.home) {
+      const dh = (mob.x - t.home[0]) ** 2 + (mob.z - t.home[1]) ** 2
+      const lim = this.isDay ? 26 : 7
+      if (dh > lim * lim) {
+        this.toward(mob, t.home[0], t.home[1], 0.8)
+        return
+      }
+    }
+    this.wander(mob, dt)
+    this.mx = mob.dx
+    this.mz = mob.dz
+    this.sp = 0.6
+  }
+
+  /** a townsperson checks its workstation is still there, or looks for one near (unclaimed) */
+  private work(mob: Mob, t: Town) {
+    if (mob.type !== MobType.townsfolk) return
+    if (t.job) {
+      const [x, y, z] = t.job
+      const id = this.world.getBlock(x, y, z)
+      if (id === B.unloaded || JOB_OF[id] === t.prof + 1) return
+      t.job = null
+      // one who never traded forgets the work
+      if (!hasTraded(t)) {
+        t.prof = -1
+        t.uses = []
+        t.demand = []
+      }
+    }
+    // one with a profession (traded, or cured) looks for its own kind of workstation; one without takes any
+    const want = t.prof >= 0 ? t.prof : -1
+    const fx = Math.floor(mob.x)
+    const fy = Math.floor(mob.y)
+    const fz = Math.floor(mob.z)
+    for (let dy = -2; dy <= 2; dy++)
+      for (let dz = -8; dz <= 8; dz++)
+        for (let dx = -8; dx <= 8; dx++) {
+          const j = JOB_OF[this.world.getBlock(fx + dx, fy + dy, fz + dz)]
+          if (!j || (want >= 0 && j !== want + 1)) continue
+          const x = fx + dx
+          const y = fy + dy
+          const z = fz + dz
+          let taken = false
+          for (const o of this.mobs.values())
+            if (o.town?.job && o.town.job[0] === x && o.town.job[1] === y && o.town.job[2] === z) {
+              taken = true
+              break
+            }
+          if (taken) continue
+          t.job = [x, y, z]
+          if (t.prof < 0) {
+            t.prof = j - 1
+            t.restockAt = 0
+          }
+          this.events.onSpell?.('work', mob.x, mob.y + 2.1, mob.z)
+          return
+        }
+  }
+
+  /** zombies and raiders after a townsperson (no player close): true when they went for one */
+  private hunt(mob: Mob, def: MobDef, players: SimPlayer[]) {
+    if (this.nearest(mob, players, 10)) return false
+    const prey = this.nearestMob(mob, 16, TOWNSFOLK)
+    if (!prey) return false
+    const dx = prey.x - mob.x
+    const dz = prey.z - mob.z
+    const d = Math.hypot(dx, dz)
+    mob.ry = Math.atan2(dx, dz)
+    mob.target = null
+    if (def.ai === 'archer' || def.ai === 'hexer') {
+      if (d > 9) this.toward(mob, prey.x, prey.z)
+      if (d <= 12 && mob.attackCd <= 0) {
+        const hexer = def.ai === 'hexer'
+        mob.attackCd = hexer ? 4 : 2
+        if (hexer) this.events.onSpell?.('fangs', prey.x, prey.y, prey.z)
+        else this.events.onArrow(mob.x, mob.y + 1.5, mob.z, prey.x, prey.y + 1.2, prey.z)
+        if (this.shots.length >= 64) this.shots.shift()
+        this.shots.push({ at: this.time + (hexer ? 0.8 : d / 30), mobId: prey.id, damage: hexer ? 6 : def.attack, x: prey.x, y: prey.y, z: prey.z, fromX: mob.x, fromZ: mob.z, by: '', drop: false, fire: false, knock: 0.3 })
+      }
+      return true
+    }
+    if (d > 1 + def.width / 2) this.toward(mob, prey.x, prey.z)
+    else if (mob.attackCd <= 0) {
+      mob.attackCd = 1
+      prey.bitten = mob.type
+      this.hurtMob(prey, def.attack, '', dx, dz, 0.4)
+    }
+    return true
+  }
+
+  /** a hollow townsperson is itself again: a townsperson (its old work), cheaper with everyone */
+  private cure(mob: Mob) {
+    this.mobs.delete(mob.id)
+    const m = this.spawnMob(MobType.townsfolk, mob.x, mob.y, mob.z)
+    m.town = mob.town ?? newTown()
+    m.town.cured = true
+    m.keep = true
+    m.ry = mob.ry
+    this.events.onSpell?.('cured', mob.x, mob.y + 1, mob.z)
+  }
+
+  /** is the block there (the server generates a missing chunk; the browser waits for it) */
+  private loaded(x: number, y: number, z: number) {
+    return this.world.getBlock(x, y, z) !== B.unloaded
+  }
+
+  /** (generation version 3) townsfolk move into a village the first time a player comes near: one per house, two more by the well */
+  private populate(players: SimPlayer[]) {
+    const seed = this.world.seed
+    if ((this.world.genVersion ?? 1) < 3 || seed === undefined) return
+    for (const p of players) {
+      const v = villageAt(seed, p.x, p.z)
+      if (!v || this.populated.has(v.id) || (p.x - v.x) ** 2 + (p.z - v.z) ** 2 > 80 * 80) continue
+      const houses = v.parts.filter(q => q.kind === 'house')
+      const spots = houses.map(houseSpots)
+      if (spots.some(s => !this.loaded(Math.floor(s.stand[0]), s.stand[1], Math.floor(s.stand[2])))) continue
+      this.populated.add(v.id)
+      if (this.townCount() + houses.length + 2 > TOWN_LIMIT) continue
+      const home: [number, number] = [v.x + 0.5, v.z + 0.5]
+      houses.forEach((h, i) => {
+        const s = spots[i]
+        const m = this.spawnMob(MobType.townsfolk, s.stand[0], s.stand[1], s.stand[2])
+        m.keep = true
+        m.town = newTown(h.prof)
+        m.town.job = s.job
+        m.town.home = home
+      })
+      for (let k = 0; k < 2; k++) {
+        const m = this.spawnMob(MobType.townsfolk, v.x + (k ? 4.5 : -3.5), v.y, v.z + 3.5)
+        m.keep = true
+        m.town!.home = home
+      }
+    }
+  }
+
+  /** a free spot on the surface `min..max` blocks from a player (null: none found) */
+  private surfaceSpot(p: SimPlayer, min: number, max: number) {
+    for (let k = 0; k < 6; k++) {
+      const a = this.random() * Math.PI * 2
+      const d = min + this.random() * (max - min)
+      const x = Math.floor(p.x + Math.cos(a) * d)
+      const z = Math.floor(p.z + Math.sin(a) * d)
+      if (!this.loaded(x, 64, z)) continue
+      const top = this.world.topY(x, z)
+      if (top < 0 || !this.standable(x, top + 1, z)) continue
+      const biome = this.world.seed !== undefined ? BIOME_NAMES[biomeAt(this.world.seed, x, z, this.world.genVersion ?? 1)] : 'plains'
+      return { x, y: top + 1, z, biome }
+    }
+    return null
+  }
+
+  /** now and then (every 2 s a check): a raider patrol (villages' worlds only), the peddler by day */
+  private visitors(players: SimPlayer[]) {
+    if (!players.length) return
+    this.patrolTimer -= 2
+    this.peddlerTimer -= 2
+    const p = players[Math.floor(this.random() * players.length)]
+    if (this.patrolTimer <= 0) {
+      this.patrolTimer = BALANCE.visitors.patrolEvery + this.random() * BALANCE.visitors.patrolExtra
+      if ((this.world.genVersion ?? 1) >= 3 && this.random() < BALANCE.visitors.patrolChance) {
+        const s = this.surfaceSpot(p, 28, 44)
+        if (s && PATROL_BIOMES.has(s.biome)) {
+          const n = 2 + Math.floor(this.random() * 3)
+          for (let k = 0; k < n; k++) {
+            const type = k > 0 && this.random() < 0.25 ? MobType.brute : MobType.marauder
+            const m = this.spawnMob(type, s.x + 0.5 + (k % 2) * 1.5, s.y, s.z + 0.5 + Math.floor(k / 2) * 1.5)
+            if (k === 0) m.captain = true
+          }
+        }
+      }
+    }
+    if (this.peddlerTimer <= 0) {
+      this.peddlerTimer = BALANCE.visitors.peddlerEvery + this.random() * BALANCE.visitors.peddlerExtra
+      let here = false
+      for (const m of this.mobs.values()) if (m.type === MobType.peddler) here = true
+      if (!here && this.isDay && this.random() < BALANCE.visitors.peddlerChance) {
+        const s = this.surfaceSpot(p, 10, 20)
+        if (s && !CINDER_BIOMES.has(s.biome)) {
+          const m = this.spawnMob(MobType.peddler, s.x + 0.5, s.y, s.z + 0.5)
+          const pool = PEDDLER_TRADES.map((_, i) => i)
+          const wares: number[] = []
+          while (wares.length < 6 && pool.length) wares.push(pool.splice(Math.floor(this.random() * pool.length), 1)[0])
+          m.town!.wares = wares
+          m.town!.leaveAt = this.time + BALANCE.visitors.peddlerStays
+          this.events.onSpell?.('peddler', m.x, m.y + 1, m.z)
+        }
+      }
+    }
+  }
+
+  /**
+   * An Ill Omen comes to a village (the session calls this): a raid of 2 + level waves (at most 7).
+   * False when one is on there already, or nobody lives there.
+   */
+  startRaid(village: string, x: number, z: number, level: number) {
+    if (this.raids.some(r => r.village === village)) return false
+    let folk = false
+    for (const m of this.mobs.values()) if (m.type === MobType.townsfolk && (m.x - x) ** 2 + (m.z - z) ** 2 < 56 * 56) folk = true
+    if (!folk) return false
+    const lv = Math.max(1, Math.min(5, Math.floor(level)))
+    this.raids.push({ id: this.nextRaid++, village, x, z, level: lv, wave: 0, waves: Math.min(BALANCE.raids.maxWaves, 2 + lv), state: 'wait', timer: 8, idle: 0, raiders: [], total: 1 })
+    this.events.onSpell?.('horn', x, 0, z)
+    return true
+  }
+
+  /** the raid a player at (x, z) sees (within 112 blocks of its village), or null */
+  raidNear(x: number, z: number): RaidInfo | null {
+    for (const r of this.raids) {
+      if ((x - r.x) ** 2 + (z - r.z) ** 2 > 112 * 112) continue
+      let left = 0
+      for (const id of r.raiders) left += Math.max(0, this.mobs.get(id)?.health ?? 0)
+      return { wave: Math.min(r.waves, r.wave + (r.state === 'wait' ? 1 : r.state === 'fight' ? 1 : 0)), waves: r.waves, left: r.state === 'fight' ? left / r.total : r.state === 'wait' ? 1 : 0, state: r.state }
+    }
+    return null
+  }
+
+  private tickRaids(dt: number, players: SimPlayer[]) {
+    for (let i = this.raids.length - 1; i >= 0; i--) {
+      const r = this.raids[i]
+      r.timer -= dt
+      let someone = false
+      for (const p of players) if ((p.x - r.x) ** 2 + (p.z - r.z) ** 2 < 112 * 112) someone = true
+      r.idle = someone ? 0 : r.idle + dt
+      // nobody about for five minutes: it fades
+      if (r.idle > 300) r.state = 'lost'
+      if (r.state === 'wait' && r.timer <= 0 && someone) this.spawnWave(r)
+      else if (r.state === 'fight') {
+        let n = 0
+        for (const id of r.raiders) if (this.mobs.has(id)) r.raiders[n++] = id
+        r.raiders.length = n
+        if (!r.raiders.length) {
+          r.wave++
+          if (r.wave >= r.waves) {
+            r.state = 'won'
+            r.timer = 8
+            // everyone who stood by the village is its hero (cheaper trades)
+            for (const p of players) if ((p.x - r.x) ** 2 + (p.z - r.z) ** 2 < 96 * 96) this.events.onEffect?.(p.id, 'hero', BALANCE.raids.heroSeconds, r.level - 1)
+            this.events.onSpell?.('victory', r.x, 0, r.z)
+          } else {
+            r.state = 'wait'
+            r.timer = 12
+          }
+        } else if (r.timer <= 0) {
+          // every few seconds: is anyone still living there?
+          r.timer = 2
+          let folk = false
+          for (const m of this.mobs.values()) if (m.type === MobType.townsfolk && (m.x - r.x) ** 2 + (m.z - r.z) ** 2 < 56 * 56) folk = true
+          if (!folk) {
+            r.state = 'lost'
+            r.timer = 8
+          }
+        }
+      }
+      if ((r.state === 'won' || r.state === 'lost') && r.timer <= 0) {
+        for (const id of r.raiders) {
+          const m = this.mobs.get(id)
+          if (m) m.raid = undefined
+        }
+        this.raids.splice(i, 1)
+      } else if (r.state === 'lost' && r.timer > 8) r.timer = 8
+    }
+  }
+
+  /** the next wave: on the land 30..38 blocks from the plaza */
+  private spawnWave(r: Raid) {
+    let spot: { x: number; y: number; z: number } | null = null
+    for (let k = 0; k < 10 && !spot; k++) {
+      const a = this.random() * Math.PI * 2
+      const d = 30 + this.random() * 8
+      const x = Math.floor(r.x + Math.cos(a) * d)
+      const z = Math.floor(r.z + Math.sin(a) * d)
+      if (!this.loaded(x, 64, z)) continue
+      const top = this.world.topY(x, z)
+      if (top >= 0 && this.standable(x, top + 1, z)) spot = { x, y: top + 1, z }
+    }
+    if (!spot) {
+      r.timer = 3
+      return
+    }
+    r.raiders = []
+    r.total = 0
+    for (const [type, n] of WAVES[Math.min(WAVES.length - 1, r.wave + Math.max(0, r.level - 3))]) {
+      for (let k = 0; k < n; k++) {
+        const gx = spot.x + Math.floor(this.random() * 5) - 2
+        const gz = spot.z + Math.floor(this.random() * 5) - 2
+        const gy = this.world.topY(gx, gz) + 1
+        const ok = Math.abs(gy - spot.y) <= 2 && this.standable(gx, gy, gz)
+        const m = this.spawnMob(type as MobTypeId, (ok ? gx : spot.x) + 0.5, ok ? gy : spot.y, (ok ? gz : spot.z) + 0.5)
+        m.raid = r.id
+        r.raiders.push(m.id)
+        r.total += m.health
+      }
+    }
+    r.state = 'fight'
+    r.timer = 2
+    this.events.onSpell?.('horn', spot.x, spot.y, spot.z)
   }
 
   // ------------------------------------------------------------ items
@@ -556,6 +2254,43 @@ export class MobSim {
       if (this.time - it.bornAt > ITEM_LIFETIME) {
         this.items.delete(id)
         continue
+      }
+      // an experience orb flies to the nearest player close by
+      if (it.item === XP_ORB && this.time >= it.pickupAt) {
+        let near: SimPlayer | null = null
+        let best = ORB_PULL * ORB_PULL
+        for (const p of players) {
+          const d = (p.x - it.x) ** 2 + (p.y - EYE_HEIGHT + 0.6 - it.y) ** 2 + (p.z - it.z) ** 2
+          if (d < best) {
+            best = d
+            near = p
+          }
+        }
+        if (near) {
+          const tx = near.x - it.x
+          const ty = near.y - EYE_HEIGHT + 0.6 - it.y
+          const tz = near.z - it.z
+          const d = Math.sqrt(tx * tx + ty * ty + tz * tz) || 1
+          const speed = Math.min(d / dt, 3 + (ORB_PULL - d) * 1.5)
+          it.x += (tx / d) * speed * dt
+          it.y += (ty / d) * speed * dt
+          it.z += (tz / d) * speed * dt
+          it.vy = 0
+        }
+      }
+      // thrown sideways (a dropper): it flies on, slowing, until a wall stops it
+      if (it.vx || it.vz) {
+        const nx = it.x + (it.vx ?? 0) * dt
+        const nz = it.z + (it.vz ?? 0) * dt
+        if (this.world.isSolid(Math.floor(nx), Math.floor(it.y + 0.1), Math.floor(nz))) it.vx = it.vz = 0
+        else {
+          it.x = nx
+          it.z = nz
+          const k = Math.exp(-(it.vy === 0 ? 6 : 1) * dt)
+          it.vx = (it.vx ?? 0) * k
+          it.vz = (it.vz ?? 0) * k
+          if (Math.abs(it.vx) + Math.abs(it.vz) < 0.05) it.vx = it.vz = 0
+        }
       }
       const ground = this.world.groundY(Math.floor(it.x), Math.floor(it.z), it.y + 0.3) + 1
       if (it.y > ground + 0.01 || it.vy > 0) {
@@ -573,14 +2308,20 @@ export class MobSim {
         // drops that fell into a freshly dug hole next to the player are collected
         const feet = p.y - EYE_HEIGHT
         if (dx * dx + dz * dz < 1.6 * 1.6 && it.y + 0.25 > feet - 1.05 && it.y < feet + 2.3) {
-          this.items.delete(id)
-          this.events.onPickup(p.id, it.item, it.count)
-          break
+          const taken = this.events.onPickup(p.id, it.item, it.count, it.extra)
+          if (taken >= it.count) {
+            this.items.delete(id)
+            break
+          }
+          if (taken > 0) it.count -= taken
         }
       }
     }
   }
 }
+
+/** n e s w steps */
+const D4: [number, number][] = [[0, -1], [1, 0], [0, 1], [-1, 0]]
 
 const dist2 = (a: { x: number; z: number }, b: { x: number; z: number }) => {
   const dx = a.x - b.x

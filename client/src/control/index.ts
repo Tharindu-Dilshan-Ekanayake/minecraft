@@ -2,6 +2,11 @@
  * Local player: input, physics (control/physics.ts), mining, placing, using
  * items, survival damage sources (fall, drowning, lava, cactus).
  *
+ * Combat (rules in sim/combat.ts): a swing charges up again after each one (the attack indicator),
+ * a fully charged hit while falling is critical, right-click held draws a bow / raises a shield /
+ * eats (1.6 s). Touch screens: a tap on a mob hits it, a tap draws the bow and the next lets it go,
+ * a tap raises / lowers the shield, a tap starts eating (it finishes by itself).
+ *
  * The camera is the player's eye; `pos` is the feet. Physics only runs while
  * `active` (a world is loaded and the game has started), so nothing happens
  * to the player in the title menu.
@@ -24,10 +29,35 @@ import {
   SOLID,
   breakSeconds,
   furnaceFacing,
+  chestFacing,
+  isBed,
+  isFarmland,
+  lookFacing,
+  bedPartner,
+  isChest,
   isFurnace,
-  ITEM_TO_BLOCK
+  ITEM_TO_BLOCK,
+  canStand,
+  useAction,
+  MERGE,
+  PARTNER_DY,
+  TOGGLE
 } from '../../../server/src/sim/blocks.ts'
+import { SHAPE_KIND, SHAPE_OPEN, SHAPE_TOP, shapeVariant } from '../../../server/src/sim/shapes.ts'
+import { CIRCUIT_KIND, circuitPlace } from '../../../server/src/sim/circuits.ts'
+import { isRail } from '../../../server/src/sim/rails.ts'
+import { enchLevel, protectionFactor, wornLevel } from '../../../server/src/sim/enchant.ts'
+import { isAnvil, isGrindstone } from '../../../server/src/sim/session.ts'
+import { effectLevel, jumpBonus, miningFactor, speedFactor } from '../../../server/src/sim/effects.ts'
 import { EYE_HEIGHT, PLAYER_HALF_WIDTH, PLAYER_HEIGHT } from '../../../server/src/sim/constants.ts'
+import { BACKPACK, durabilityOf } from '../../../server/src/sim/items.ts'
+import { ITEM_REGISTRY } from '../../../server/src/sim/content/index.ts'
+import { CRIT_CHARGE, bowPower, chargeOf } from '../../../server/src/sim/combat.ts'
+import { smeltsIn } from '../../../server/src/sim/furnace.ts'
+import { DIRS } from '../../../server/src/sim/shapes.ts'
+import { FURNACE_BASE, LIQUID, isCampfire, isContainer, isLadder } from '../../../server/src/sim/blocks.ts'
+import type { ItemStack } from '../inventory'
+import { actionsOfEvent, type Action } from '../keybinds'
 
 const GRAVITY = 32
 const JUMP_VELOCITY = 8.95 // 1.25 blocks
@@ -41,9 +71,23 @@ const REACH = 4.5
 const ENTITY_REACH = 3.5
 const AIR_MAX = 15 // seconds of breath
 const SNEAK_EYE = 1.32
+/** eating takes this long (Java: 32 ticks) */
+const EAT_TIME = 1.6
+/** walking speed while drawing a bow, holding a shield up or eating (Java: 20 %) */
+const USE_SLOW = 0.25
+/** the bow zooms the view in by up to this much at full draw */
+const BOW_ZOOM = 0.12
+
+/** what a held item does on a held right-click ('bow' | 'shield'), from the registry */
+const itemUse = (id: string | null | undefined) => (id ? ITEM_REGISTRY.get(id)?.use : undefined)
+const isArmor = (id: string | null | undefined) => !!id && !!ITEM_REGISTRY.get(id)?.armor
+/** a worn item about to break (a few uses left): its going is a snap */
+const nearBreak = (s: ItemStack | null | undefined) => !!s && s.damage !== undefined && s.damage >= durabilityOf(s.id) - 4
 
 // scratch (no allocation per frame)
 const CENTER = new THREE.Vector2(0, 0)
+/** touch aim assist: the view turns towards the creature struck (reused, no allocation) */
+const turnEuler = new THREE.Euler(0, 0, 0, 'YXZ')
 const look = new THREE.Vector3()
 
 export type BlockAction = (x: number, y: number, z: number, id: number, tool: string | null) => void
@@ -78,13 +122,11 @@ export default class Control {
   paused = false
 
   body: Body = { x: 8, y: 80, z: 8, vx: 0, vy: 0, vz: 0, onGround: false, hitWall: false, hitCeiling: false }
-  /** kept for older callers: the player's velocity */
-  get velocity() {
-    return { set: (x: number, y: number, z: number) => { this.body.vx = x; this.body.vy = y; this.body.vz = z } }
-  }
 
   // input state
   keys = { forward: false, back: false, left: false, right: false, jump: false, sneak: false, sprint: false }
+  /** touch thumbstick: x right, y forward, -1..1 (used while `active`) */
+  stick = { x: 0, y: 0, active: false }
   private lastForwardTap = 0
   sprinting = false
 
@@ -103,95 +145,158 @@ export default class Control {
   // targeting / mining
   target = { x: 0, y: 0, z: 0, nx: 0, ny: 0, nz: 0, id: 0, distance: 0, valid: false }
   mining = false
+  /** world seconds (status effects end by it; the world sets it) */
+  now: () => number = () => 0
+  /** content phase 9: a splash potion is thrown along (dx, dy, dz) */
+  onThrow: ((dx: number, dy: number, dz: number) => void) | null = null
+  /** an Ember Gate was right-clicked */
+  onGate: ((x: number, y: number, z: number) => void) | null = null
+  /** an instant effect from a drink (Healing, Harming, Saturation) */
+  onInstant: ((effect: string, amount: number) => void) | null = null
   private miningProgress = 0
   private miningKey = ''
   private breakCooldown = 0
   private placeInterval?: ReturnType<typeof setInterval>
-  private eatCooldown = 0
   attackCd = 0
+  /** a held right-click in progress: drawing the bow, holding a shield up, eating ('' = none) */
+  using: '' | 'bow' | 'shield' | 'eat' = ''
+  /** seconds into it */
+  useTime = 0
+  private useSlot = -1
+  private useId = ''
+  private biteTimer = 0
+  private baseFov = 70
+  /** when the arm last swung (ms): the next hit charges up from there */
+  private swungAt = 0
+  // a worn tool / armour piece about to break (its going plays a snap)
+  private heldWorn = false
+  private heldSlot = -1
+  private equipWorn = [false, false, false, false, false]
 
   // hooks (wired by the world / UI)
   onBreak: BlockAction | null = null
+  /** a block the player mined broke (bits fly: particles) */
+  onBroken: ((x: number, y: number, z: number, id: number) => void) | null = null
+  private stepDist = 0
+  private digTimer = 0
   onPlace: BlockAction | null = null
   onOpenCrafting: (() => void) | null = null
+  onOpenStonecutter: (() => void) | null = null
+  /** an enchanting altar, anvil or grindstone was right-clicked */
+  onOpenStation: ((kind: 'altar' | 'anvil' | 'grindstone' | 'smithing', x: number, y: number, z: number) => void) | null = null
   onOpenFurnace: ((x: number, y: number, z: number) => void) | null = null
-  /** left click: true when a mob under the crosshair within maxDistance took the hit */
-  onAttack: ((raycaster: THREE.Raycaster, maxDistance: number) => boolean) | null = null
+  onOpenBackpack: (() => void) | null = null
+  onOpenChest: ((x: number, y: number, z: number) => void) | null = null
+  /** content phase 11: a cart item used on a rail; riding a cart (where it is: the world sets it each frame) */
+  onPlaceCart: ((x: number, y: number, z: number) => void) | null = null
+  riding: { x: number; y: number; z: number } | null = null
+  /** content phase 12: gliding on glider wings; the jump key as it was last frame */
+  gliding = false
+  private jumpWas = false
+  onRidePush: ((push: [number, number] | null) => void) | null = null
+  onDismount: (() => void) | null = null
+  /** right-click a bed (respawn point, sleep at night) */
+  onUseBed: ((x: number, y: number, z: number) => void) | null = null
+  /** right-click a block with a hoe / bone meal: true when something happened */
+  onUse: ((x: number, y: number, z: number) => boolean) | null = null
+  /** landed on farmland from a jump or fall: it turns back into dirt (the world decides) */
+  onTrample: ((x: number, y: number, z: number) => void) | null = null
+  /** the arm swings (mining, placing, using): the first-person hand plays it */
+  onSwing: (() => void) | null = null
+  /** left click: true when a mob under the crosshair within maxDistance took the hit (crit: falling, fully charged) */
+  onAttack: ((raycaster: THREE.Raycaster, maxDistance: number, crit: boolean, assist: boolean) => boolean) | null = null
+  /**
+   * touch: actions come from the screen itself (tap = use / place, hold = mine / attack) instead of the
+   * Attack and Use buttons (then a tap on the world only looks)
+   */
+  tapActions = false
+  /** touch aim assist: turning towards (yaw, pitch) for `turnLeft` more seconds */
+  private turnYaw = 0
+  private turnPitch = 0
+  private turnLeft = 0
+  /** let go of a drawn bow: the look direction and the draw (0..1) */
+  onShoot: ((dx: number, dy: number, dz: number, power: number) => void) | null = null
+  /** a shield goes up / down */
+  onGuard: ((on: boolean) => void) | null = null
+  /** right-click with armour: put it on */
+  onWear: (() => void) | null = null
+  /** right-click on the mob under the crosshair (feed, tame, shear, sit): true when it was used */
+  onUseMob: ((raycaster: THREE.Raycaster, maxDistance: number) => boolean) | null = null
+  /** a bucket used at a cell (scoop up / pour); true when something happened */
+  onBucket: ((x: number, y: number, z: number) => boolean) | null = null
+  /** food put on a campfire */
+  onCampfire: ((x: number, y: number, z: number) => void) | null = null
+  /** eat the held food (the world uses it up); returns its values or null */
+  onEat: (() => { hunger: number; saturation: number; instant?: { id: string; amp: number; scale: number }[] } | null) | null = null
 
   // ------------------------------------------------------------ keys
 
-  setMovementHandler = (e: { key: string; repeat?: boolean }) => {
+  /** keyboard: the key's actions (Options > Key Binds, keybinds.ts) */
+  setMovementHandler = (e: { key: string; code?: string; repeat?: boolean }) => {
     if (e.repeat) return
-    switch (e.key) {
-      case 'q':
-      case 'Q':
-        this.player.setMode(this.player.mode === Mode.flying ? Mode.walking : Mode.flying)
-        this.body.vy = 0
-        break
-      case 'w':
-      case 'W':
-      case 'ArrowUp': {
+    for (const a of actionsOfEvent(e)) this.press(a)
+  }
+
+  resetMovementHandler = (e: { key: string; code?: string; repeat?: boolean }) => {
+    for (const a of actionsOfEvent(e)) this.release(a)
+  }
+
+  /** an action starts (a key or a touch button) */
+  press(a: Action) {
+    switch (a) {
+      case 'forward': {
         const now = performance.now()
         if (!this.keys.forward && now - this.lastForwardTap < 300) this.keys.sprint = true
         this.lastForwardTap = now
         this.keys.forward = true
         break
       }
-      case 's':
-      case 'S':
-      case 'ArrowDown':
+      case 'back':
         this.keys.back = true
         break
-      case 'a':
-      case 'A':
-      case 'ArrowLeft':
+      case 'left':
         this.keys.left = true
         break
-      case 'd':
-      case 'D':
-      case 'ArrowRight':
+      case 'right':
         this.keys.right = true
         break
-      case ' ':
+      case 'jump':
         this.keys.jump = true
         break
-      case 'Shift':
+      case 'sneak':
         this.keys.sneak = true
         break
-      case 'Control':
+      case 'sprint':
         this.keys.sprint = true
         break
     }
   }
 
-  resetMovementHandler = (e: { key: string; repeat?: boolean }) => {
-    switch (e.key) {
-      case 'w':
-      case 'W':
-      case 'ArrowUp':
+  /** an action ends */
+  release(a: Action) {
+    switch (a) {
+      case 'forward':
         this.keys.forward = false
         this.keys.sprint = false
         break
-      case 's':
-      case 'S':
-      case 'ArrowDown':
+      case 'back':
         this.keys.back = false
         break
-      case 'a':
-      case 'A':
-      case 'ArrowLeft':
+      case 'left':
         this.keys.left = false
         break
-      case 'd':
-      case 'D':
-      case 'ArrowRight':
+      case 'right':
         this.keys.right = false
         break
-      case ' ':
+      case 'jump':
         this.keys.jump = false
         break
-      case 'Shift':
+      case 'sneak':
         this.keys.sneak = false
+        break
+      // Shift is held to run: letting go walks again
+      case 'sprint':
+        this.keys.sprint = false
         break
     }
   }
@@ -206,22 +311,31 @@ export default class Control {
     e.preventDefault()
     if (!this.active || this.survival.dead) return
     if (e.button === 0) {
-      // hit a mob in reach (closer than the targeted block), otherwise mine
-      if (this.attackCd <= 0 && this.onAttack) {
-        this.raycaster.setFromCamera(CENTER, this.camera)
-        const maxD = this.target.valid ? Math.min(ENTITY_REACH, this.target.distance) : ENTITY_REACH
-        if (this.onAttack(this.raycaster, maxD)) {
-          this.attackCd = 0.5
-          this.survival.exhaust(0.1)
-          return
-        }
+      // no swinging while drawing / blocking / eating (a touch hold stops it and goes on)
+      if (this.using) {
+        if (!isMobile) return
+        this.endUse(false)
       }
+      // hit a mob in reach (closer than the targeted block), otherwise mine
+      if (this.tryAttack()) return
+      this.onSwing?.()
+      this.swungAt = performance.now()
       this.mining = true
       this.miningProgress = 0
       this.miningKey = ''
     } else if (e.button === 2) {
+      if (isMobile && this.using) {
+        // touch: the next tap lets the bow go / lowers the shield (eating finishes by itself)
+        if (this.using !== 'eat') this.endUse(true)
+        return
+      }
+      // a mob that wants what we hold (food, bones, shears) or our own wolf: use it on the mob
+      if (this.tryUseMob()) return
+      // touch: a tap on a mob hits it
+      if (isMobile && this.tapActions && this.tryAttack()) return
+      if (this.startHeldUse()) return
       this.useItem()
-      if (!isMobile && !this.placeInterval) this.placeInterval = setInterval(() => this.useItem(), 250)
+      if (!isMobile && !this.placeInterval && !this.using) this.placeInterval = setInterval(() => this.useItem(), 250)
     }
   }
 
@@ -234,57 +348,493 @@ export default class Control {
     if (!e || e.button === 2) {
       this.placeInterval && clearInterval(this.placeInterval)
       this.placeInterval = undefined
+      // a mouse lets go on release; touch screens toggle (and a lost pointer lock just stops)
+      if (e) this.endUse(true)
+      else if (!isMobile) this.endUse(false)
+    }
+  }
+
+  // ------------------------------------------------------------ combat
+
+  /** 0..1: how charged the next swing is (the attack indicator under the crosshair) */
+  get attackCharge() {
+    return chargeOf((performance.now() - this.swungAt) / 1000, this.inventory.held?.id)
+  }
+
+  /** 0..1: how far the bow is drawn */
+  get bowDraw() {
+    return this.using === 'bow' ? bowPower(this.useTime) : 0
+  }
+
+  /**
+   * how far a creature can be struck / used: the reach, or less when a block is in the way. Blocks you
+   * walk through (grass, flowers, crops, torches) don't count: a zombie in tall grass can be hit.
+   */
+  private entityReach() {
+    const t = this.target
+    return t.valid && SOLID[t.id] ? Math.min(ENTITY_REACH, t.distance) : ENTITY_REACH
+  }
+
+  /** hit the mob under the crosshair (closer than the targeted block); false when there is none */
+  private tryAttack() {
+    if (this.attackCd > 0 || !this.onAttack) return false
+    const charge = this.attackCharge
+    this.raycaster.setFromCamera(CENTER, this.camera)
+    const maxD = this.entityReach()
+    const b = this.body
+    const crit = charge >= CRIT_CHARGE && !b.onGround && b.vy < 0 && !this.inWater && !this.inLava && this.player.mode !== Mode.flying
+    if (!this.onAttack(this.raycaster, maxD, crit, isMobile)) return false
+    this.swungAt = performance.now()
+    this.attackCd = 0.08
+    this.survival.exhaust(0.1)
+    this.audio.playEffect(crit ? 'crit' : 'hit')
+    this.onSwing?.()
+    return true
+  }
+
+  // ------------------------------------------------------------ touch buttons (ui/joystick)
+
+  /** the Attack button: like holding the left mouse button (mine the block, or strike) */
+  attackDown() {
+    this.mousedownHandler({ button: 0, preventDefault() {} })
+  }
+  attackUp() {
+    this.mouseupHandler({ button: 0 })
+  }
+  /** Attack held, not mining: strike again once the swing is fully charged (a creature in reach) */
+  strikeIfReady() {
+    if (this.mining || this.using || this.survival.dead || this.attackCharge < 0.95) return false
+    return this.tryAttack()
+  }
+  /** the Use button: like the right mouse button (place, use, eat, draw the bow, raise the shield) */
+  useDown() {
+    this.mousedownHandler({ button: 2, preventDefault() {} })
+  }
+  useUp() {
+    if (this.using) this.mouseupHandler({ button: 2 })
+  }
+  /** Use held: place again (building a wall or a bridge), unless something is being used */
+  useAgain() {
+    if (this.using || this.survival.dead || !this.active || this.paused) return
+    this.useItem()
+  }
+
+  /** touch aim assist: turn the view towards (x, y, z) over a moment */
+  faceToward(x: number, y: number, z: number) {
+    const p = this.camera.position
+    const dx = x - p.x
+    const dy = y - p.y
+    const dz = z - p.z
+    this.turnYaw = Math.atan2(-dx, -dz)
+    this.turnPitch = Math.atan2(dy, Math.hypot(dx, dz))
+    this.turnLeft = 0.15
+  }
+  private updateTurn(dt: number) {
+    if (this.turnLeft <= 0) return
+    const k = Math.min(1, dt / this.turnLeft)
+    this.turnLeft -= dt
+    turnEuler.setFromQuaternion(this.camera.quaternion)
+    let dy = this.turnYaw - turnEuler.y
+    dy = Math.atan2(Math.sin(dy), Math.cos(dy))
+    turnEuler.y += dy * k
+    turnEuler.x += (Math.max(-1.4, Math.min(1.4, this.turnPitch)) - turnEuler.x) * k
+    this.camera.quaternion.setFromEuler(turnEuler)
+  }
+
+  /** right-click on a mob (closer than the targeted block) */
+  private tryUseMob() {
+    if (!this.onUseMob) return false
+    this.raycaster.setFromCamera(CENTER, this.camera)
+    const maxD = this.entityReach()
+    if (!this.onUseMob(this.raycaster, maxD)) return false
+    this.onSwing?.()
+    return true
+  }
+
+  /** knocked away from (x, z): h blocks/s sideways, v up (a hit, an explosion, a blocked blow) */
+  knockback(fromX: number, fromZ: number, h: number, v: number) {
+    const b = this.body
+    if (this.player.mode === Mode.flying || this.survival.dead) return
+    let dx = b.x - fromX
+    let dz = b.z - fromZ
+    const l = Math.hypot(dx, dz)
+    if (l < 0.01) {
+      const a = Math.random() * Math.PI * 2
+      dx = Math.cos(a)
+      dz = Math.sin(a)
+    } else {
+      dx /= l
+      dz /= l
+    }
+    b.vx = b.vx * 0.5 + dx * h
+    b.vz = b.vz * 0.5 + dz * h
+    if (v > 0 && !this.inWater) b.vy = Math.max(b.vy, v)
+  }
+
+  /** where a bucket acts: an empty one on the first liquid (or full cauldron) along the view, a full one on a cauldron or beside the block */
+  private bucketCell(held: string): [number, number, number] | null {
+    const t = this.target
+    const full = B.water_cauldron_1 + 2
+    // a glass bottle dips into any cauldron with water, else water like an empty bucket
+    if (held === 'glass_bottle' && t.valid && t.id >= B.water_cauldron_1 && t.id <= full) return [t.x, t.y, t.z]
+    if (held === 'glass_bottle') held = 'bucket'
+    if (held !== 'bucket') {
+      if (!t.valid) return null
+      if (t.id === B.cauldron || (t.id >= B.water_cauldron_1 && t.id <= full)) return [t.x, t.y, t.z]
+      return [t.x + t.nx, t.y + t.ny, t.z + t.nz]
+    }
+    if (t.valid && t.id === full) return [t.x, t.y, t.z]
+    // march along the view (liquids are not targeted) until a liquid or the targeted block
+    this.camera.getWorldDirection(look)
+    const eye = this.camera.position
+    const far = t.valid ? t.distance : REACH
+    for (let d = 0.2; d <= far; d += 0.1) {
+      const x = Math.floor(eye.x + look.x * d)
+      const y = Math.floor(eye.y + look.y * d)
+      const z = Math.floor(eye.z + look.z * d)
+      if (LIQUID[this.terrain.getBlock(x, y, z)]) return [x, y, z]
+    }
+    return null
+  }
+
+  /** the body is in a ladder's cell (feet or middle) */
+  private onLadder() {
+    const b = this.body
+    const x = Math.floor(b.x)
+    const z = Math.floor(b.z)
+    return isLadder(this.terrain.getBlock(x, Math.floor(b.y + 0.1), z)) || isLadder(this.terrain.getBlock(x, Math.floor(b.y + 1), z))
+  }
+
+  private hasArrows() {
+    const inv = this.inventory
+    if (inv.offhand?.id === 'arrow') return true
+    // a plain loop: checked every frame while drawing
+    for (let i = 0; i < inv.slots.length; i++) if (inv.slots[i]?.id === 'arrow') return true
+    return false
+  }
+
+  /** the targeted block opens or is used by a right-click (that comes before a bow or shield) */
+  private targetOpens() {
+    const t = this.target
+    return t.valid && (t.id === B.crafting_table || t.id === B.stonecutter || isFurnace(t.id) || isContainer(t.id) || isBed(t.id) || stationOf(t.id) !== null || t.id === B.ember_gate)
+  }
+
+  /** a bow (with arrows) draws, a shield goes up: in the hand, or in the off hand when the hand has no use */
+  private startHeldUse() {
+    if (this.targetOpens()) return false
+    const inv = this.inventory
+    const use = itemUse(inv.held?.id)
+    if (use === 'bow') {
+      if (this.hasArrows()) this.beginUse('bow')
+      return true
+    }
+    // potions and milk: drunk like food is eaten; splash potions fly at once
+    if (use === 'drink') {
+      this.beginUse('eat')
+      return true
+    }
+    if (use === 'throw') {
+      this.camera.getWorldDirection(look)
+      this.onThrow?.(look.x, look.y + 0.12, look.z)
+      this.audio.playEffect('shoot')
+      this.onSwing?.()
+      return true
+    }
+    if (use === 'shield') {
+      this.beginUse('shield')
+      return true
+    }
+    if (itemUse(inv.offhand?.id) !== 'shield') return false
+    // the off hand's shield: only when the held item does nothing here
+    const def = getItem(inv.held?.id)
+    if (def && (ITEM_TO_BLOCK.has(def.id) || def.food || def.id === BACKPACK || isArmor(def.id))) return false
+    const t = this.target
+    if (t.valid && useAction(t.id, def?.id, t.x, t.y, t.z, (x, y, z) => this.terrain.getBlock(x, y, z))) return false
+    this.beginUse('shield')
+    return true
+  }
+
+  private beginUse(kind: 'bow' | 'shield' | 'eat') {
+    this.using = kind
+    this.useTime = 0
+    this.useSlot = this.inventory.selected
+    this.useId = this.inventory.held?.id ?? ''
+    this.biteTimer = 0.25
+    this.mining = false
+    if (kind === 'bow') {
+      this.baseFov = this.camera.fov
+      this.audio.playEffect('draw')
+    }
+    if (kind === 'shield') this.onGuard?.(true)
+  }
+
+  /** Options: FOV (a drawn bow zooms in from it) */
+  setFov(fov: number) {
+    this.baseFov = fov
+    if (this.using === 'bow') return
+    this.camera.fov = fov
+    this.camera.updateProjectionMatrix()
+  }
+
+  /** stop drawing / blocking / eating; release: a drawn bow shoots */
+  private endUse(release: boolean) {
+    const kind = this.using
+    if (!kind) return
+    this.using = ''
+    if (kind === 'bow') {
+      this.camera.fov = this.baseFov
+      this.camera.updateProjectionMatrix()
+      const power = bowPower(this.useTime)
+      if (release && power >= 0.1 && !this.survival.dead) {
+        this.camera.getWorldDirection(look)
+        this.onShoot?.(look.x, look.y, look.z, power)
+        this.audio.playEffect('shoot')
+      }
+    }
+    if (kind === 'shield') this.onGuard?.(false)
+  }
+
+  /** stop whatever the right-click was doing (a screen opened, the world closed) */
+  cancelUse() {
+    this.endUse(false)
+  }
+
+  private updateUse(dt: number) {
+    if (!this.using) return
+    const inv = this.inventory
+    const fromOffhand = this.using === 'shield' && itemUse(inv.held?.id) !== 'shield'
+    // the item went (slot switched, broke, used up) or there is nothing left to shoot
+    if (
+      this.survival.dead ||
+      inv.selected !== this.useSlot ||
+      (inv.held?.id ?? '') !== this.useId ||
+      (fromOffhand && itemUse(inv.offhand?.id) !== 'shield') ||
+      (this.using === 'bow' && !this.hasArrows())
+    ) {
+      this.endUse(false)
+      return
+    }
+    this.useTime += dt
+    if (this.using === 'bow') {
+      const fov = this.baseFov * (1 - BOW_ZOOM * bowPower(this.useTime))
+      if (Math.abs(this.camera.fov - fov) > 0.05) {
+        this.camera.fov = fov
+        this.camera.updateProjectionMatrix()
+      }
+    } else if (this.using === 'eat') {
+      if ((this.biteTimer -= dt) <= 0) {
+        this.biteTimer = 0.21
+        this.audio.playEffect('munch')
+      }
+      if (this.useTime >= EAT_TIME) {
+        this.using = ''
+        const food = this.onEat?.()
+        if (food) {
+          if (food.hunger > 0) this.survival.eat(food)
+          for (const e of food.instant ?? []) this.onInstant?.(e.id, (e.id === 'instant_health' ? 4 : e.id === 'instant_damage' ? 6 : 4) * 2 ** e.amp)
+          this.audio.playEffect('pop')
+        }
+      }
+    }
+  }
+
+  /** a tool in the hand or a piece of armour wore out: snap */
+  private watchBreaks() {
+    const inv = this.inventory
+    if (this.heldWorn && inv.selected === this.heldSlot && !inv.held) this.audio.playEffect('snap')
+    this.heldWorn = nearBreak(inv.held)
+    this.heldSlot = inv.selected
+    for (let i = 0; i < 5; i++) {
+      if (this.equipWorn[i] && !inv.equip[i]) this.audio.playEffect('snap')
+      this.equipWorn[i] = nearBreak(inv.equip[i])
     }
   }
 
   // ------------------------------------------------------------ actions
 
-  /** right click: eat, open a crafting table / furnace, or place the held block */
+  /** right click: open a container, use the held item on a block, eat, or place the held block */
   useItem = () => {
-    if (!this.active || this.survival.dead) return
+    if (!this.active || this.survival.dead || this.using) return
     const stack = this.inventory.held
     const def = getItem(stack?.id)
-
-    if (def?.food) {
-      if (this.eatCooldown > 0) return
-      if (this.survival.eat(def.food)) {
-        this.inventory.take(1)
-        this.eatCooldown = 0.6
-      }
-      return
-    }
-
     const t = this.target
-    if (!t.valid) return
+    const get = (x: number, y: number, z: number) => this.terrain.getBlock(x, y, z)
     // containers open unless sneaking with a block in hand (Java)
     const placingBlock = !!def && ITEM_TO_BLOCK.has(def.id)
-    if (!(this.keys.sneak && placingBlock)) {
+    if (t.valid && !(this.keys.sneak && placingBlock)) {
       if (t.id === B.crafting_table) {
         this.onOpenCrafting?.()
+        return
+      }
+      if (t.id === B.stonecutter) {
+        this.onOpenStonecutter?.()
+        return
+      }
+      const station = stationOf(t.id)
+      if (station) {
+        this.onOpenStation?.(station, t.x, t.y, t.z)
+        return
+      }
+      if (t.id === B.ember_gate) {
+        this.onGate?.(t.x, t.y, t.z)
+        this.onSwing?.()
         return
       }
       if (isFurnace(t.id)) {
         this.onOpenFurnace?.(t.x, t.y, t.z)
         return
       }
+      if (isContainer(t.id)) {
+        this.onOpenChest?.(t.x, t.y, t.z)
+        return
+      }
+      // food goes onto a campfire to cook
+      if (isCampfire(t.id) && def && smeltsIn('campfire', def.id)) {
+        this.onCampfire?.(t.x, t.y, t.z)
+        this.audio.playSound('wood')
+        this.onSwing?.()
+        return
+      }
+      if (isBed(t.id)) {
+        this.onUseBed?.(t.x, t.y, t.z)
+        return
+      }
     }
+    // a cart goes onto the rail looked at
+    if (def && (def.id === 'minecart' || def.id === 'chest_minecart' || def.id === 'funnel_minecart')) {
+      if (t.valid && isRail(t.id)) {
+        this.onPlaceCart?.(t.x, t.y, t.z)
+        this.audio.playSound('stone')
+        this.onSwing?.()
+      }
+      return
+    }
+    // buckets: scoop up the water / lava looked at (or a full cauldron), or pour (into a cauldron, else beside the block)
+    if (def && (def.id === 'bucket' || def.id === 'water_bucket' || def.id === 'lava_bucket' || def.id === 'glass_bottle')) {
+      const cell = this.bucketCell(def.id)
+      if (cell && this.onBucket?.(cell[0], cell[1], cell[2])) {
+        this.audio.playSound(def.id === 'bucket' ? 'sand' : 'grass')
+        this.onSwing?.()
+      }
+      return
+    }
+    // a hoe tills, an axe strips logs, bone meal grows plants, ripe berries are picked (the world checks)
+    const action = t.valid ? useAction(t.id, def?.id, t.x, t.y, t.z, get) : null
+    if (action) {
+      const opens = action === 'toggle' && SHAPE_OPEN[TOGGLE[t.id]] === 1
+      if (this.onUse?.(t.x, t.y, t.z)) {
+        if (action === 'toggle') this.audio.playEffect(CIRCUIT_KIND[t.id] ? 'click' : opens ? 'open' : 'close')
+        else this.audio.playSound(action === 'strip' ? 'wood' : action === 'till' ? 'dirt' : action === 'harvest' ? 'leaf' : 'grass')
+        this.onSwing?.()
+      }
+      return
+    }
+    // armour: put on (swapped with what is worn there)
+    if (isArmor(def?.id)) {
+      this.onWear?.()
+      this.audio.playEffect('equip')
+      this.onSwing?.()
+      return
+    }
+    // food: eaten, unless it is planted (carrot, potato, berries) where it can grow
+    if (def?.food) {
+      const block = ITEM_TO_BLOCK.get(def.id)
+      const px = t.x + t.nx
+      const py = t.y + t.ny
+      const pz = t.z + t.nz
+      const plants = block !== undefined && t.valid && REPLACEABLE[get(px, py, pz)] === 1 && canStand(block, px, py, pz, get)
+      if (!plants) {
+        // eating takes a moment (the world uses the food up at the end)
+        if (this.survival.hunger < 20) this.beginUse('eat')
+        return
+      }
+    }
+    // a held backpack opens anywhere else
+    if (def?.id === BACKPACK) {
+      this.onOpenBackpack?.()
+      return
+    }
+    if (!t.valid) return
     if (!def || !stack || !placingBlock) return
 
     let id = ITEM_TO_BLOCK.get(def.id)!
-    const x = t.x + t.nx
-    const y = t.y + t.ny
-    const z = t.z + t.nz
-    if (!REPLACEABLE[this.terrain.getBlock(x, y, z)]) return
-    if (id === B.torch && !SOLID[this.terrain.getBlock(x, y - 1, z)]) return
-    if (isFurnace(id)) {
+    let x = t.x + t.nx
+    let y = t.y + t.ny
+    let z = t.z + t.nz
+    let merging = false
+    // ladders and torches go on the side of the block clicked (a torch on top stands); a lantern
+    // clicked onto a block's underside hangs
+    let hung = false
+    // circuit parts: on the face clicked / facing the player (sim/circuits.ts circuitPlace)
+    this.camera.getWorldDirection(look)
+    const circuit = circuitPlace(def.id, t.nx, t.ny, t.nz, look.x, look.y, look.z)
+    if (circuit !== null) {
+      if (circuit < 0) return
+      id = circuit
+      hung = true
+    } else if (def.id === 'ladder' || def.id === 'torch') {
+      if (t.ny === 0) {
+        const f = DIRS.findIndex(([dx, dz]) => dx === -t.nx && dz === -t.nz)
+        id = (def.id === 'ladder' ? B.ladder_n : B.wall_torch_n) + f
+        hung = true
+      } else if (def.id === 'ladder' || t.ny < 0) return
+    } else if (def.id === 'lantern' && t.ny < 0) {
+      id = B.hanging_lantern
+      hung = true
+    }
+    const kind = hung ? 0 : SHAPE_KIND[id]
+    if (kind) {
+      // stairs, slabs, doors...: turned the way the player looks; the upper half of a side (or a
+      // block's underside) makes the top variant
       this.camera.getWorldDirection(look)
-      id = furnaceFacing(look.x, look.z)
+      const hitY = this.camera.position.y + look.y * t.distance
+      const fy = hitY - Math.floor(hitY)
+      const top = t.ny === -1 || (t.ny === 0 && fy > 0.5)
+      const facing = lookFacing(look.x, look.z)
+      if (MERGE[id]) {
+        // a slab onto the other half of the same slab: the world makes a double slab
+        const sameSlab = (b: number) => MERGE[b] === MERGE[id]
+        if (sameSlab(t.id) && ((SHAPE_TOP[t.id] === 0 && t.ny === 1) || (SHAPE_TOP[t.id] === 1 && t.ny === -1))) {
+          x = t.x
+          y = t.y
+          z = t.z
+          id = shapeVariant(def.id, kind, 0, SHAPE_TOP[t.id] === 0)
+          merging = true
+        } else {
+          const there = this.terrain.getBlock(x, y, z)
+          if (sameSlab(there)) {
+            id = shapeVariant(def.id, kind, 0, SHAPE_TOP[there] === 0)
+            merging = true
+          } else id = shapeVariant(def.id, kind, 0, top)
+        }
+      } else id = shapeVariant(def.id, kind, facing, top)
+      if (id < 0) return
+      // a door needs the cell above too
+      if (PARTNER_DY[id] > 0 && (!REPLACEABLE[this.terrain.getBlock(x, y + 1, z)] || this.blockOverlapsPlayer(x, y + 1, z))) return
+    }
+    if (!merging && !REPLACEABLE[this.terrain.getBlock(x, y, z)]) return
+    const below = this.terrain.getBlock(x, y - 1, z)
+    // what it stands on: torches on solid blocks, seeds on farmland, saplings and flowers on soil...
+    if (!canStand(id, x, y, z, get)) return
+    // furnaces, smokers, blast furnaces, chests and jack o'lanterns face the player
+    if (isFurnace(id) || isChest(id) || (id >= B.jack_o_lantern_n && id < B.jack_o_lantern_n + 4)) {
+      this.camera.getWorldDirection(look)
+      id = isChest(id) ? chestFacing(look.x, look.z) : furnaceFacing(look.x, look.z, isFurnace(id) ? FURNACE_BASE[id] : B.jack_o_lantern_n)
+    }
+    if (isBed(id)) {
+      // the head goes the way the player looks; both cells free, ground under both
+      this.camera.getWorldDirection(look)
+      id = B.bed_foot_n + lookFacing(look.x, look.z)
+      const [hx, hz] = bedPartner(id, x, z)
+      if (!REPLACEABLE[this.terrain.getBlock(hx, y, hz)] || !SOLID[below] || !SOLID[this.terrain.getBlock(hx, y - 1, hz)]) return
+      if (this.blockOverlapsPlayer(hx, y, hz)) return
     }
     // never place a solid block inside the player
-    if (SOLID[id] && this.blockOverlapsPlayer(x, y, z)) return
+    if (SOLID[id] && !merging && this.blockOverlapsPlayer(x, y, z)) return
+    // the world uses up the held block (server-side in multiplayer)
     this.onPlace?.(x, y, z, id, null)
-    this.inventory.take(1)
     this.audio.playSound(BLOCK_DEFS[id].sound)
+    this.onSwing?.()
   }
 
   private blockOverlapsPlayer(x: number, y: number, z: number) {
@@ -331,27 +881,42 @@ export default class Control {
       this.miningProgress = 0
     }
     const tool = this.inventory.held?.id ?? null
-    const seconds = breakSeconds(t.id, tool)
+    const seconds = breakSeconds(t.id, tool, enchLevel(this.inventory.held, 'swiftcut')) / miningFactor(this.inventory.effects, this.now())
     if (!Number.isFinite(seconds)) return
-    // flying (dev) mode mines instantly like creative
-    this.miningProgress += this.player.mode === Mode.flying || seconds === 0 ? 1 : dt / seconds
+    // every block takes its time to break (flying too), the same in single player and multiplayer
+    this.miningProgress += seconds === 0 ? 1 : dt / seconds
     this.highlight.setProgress(Math.min(0.999, this.miningProgress))
-    if (this.miningProgress < 1) return
     const def = BLOCK_DEFS[t.id]
+    if (this.miningProgress < 1) {
+      // the dig ticks while working at a block
+      if ((this.digTimer -= dt) <= 0) {
+        this.digTimer = 0.25
+        this.audio.playDig(def.sound)
+      }
+      return
+    }
+    this.digTimer = 0
+    // the world wears the tool and spawns the drops
     this.onBreak?.(t.x, t.y, t.z, t.id, tool)
-    if (getItem(tool)?.tool && def.hardness > 0) this.inventory.damageHeld(1)
+    this.onBroken?.(t.x, t.y, t.z, t.id)
     this.survival.exhaust(0.005)
     this.audio.playSound(def.sound)
     this.miningProgress = 0
     this.miningKey = ''
     this.highlight.setProgress(0)
-    this.breakCooldown = this.player.mode === Mode.flying ? 0.15 : 0.25
+    this.breakCooldown = 0.25
   }
 
   // ------------------------------------------------------------ physics
 
   /** put the player at feet position (x, y, z) with full stats */
+  /** waiting for the chunks around a (re)spawn (marks 'mb:playable' when they are in) */
+  private spawnWait = false
+
   respawn = (x: number, y: number, z: number) => {
+    this.spawnWait = true
+    performance.clearMarks('mb:enter')
+    performance.mark('mb:enter')
     this.teleport(x, y, z)
     this.survival.respawn()
     this.air = AIR_MAX
@@ -391,10 +956,12 @@ export default class Control {
     this.eyeInLava = eyeLiquid === 2
 
     // sprint needs food and forward movement
-    this.sprinting = !dead && k.sprint && k.forward && !k.sneak && (this.survival.hunger > 6 || flying)
+    this.sprinting = !dead && k.sprint && k.forward && !k.sneak && !this.using && (this.survival.hunger > 6 || flying)
     const sneaking = k.sneak && !flying
-    let speed = flying ? (this.sprinting ? FLY_SPRINT : FLY) : sneaking ? SNEAK : this.sprinting ? SPRINT : WALK
-    if (this.inWater && !flying) speed *= 0.55
+    let speed = flying ? (this.sprinting ? FLY_SPRINT : FLY) : sneaking ? SNEAK * (1 + 0.5 * wornLevel(this.inventory.equip, 'hushstep')) : this.sprinting ? SPRINT : WALK
+    if (this.using && !flying) speed *= USE_SLOW
+    if (!flying) speed *= speedFactor(this.inventory.effects, this.now())
+    if (this.inWater && !flying) speed *= 0.55 * (1 + wornLevel(this.inventory.equip, 'tidestride') / 3)
     if (this.inLava && !flying) speed *= 0.35
 
     // wish direction from the camera yaw
@@ -404,8 +971,10 @@ export default class Control {
     const fl = Math.hypot(fx, fz) || 1
     fx /= fl
     fz /= fl
-    const f = dead ? 0 : (k.forward ? 1 : 0) - (k.back ? 1 : 0)
-    const s = dead ? 0 : (k.right ? 1 : 0) - (k.left ? 1 : 0)
+    const st = this.stick
+    const f = dead ? 0 : st.active ? st.y : (k.forward ? 1 : 0) - (k.back ? 1 : 0)
+    const s = dead ? 0 : st.active ? st.x : (k.right ? 1 : 0) - (k.left ? 1 : 0)
+    // (a thumbstick past its dead zone walks at the keyboard's speed: the same game on every screen)
     let wx = fx * f - fz * s
     let wz = fz * f + fx * s
     const wl = Math.hypot(wx, wz)
@@ -415,13 +984,23 @@ export default class Control {
     }
     const accel = flying ? 10 : this.inWater || this.inLava ? 8 : b.onGround ? 18 : 2.5
     const a = 1 - Math.exp(-dt * accel)
-    b.vx += (wx - b.vx) * a
-    b.vz += (wz - b.vz) * a
+    // content phase 12: glider wings: jump again while falling to glide (landing or water ends it)
+    const wings = this.inventory.equip[1]?.id === 'glider_wings'
+    if (this.gliding && (b.onGround || this.inWater || this.inLava || flying || !wings || dead)) this.gliding = false
+    else if (!this.gliding && wings && !b.onGround && !flying && !this.inWater && b.vy < -1 && k.jump && !this.jumpWas && !dead) this.gliding = true
+    if (!this.gliding) {
+      b.vx += (wx - b.vx) * a
+      b.vz += (wz - b.vz) * a
+    }
 
-    // vertical
+    // vertical (a ladder holds the player: no falling)
+    const ladder = !flying && this.onLadder()
     if (flying) {
       const target = ((k.jump ? 1 : 0) - (k.sneak ? 1 : 0)) * (this.sprinting ? 12 : 7.5)
       b.vy += (target - b.vy) * (1 - Math.exp(-dt * 10))
+    } else if (ladder) {
+      // climbing: forward or jump goes up, sneaking holds on, else a slow slide down
+      b.vy = dead ? Math.max(b.vy - GRAVITY * dt, -2.6) : k.jump || k.forward ? 2.35 : k.sneak ? 0 : Math.max(b.vy - GRAVITY * dt, -2.6)
     } else if (this.inWater || this.inLava) {
       if (k.jump && !dead) {
         b.vy = Math.min(b.vy + 22 * dt, this.inLava ? 2 : 3.4)
@@ -431,25 +1010,74 @@ export default class Control {
         b.vy = Math.max(b.vy - (this.inLava ? 4 : 7) * dt, this.inLava ? -1.5 : -2.6)
       }
     } else {
-      if (b.onGround && k.jump && !dead) {
-        b.vy = JUMP_VELOCITY
+      const now = this.now()
+      const lev = effectLevel(this.inventory.effects, 'levitation', now)
+      if (lev) {
+        // Levitation lifts, whatever the player does
+        b.vy = 0.9 * lev
+        this.fallStart = b.y
+      } else if (this.gliding) {
+        // diving gains speed, climbing loses it; the wings sink slowly, less the faster they fly
+        const len = Math.hypot(look.x, look.y, look.z) || 1
+        const lx = look.x / len
+        const ly = look.y / len
+        const lz = look.z / len
+        let sp = Math.hypot(b.vx, b.vy, b.vz)
+        sp = Math.max(4, Math.min(32, sp + (-ly * 18 - 1.2) * dt))
+        const sink = 3 * (1 - Math.min(1, sp / 20))
+        const g = 1 - Math.exp(-dt * 3)
+        b.vx += (lx * sp - b.vx) * g
+        b.vz += (lz * sp - b.vz) * g
+        b.vy += (ly * sp - sink - b.vy) * g
+        this.fallStart = b.y
+        // flying into a wall hurts
+        if (b.hitWall && sp > 12) {
+          this.survival.damage(Math.floor((sp - 12) / 2))
+          this.gliding = false
+        }
+      } else if (b.onGround && k.jump && !dead) {
+        b.vy = JUMP_VELOCITY + jumpBonus(this.inventory.effects, now)
         this.survival.exhaust(this.sprinting ? 0.2 : 0.05)
       } else {
         b.vy = Math.max(b.vy - GRAVITY * dt, -TERMINAL)
+        // Feather Fall: a slow drift down, no fall damage
+        if (effectLevel(this.inventory.effects, 'slow_falling', now) && b.vy < -2) {
+          b.vy = -2
+          this.fallStart = b.y
+        }
       }
     }
 
     const x0 = b.x
     const z0 = b.z
     moveBody(this.terrain, b, dt, sneaking && b.onGround)
+    // footsteps on the block underfoot (quieter when sneaking: none)
+    if (b.onGround && !flying && !this.inWater && !sneaking) {
+      this.stepDist += Math.hypot(b.x - x0, b.z - z0)
+      if (this.stepDist > 1.5) {
+        this.stepDist = 0
+        const under = this.terrain.getBlock(Math.floor(b.x), Math.floor(b.y - 0.1), Math.floor(b.z))
+        if (BLOCK_DEFS[under]) this.audio.playStep(BLOCK_DEFS[under].sound)
+      }
+    }
     if (this.sprinting && !flying) this.survival.exhaust(Math.hypot(b.x - x0, b.z - z0) * 0.1)
 
     // fall damage from the highest airborne point (water and flying reset it)
-    if (flying || this.inWater || this.inLava) {
+    if (flying || this.inWater || this.inLava || ladder) {
       this.fallStart = b.y
       this.wasAirborne = false
     } else if (b.onGround) {
-      if (this.wasAirborne) this.survival.fall(this.fallStart - b.y)
+      if (this.wasAirborne) {
+        const fell = this.fallStart - b.y
+        this.survival.fall(fell, protectionFactor(this.inventory.equip, 'fall'))
+        // landing on farmland from a jump or higher tramples it (Java)
+        if (fell > 0.75) {
+          const fx = Math.floor(b.x)
+          const fy = Math.floor(b.y - 0.05)
+          const fz = Math.floor(b.z)
+          if (isFarmland(this.terrain.getBlock(fx, fy, fz))) this.onTrample?.(fx, fy, fz)
+        }
+      }
       this.fallStart = b.y
       this.wasAirborne = false
     } else {
@@ -464,6 +1092,7 @@ export default class Control {
       if (!this.survival.dead) this.teleport(b.x, 100, b.z)
     }
 
+    this.jumpWas = k.jump
     // eye height (sneaking lowers the camera)
     const targetEye = sneaking ? SNEAK_EYE : EYE_HEIGHT
     this.eyeHeight += (targetEye - this.eyeHeight) * (1 - Math.exp(-dt * 14))
@@ -476,8 +1105,11 @@ export default class Control {
       return
     }
     // drowning: 15 s of air, then 2 damage per second
-    if (this.eyeInWater) {
-      this.air = Math.max(0, this.air - dt)
+    if (this.eyeInWater && effectLevel(this.inventory.effects, 'water_breathing', this.now())) {
+      this.air = AIR_MAX
+      this.drownTimer = 0
+    } else if (this.eyeInWater) {
+      this.air = Math.max(0, this.air - dt / (1 + wornLevel(this.inventory.equip, 'deep_breath')))
       if (this.air <= 0) {
         this.drownTimer += dt
         if (this.drownTimer >= 1) {
@@ -489,20 +1121,38 @@ export default class Control {
       this.air = Math.min(AIR_MAX, this.air + dt * 4)
       this.drownTimer = 0
     }
-    // lava: 4 damage per half second (survival's hurt cooldown sets the pace)
-    if (this.inLava) this.survival.damage(4)
+    // lava: 4 damage per half second (survival's hurt cooldown sets the pace); Emberward and Ward lessen it
+    const fire = effectLevel(this.inventory.effects, 'fire_resistance', this.now()) ? 0 : protectionFactor(this.inventory.equip, 'fire')
+    if (this.inLava && fire > 0) this.survival.damage(Math.max(1, Math.round(4 * fire)))
+    // a smoulder block burns feet (not while sneaking, not with Fire Ward)
+    if (fire > 0 && !this.keys.sneak && this.body.onGround && this.terrain.getBlock(Math.floor(this.body.x), Math.floor(this.body.y - 0.05), Math.floor(this.body.z)) === B.smoulder_block) this.survival.damage(1)
     // cactus
     const b = this.body
     if (touchingCactus(this.terrain, b.x, b.y, b.z)) this.survival.damage(1)
+    // standing in a campfire burns
+    if (isCampfire(this.terrain.getBlock(Math.floor(b.x), Math.floor(b.y), Math.floor(b.z))) && fire > 0.5) this.survival.damage(1)
   }
 
-  /** stuck inside a block (e.g. one placed by someone else): push up */
+  /** stuck inside blocks (placed by someone else, loaded late): push out sideways, else up */
   private unstick() {
     const b = this.body
     if (!boxBlocked(this.terrain, b.x, b.y, b.z)) return
-    for (let up = 1; up <= 3; up++) {
-      if (!boxBlocked(this.terrain, b.x, Math.floor(b.y) + up, b.z)) {
-        b.y = Math.floor(b.y) + up
+    const y = Math.floor(b.y)
+    const cx = Math.floor(b.x) + 0.5
+    const cz = Math.floor(b.z) + 0.5
+    const sides = [[1, 0], [-1, 0], [0, 1], [0, -1]]
+    for (const [dx, dz] of sides) {
+      if (!boxBlocked(this.terrain, cx + dx, y, cz + dz) && boxBlocked(this.terrain, cx + dx, y - 1, cz + dz)) {
+        b.x = cx + dx
+        b.z = cz + dz
+        b.y = y
+        return
+      }
+    }
+    for (let up = 1; up <= 24; up++) {
+      if (!boxBlocked(this.terrain, b.x, y + up, b.z)) {
+        b.y = y + up
+        this.fallStart = b.y
         return
       }
     }
@@ -515,20 +1165,51 @@ export default class Control {
     if (!this.active || this.paused) return
     // wait until the chunks around the player are loaded
     if (!this.terrain.isReady(this.body.x, this.body.z)) return
+    if (this.spawnWait) {
+      // boot timeline: the player can move (read by the load-time test)
+      this.spawnWait = false
+      performance.clearMarks('mb:playable')
+      performance.mark('mb:playable')
+    }
 
+    // riding a cart: the body goes with it; forward pushes it the way the player looks, sneak gets off
+    if (this.riding) {
+      const b = this.body
+      b.x = this.riding.x
+      b.y = this.riding.y + 0.35
+      b.z = this.riding.z
+      b.vx = b.vy = b.vz = 0
+      b.onGround = true
+      this.fallStart = b.y
+      this.syncCamera()
+      this.camera.getWorldDirection(look)
+      const l = Math.hypot(look.x, look.z) || 1
+      this.onRidePush?.(this.keys.forward ? [look.x / l, look.z / l] : null)
+      if (this.keys.sneak) {
+        this.keys.sneak = false
+        this.onDismount?.()
+      }
+      this.updateTarget()
+      this.updateMining(dt)
+      this.updateUse(dt)
+      this.watchBreaks()
+      if (this.attackCd > 0) this.attackCd -= dt
+      this.survival.tick(dt)
+      return
+    }
     this.unstick()
     this.updateBody(dt)
     this.updateHazards(dt)
     this.updateTarget()
     this.updateMining(dt)
-    if (this.eatCooldown > 0) this.eatCooldown -= dt
+    this.updateUse(dt)
+    this.watchBreaks()
     if (this.attackCd > 0) this.attackCd -= dt
+    this.updateTurn(dt)
     this.survival.tick(dt)
   }
 
   // ------------------------------------------------------------ listeners
-
-  private onWheelBlocked = (e: Event) => e.preventDefault()
 
   initEventListeners = () => {
     document.addEventListener('pointerlockchange', () => {
@@ -546,6 +1227,9 @@ export default class Control {
         this.releaseKeys()
       }
     })
-    void this.onWheelBlocked
   }
 }
+
+/** the workstation a block is (content phase 8), or null */
+const stationOf = (id: number): 'altar' | 'anvil' | 'grindstone' | 'smithing' | null =>
+  id === B.enchanting_altar ? 'altar' : isAnvil(id) ? 'anvil' : isGrindstone(id) ? 'grindstone' : id === B.smithing_table ? 'smithing' : null

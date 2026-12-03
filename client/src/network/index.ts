@@ -1,17 +1,101 @@
 import * as THREE from 'three'
-import { Client, Room } from '@colyseus/sdk'
+import type { TradeView } from '../../../server/src/sim/session.ts'
+import type { RaidInfo } from '../../../server/src/sim/mobs.ts'
+import type { Room } from '@colyseus/sdk'
+import type { ChatLine } from '../../../server/src/sim/chat.ts'
 import RemotePlayers from './remotePlayers'
 import { boxity, HOSTING_ID } from '../bloxity'
 import { getBloxityEnv } from '../bloxity/env'
+import { localServerUrl } from './api'
 
-// what the client reads from the server WorldState when joining
+import type { InvOp, InvSnapshot } from '../../../server/src/sim/inventory.ts'
+
+/**
+ * The Colyseus client library (with its msgpack codec) loads on the first join, not at boot: the title
+ * and single player never need it. `preloadMultiplayer` fetches it ahead, when the browser is idle.
+ */
+const colyseusClient = async () => (await import('@colyseus/sdk')).Client
+export const preloadMultiplayer = () => void import('@colyseus/sdk').catch(() => {})
+
+/** the server's answer to 'hello': where we were, our stats, the world spawn */
+export type Welcome = {
+  pos: { x: number; y: number; z: number } | null
+  spawn: { x: number; y: number; z: number }
+  survival: { health: number; hunger: number; saturation: number } | null
+  /** progress is saved (verified Boxity identity and a persistent world) */
+  persistent: boolean
+  world: string
+  /** the player's saved waypoints in this world */
+  waypoints?: unknown
+  /** head block of the player's bed (respawn point) */
+  bed?: { x: number; y: number; z: number } | null
+  /** the world's public name (set by its creator) and its online limit */
+  publicName?: string
+  maxOnline?: number
+  /** a private server (never listed; joined with its address) */
+  private?: boolean
+  /** the world's address ("W05-7KQ"): only sent to its creator */
+  invite?: string
+}
+
+/**
+ * which multiplayer world to join: a permanent id (W01...) (with an invite code's secret), or a new one.
+ * visit: a visit while waiting for another world (the world played last stays the same).
+ */
+export type WorldTarget = { worldId?: string; create?: boolean; publicName?: string; invite?: string; visit?: boolean; private?: boolean }
+
+const LAST_WORLD_KEY = 'mc-last-world'
+/** a world open on another pod (only Bloxity can route there): retries after these delays, then WorldBusyError */
+const BUSY_BACKOFF = [1000, 2000, 4000]
+/**
+ * after a drop (a deploy or scale-down replaces the pod): the old pod may still be saving the world
+ * and giving its lease back, so the new one says "open on another server" for a few seconds
+ */
+const REJOIN_BUSY_BACKOFF = [1000, 2000, 3000, 5000, 8000, 10000]
+export const isWorldBusy = (e: unknown) => /open on another server/.test(String((e as Error)?.message ?? e))
+export const isWorldMissing = (e: unknown) => /does not exist|no such world/.test(String((e as Error)?.message ?? e))
+export const isBadInvite = (e: unknown) => /invalid invite code/.test(String((e as Error)?.message ?? e))
+export const isWorldFull = (e: unknown) => /is full/.test(String((e as Error)?.message ?? e))
+export const isWorldInactive = (e: unknown) => /is inactive/.test(String((e as Error)?.message ?? e))
+export const isWorldPrivate = (e: unknown) => /is private/.test(String((e as Error)?.message ?? e))
+/** close codes from the server after which the client must not rejoin (see WorldRoom) */
+export const CLOSE_REPLACED = 4101
+export const CLOSE_AFK = 4102
+/** the world is still busy after the automatic retries (the UI offers Retry) */
+export class WorldBusyError extends Error {
+  constructor(public worldId: string) {
+    super(`world ${worldId} is busy on another server`)
+  }
+}
+const WORLD_ID_RE = /^W\d{2,6}$/
+/** the world to join when none was chosen: ?world=, else the last one played, else W01 */
+export const defaultWorld = () => {
+  const fromUrl = new URLSearchParams(location.search).get('world')
+  if (fromUrl && WORLD_ID_RE.test(fromUrl)) return fromUrl
+  try {
+    const last = localStorage.getItem(LAST_WORLD_KEY)
+    if (last && WORLD_ID_RE.test(last)) return last
+  } catch {
+    /* no storage */
+  }
+  return 'W01'
+}
+
+/** the open chest as the server sees it (sent with every inventory answer while it is open) */
+export type ChestView = { key: string; slots: unknown[] | null }
+
+// what the client reads from the server when joining (block edits stream per chunk afterwards)
 export type WorldSnapshot = {
   seed: number
+  /** world generation version (1: worlds made before content phase 7) */
+  gen: number
   time: number
-  edits: [string, number][]
+  welcome: Welcome | null
 }
 
 const ROOM_NAME = 'world'
+/** chunk edit requests per message (the server reads at most 400) */
+const CHUNKS_PER_REQUEST = 400
 
 // send position at most 10 times per second
 const SEND_INTERVAL = 100
@@ -23,17 +107,6 @@ const RESOLVE_BACKOFF = [1000, 2000, 4000, 8000, 8000, 8000, 8000, 8000, 8000]
 const direction = new THREE.Vector3()
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
-
-/**
- * Local dev server (no Boxity hosting id configured): the Colyseus server
- * on the page's host, port 2567. Never a <id>.host.bloxity.io address.
- */
-const localServerUrl = () => {
-  // dev only: ?server=ws://host:port points the client at another local server
-  const override = import.meta.env.DEV ? new URLSearchParams(location.search).get('server') : null
-  if (override && /^wss?:\/\//.test(override)) return override
-  return `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.hostname}:2567`
-}
 
 export default class Network {
   constructor(scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
@@ -53,16 +126,55 @@ export default class Network {
   // a block changed (any player, explosions excluded); also corrections of our own edits
   onBlock?: (x: number, y: number, z: number, id: number) => void
   // called when the connection drops without us leaving
-  onDisconnect?: () => void
+  /** the connection ended for good (code: why; CLOSE_AFK / CLOSE_REPLACED are explained to the player) */
+  onDisconnect?: (code?: number) => void
+  /** the server will kick this idle player in `seconds` */
+  onAfkWarn?: (seconds: number) => void
+  /** how long the player was idle when the server kicked them (minutes) */
+  afkMinutes = 10
   // world events from the server
-  onHurt?: (amount: number, x: number, z: number) => void
+  /** hit from (x, z), after armour; blocked = a raised shield stopped it (amount 0) */
+  onHurt?: (amount: number, x: number, z: number, blocked: boolean) => void
+  /** content phase 9: through an Ember Gate (stand here now), fireballs, splash potions, instant effects */
+  onTravel?: (x: number, y: number, z: number) => void
+  onFireball?: (fx: number, fy: number, fz: number, tx: number, ty: number, tz: number, t: number, big: boolean) => void
+  onSplash?: (fx: number, fy: number, fz: number, tx: number, ty: number, tz: number, t: number, color: string) => void
+  onInstant?: (effect: string, amount: number) => void
+  /** content phase 10: a townsperson's trades (opened, or after a trade); something seen / heard; a raid's bar (null: none) */
+  onTrades?: (view: TradeView) => void
+  onSpell?: (kind: string, x: number, y: number, z: number) => void
+  onRaid?: (info: RaidInfo | null) => void
+  /** content phase 11: on a cart (its id) or off it (null); a cart's chest / funnel opened */
+  onRide?: (mobId: number | null) => void
+  onCartOpen?: (key: string, size: number, slots: unknown[]) => void
+  /** content phase 12: a boss's bar (null: none near) */
+  onBoss?: (info: { name: string; left: number } | null) => void
   /** blocks = flat [x, y, z, x, y, z, ...] turned to air */
   onExplosion?: (x: number, y: number, z: number, blocks: number[]) => void
   onPickup?: (item: string, count: number) => void
-  onArrow?: (fx: number, fy: number, fz: number, tx: number, ty: number, tz: number) => void
+  /** t = flight seconds (a player's arrow, which arcs) */
+  onArrow?: (fx: number, fy: number, fz: number, tx: number, ty: number, tz: number, t?: number) => void
+
+  /** the server's copy of our inventory, with the last message it applied */
+  onInvState?: (seq: number, inv: InvSnapshot, chest?: ChestView) => void
+  /** an open chest changed (another player) or closed (slots null) */
+  onChest?: (key: string, slots: unknown[] | null) => void
+  /** the server's answer to 'sleep' */
+  onSleepResult?: (check: 'ok' | 'day' | 'monsters' | 'far') => void
+  onSleepers?: (n: number, total: number) => void
+  onMorning?: () => void
+  /** a (re)connection to a room: inventory sequence numbers start again */
+  onAttach?: () => void
+  /** edits of the chunks we asked for (packChunkSet buffer) */
+  onChunkEdits?: (buf: Uint8Array) => void
+  /** connected again after a drop / sign-in: the world must be streamed again (edits may have changed) */
+  onReattach?: (seed: number, gen: number) => void
 
   // furnace requests waiting for the server's reply
-  private furnaceReplies = new Map<number, (stack: { id: string; count: number } | null) => void>()
+  private furnaceReplies = new Map<number, () => void>()
+  /** chest_open requests waiting for the server's answer, by chest key */
+  private chestWaiters = new Map<string, (slots: unknown[] | null) => void>()
+  private welcomeWaiter: ((w: Welcome) => void) | null = null
   private nextRid = 1
   // server world time + when it was received (interpolated in between patches)
   private serverTime = 0
@@ -70,21 +182,38 @@ export default class Network {
 
   lastSend = 0
   lastTime = performance.now()
-  last = { x: NaN, y: NaN, z: NaN, ry: NaN }
+  last = { x: NaN, y: NaN, z: NaN, ry: NaN, rx: 0, f: 0, sw: 0 }
+  /** what the player is doing, for others' animations (ACT_* flags, set by main every frame) */
+  act = 0
+  /** the arm's swings so far (main counts them, mod 256): others play one swing per step */
+  swings = 0
 
   get connected() {
     return this.room !== null
   }
 
   /** Join options: the Boxity token (verified on the server) + the look (ids only). */
+  /** the world this connection is for (reconnects go back to it) */
+  private target: WorldTarget = {}
+  /** the world joined (from the server's welcome) */
+  worldId = ''
+
   private joinOptions() {
     const guest = boxity.getGuest()
+    const t = this.target
     return {
       token: boxity.getToken() ?? undefined,
       guestName: guest?.username,
       equipped: boxity.getEquipped(),
-      proportions: boxity.getProportions()
+      proportions: boxity.getProportions(),
+      ...(t.create ? { createWorld: true, publicName: t.publicName, ...(t.private ? { privateWorld: true } : {}) } : { worldId: t.worldId || defaultWorld(), ...(t.invite ? { invite: t.invite } : {}) }),
+      ...(t.visit ? { visit: true } : {})
     }
+  }
+
+  /** players online in the current world */
+  get online(): number {
+    return this.room?.state?.online ?? 0
   }
 
   /**
@@ -100,9 +229,12 @@ export default class Network {
       try {
         const { endpoint } = await sdk.net.resolveEndpoint(HOSTING_ID)
         this.relayRoomId = endpoint.split('/').pop() || ''
-        const client = new Client(endpoint)
-        return await client.joinOrCreate(ROOM_NAME, options)
+        const client = new (await colyseusClient())(endpoint)
+        // 1 world = 1 room: joinOrCreate finds the world's live room or opens it; a new world is a create
+        return 'createWorld' in options && options.createWorld ? await client.create(ROOM_NAME, options) : await client.joinOrCreate(ROOM_NAME, options)
       } catch (e) {
+        // the world runs on another pod: the caller retries with a fresh resolve (see join)
+        if (isWorldBusy(e)) throw e
         const waited = Date.now() - started
         if (waited > RESOLVE_DEADLINE) throw e
         const delay = RESOLVE_BACKOFF[Math.min(attempt++, RESOLVE_BACKOFF.length - 1)]
@@ -119,7 +251,7 @@ export default class Network {
    */
   private async joinByRoomId(roomId: string, options: ReturnType<Network['joinOptions']>) {
     if (!HOSTING_ID) {
-      return new Client(localServerUrl()).joinById(roomId, options)
+      return new (await colyseusClient())(localServerUrl()).joinById(roomId, options)
     }
     const { playUrl } = getBloxityEnv()
     const res = await fetch(`${playUrl}/v1/dir/${encodeURIComponent(HOSTING_ID)}/list`)
@@ -129,11 +261,16 @@ export default class Network {
     const entry = rooms.find(r => r.id === roomId || r.roomId === roomId)
     if (!entry?.joinUrl) throw new Error('room not listed')
     this.relayRoomId = entry.joinUrl.split('/').pop() || ''
-    return new Client(entry.joinUrl).joinById(roomId, options)
+    return new (await colyseusClient())(entry.joinUrl).joinById(roomId, options)
   }
 
-  /** Join the shared world and return its seeds + edited blocks. */
-  join = async (): Promise<WorldSnapshot> => {
+  /**
+   * Join a multiplayer world (default: the last one played) and return its seed + saved progress.
+   * retryBusy: a world busy on another server is tried again a few times (with backoff) before
+   * WorldBusyError; false = one try (the busy panel runs its own retries).
+   */
+  join = async (target: WorldTarget = {}, retryBusy = true): Promise<WorldSnapshot> => {
+    this.target = target.create ? target : { worldId: target.worldId && WORLD_ID_RE.test(target.worldId) ? target.worldId : defaultWorld(), invite: target.invite, visit: target.visit }
     const options = this.joinOptions()
     let room: Room | null = null
 
@@ -145,20 +282,66 @@ export default class Network {
         console.warn('[multiplayer] ?roomId= join failed, falling back to matchmaking', e)
       }
     }
-    if (!room) {
-      room = HOSTING_ID
-        ? await this.joinViaMatchmaker(options)
-        : await new Client(localServerUrl()).joinOrCreate(ROOM_NAME, options)
+    // matchmaker only: joinOrCreate({ worldId }) matches the world's room (filterBy). A world open on
+    // another pod is retried a few times (each resolve may reach the right pod); never moved by hand.
+    const backoff = retryBusy ? BUSY_BACKOFF : []
+    for (let attempt = 0; !room; attempt++) {
+      try {
+        if (HOSTING_ID) room = await this.joinViaMatchmaker(options)
+        else {
+          const client = new (await colyseusClient())(localServerUrl())
+          room = this.target.create ? await client.create(ROOM_NAME, options) : await client.joinOrCreate(ROOM_NAME, options)
+        }
+      } catch (e) {
+        if (!isWorldBusy(e)) throw e
+        if (attempt >= backoff.length) throw new WorldBusyError(this.target.worldId ?? '')
+        console.warn(`[multiplayer] ${this.target.worldId} is busy on another server, retrying in ${backoff[attempt]}ms`)
+        await sleep(backoff[attempt])
+      }
     }
 
+    const welcome = this.waitWelcome()
     await this.attach(room, options.token ?? null)
+    const w = await welcome
+    // from now on this connection is for that world (a new world got its id from the server)
+    if (w?.world) {
+      this.worldId = w.world
+      const visit = !!this.target.visit
+      // reconnects to a private server need its code (a guest is no member): the creator's, or the one typed
+      const invite = w.invite?.split('-')[1] ?? this.target.invite
+      this.target = { worldId: w.world, visit, ...(invite ? { invite } : {}) }
+      // a visit does not change the world played last
+      if (!visit) {
+        try {
+          localStorage.setItem(LAST_WORLD_KEY, w.world)
+        } catch {
+          /* no storage */
+        }
+      }
+    }
 
     const s = room.state
     return {
       seed: s.seed,
+      gen: s.gen || 1,
       time: s.time ?? 0,
-      edits: Array.from(s.edits.entries()) as [string, number][]
+      welcome: w
     }
+  }
+
+  /** resolves with the server's welcome (or null after 4 s) */
+  private waitWelcome() {
+    return new Promise<Welcome | null>(resolve => {
+      const t = setTimeout(() => {
+        this.welcomeWaiter = null
+        resolve(null)
+      }, 4000)
+      this.welcomeWaiter = w => {
+        clearTimeout(t)
+        this.welcomeWaiter = null
+        resolve(w)
+      }
+    })
   }
 
   private async attach(room: Room, token: string | null) {
@@ -173,14 +356,40 @@ export default class Network {
     boxity.updateRoom(room.roomId)
 
     room.onMessage('block', (m: { x: number; y: number; z: number; id: number }) => this.onBlock?.(m.x, m.y, m.z, m.id))
-    room.onMessage('hurt', (m: { amount: number; x: number; z: number }) => this.onHurt?.(m.amount, m.x, m.z))
+    room.onMessage('chunk_edits', (buf: Uint8Array) => this.onChunkEdits?.(buf))
+    room.onMessage('hurt', (m: { amount: number; x: number; z: number; blocked?: boolean }) => this.onHurt?.(m.amount, m.x, m.z, !!m.blocked))
+    room.onMessage('travel', (m: { x: number; y: number; z: number }) => this.onTravel?.(m.x, m.y, m.z))
+    room.onMessage('fireball', (m: { fx: number; fy: number; fz: number; tx: number; ty: number; tz: number; t: number; big: boolean }) => this.onFireball?.(m.fx, m.fy, m.fz, m.tx, m.ty, m.tz, m.t, m.big))
+    room.onMessage('splash', (m: { fx: number; fy: number; fz: number; tx: number; ty: number; tz: number; t: number; color: string }) => this.onSplash?.(m.fx, m.fy, m.fz, m.tx, m.ty, m.tz, m.t, m.color))
+    room.onMessage('instant', (m: { effect: string; amount: number }) => this.onInstant?.(m.effect, m.amount))
+    room.onMessage('trades', (m: TradeView) => this.onTrades?.(m))
+    room.onMessage('spell', (m: { k: string; x: number; y: number; z: number }) => this.onSpell?.(m.k, m.x, m.y, m.z))
+    room.onMessage('raid', (m: RaidInfo | null) => this.onRaid?.(m))
+    room.onMessage('ride', (m: { mobId: number | null }) => this.onRide?.(m?.mobId ?? null))
+    room.onMessage('boss', (m: { name: string; left: number } | null) => this.onBoss?.(m))
+    room.onMessage('cart_open', (m: { key: string; size: number; slots: unknown[] }) => this.onCartOpen?.(m.key, m.size, m.slots))
     room.onMessage('explosion', (m: { x: number; y: number; z: number; blocks: number[] }) => this.onExplosion?.(m.x, m.y, m.z, m.blocks))
-    room.onMessage('furnace_reply', (m: { rid: number; stack: { id: string; count: number } | null }) => {
+    room.onMessage('furnace_reply', (m: { rid: number }) => {
       const cb = this.furnaceReplies.get(m.rid)
       if (!cb) return
       this.furnaceReplies.delete(m.rid)
-      cb(m.stack)
+      cb()
     })
+    room.onMessage('inv_state', (m: { seq: number; inv: InvSnapshot; chest?: ChestView }) => this.onInvState?.(m.seq, m.inv, m.chest))
+    room.onMessage('sleep_result', (m: { check: 'ok' | 'day' | 'monsters' | 'far' }) => this.onSleepResult?.(m.check))
+    room.onMessage('sleepers', (m: { n: number; total: number }) => this.onSleepers?.(m.n, m.total))
+    room.onMessage('morning', () => this.onMorning?.())
+    room.onMessage('chest', (m: { key: string; slots: unknown[] | null }) => {
+      const waiter = this.chestWaiters.get(m.key)
+      if (waiter) {
+        this.chestWaiters.delete(m.key)
+        waiter(m.slots)
+      } else this.onChest?.(m.key, m.slots)
+    })
+    room.onMessage('welcome', (w: Welcome) => this.welcomeWaiter?.(w))
+    this.onAttach?.()
+    // handlers are in place: now ask for our saved position / stats / inventory
+    room.send('hello', {})
     this.serverTime = room.state.time ?? 0
     this.serverTimeAt = performance.now()
     room.onStateChange(state => {
@@ -190,40 +399,50 @@ export default class Network {
       }
     })
     room.onMessage('pickup', (m: { item: string; count: number }) => this.onPickup?.(m.item, m.count))
-    room.onMessage('arrow', (m: { fx: number; fy: number; fz: number; tx: number; ty: number; tz: number }) =>
-      this.onArrow?.(m.fx, m.fy, m.fz, m.tx, m.ty, m.tz)
+    room.onMessage('arrow', (m: { fx: number; fy: number; fz: number; tx: number; ty: number; tz: number; t?: number }) =>
+      this.onArrow?.(m.fx, m.fy, m.fz, m.tx, m.ty, m.tz, m.t)
     )
 
-    // friend-join toasts: Boxity checks whether the name is a friend
-    const players = room.state.players as {
-      onAdd?: (cb: (p: { username?: string }, id: string) => void, triggerAll?: boolean) => void
-      forEach: (cb: (p: { username?: string }, id: string) => void) => void
-    }
-    players.forEach((p, id) => {
-      if (id !== room.sessionId && p.username) boxity.playerInRoom(p.username)
+    // friend-join toasts: Boxity checks whether the name is a friend. The server sends who is in
+    // the world (the state only holds nearby players) and who joins later.
+    room.onMessage('roster', (m: { names?: string[] }) => {
+      for (const n of m.names ?? []) boxity.playerInRoom(n)
     })
-    players.onAdd?.((p, id) => {
-      if (id !== room.sessionId && p.username) boxity.playerJoined(p.username)
-    }, false)
+    room.onMessage('joined', (m: { username?: string }) => m.username && boxity.playerJoined(m.username))
+    // world chat (T): every line in this world, own ones too (the server cleans them)
+    room.onMessage('chat', (m: ChatLine) => this.onChat?.(m, m.from === room.sessionId))
+    room.onMessage('afk_warn', (m: { seconds?: number }) => this.onAfkWarn?.(m.seconds ?? 60))
+    room.onMessage('afk_kick', (m: { minutes?: number }) => (this.afkMinutes = m.minutes ?? 10))
 
     room.onLeave(code => {
       const wasConnected = this.room === room
       this.room = null
       this.remotePlayers.clear()
       boxity.updateRoom('')
-      // normal leave is 1000 / consented; anything else: resolve again and rejoin
+      // normal leave is 1000 / consented; kicked (idle, or the same account joined again): stay out;
+      // anything else: resolve again and rejoin
       if (wasConnected && !this.reconnecting) {
-        if (code !== 1000 && HOSTING_ID) void this.rejoinAfterDrop()
-        else this.onDisconnect && this.onDisconnect()
+        const kicked = code === CLOSE_AFK || code === CLOSE_REPLACED
+        if (code !== 1000 && !kicked && HOSTING_ID) void this.rejoinAfterDrop()
+        else this.onDisconnect && this.onDisconnect(code)
       }
     })
   }
 
   private async rejoinAfterDrop() {
     try {
-      const room = await this.joinViaMatchmaker(this.joinOptions())
+      let room: Room | null = null
+      for (let attempt = 0; !room; attempt++) {
+        try {
+          room = await this.joinViaMatchmaker(this.joinOptions())
+        } catch (e) {
+          if (!isWorldBusy(e) || attempt >= REJOIN_BUSY_BACKOFF.length) throw e
+          await sleep(REJOIN_BUSY_BACKOFF[attempt])
+        }
+      }
       await this.attach(room, this.joinOptions().token ?? null)
       this.last.x = NaN
+      this.onReattach?.(room.state.seed, room.state.gen || 1)
     } catch (e) {
       console.error('[multiplayer] rejoin failed', e)
       this.onDisconnect && this.onDisconnect()
@@ -250,23 +469,25 @@ export default class Network {
       let next: Room
       if (HOSTING_ID && relay) {
         const ws = getBloxityEnv().playUrl.replace(/^http/, 'ws')
-        next = await new Client(`${ws}/v1/ws/${relay}`).joinById(roomId, options)
+        next = await new (await colyseusClient())(`${ws}/v1/ws/${relay}`).joinById(roomId, options)
       } else if (!HOSTING_ID) {
-        next = await new Client(localServerUrl()).joinById(roomId, options)
+        next = await new (await colyseusClient())(localServerUrl()).joinById(roomId, options)
       } else {
         next = await this.joinViaMatchmaker(options)
       }
       await this.attach(next, options.token ?? null)
       this.last.x = NaN
+      this.onReattach?.(next.state.seed, next.state.gen || 1)
     } catch (e) {
       console.warn('[multiplayer] rejoin with new identity failed, matchmaking again', e)
       try {
         const options = this.joinOptions()
         const next = HOSTING_ID
           ? await this.joinViaMatchmaker(options)
-          : await new Client(localServerUrl()).joinOrCreate(ROOM_NAME, options)
+          : await new (await colyseusClient())(localServerUrl()).joinOrCreate(ROOM_NAME, options)
         await this.attach(next, options.token ?? null)
         this.last.x = NaN
+        this.onReattach?.(next.state.seed, next.state.gen || 1)
       } catch (e2) {
         console.error('[multiplayer] could not reconnect', e2)
         this.onDisconnect && this.onDisconnect()
@@ -276,8 +497,62 @@ export default class Network {
     }
   }
 
+  /** open a chest: the server checks it (a chest within reach) and answers with its contents (null = refused) */
+  openChest(key: string): Promise<unknown[] | null> {
+    const room = this.room
+    if (!room) return Promise.resolve(null)
+    return new Promise(resolve => {
+      const t = setTimeout(() => {
+        this.chestWaiters.delete(key)
+        resolve(null)
+      }, 4000)
+      this.chestWaiters.set(key, slots => {
+        clearTimeout(t)
+        resolve(slots)
+      })
+      room.send('chest_open', { key })
+    })
+  }
+
+  /** right-click with a hoe / bone meal (acknowledged in 'inv_state') */
+  /** a bucket at a cell (scoop up / pour) */
+  sendBucket(seq: number, x: number, y: number, z: number) {
+    this.room?.send('bucket', { seq, x, y, z })
+  }
+
+  sendUse(seq: number, x: number, y: number, z: number) {
+    this.room?.send('use', { seq, x, y, z })
+  }
+
+  /** landed on farmland (the server checks the player is there) */
+  sendTrample(x: number, y: number, z: number) {
+    this.room?.send('trample', { x, y, z })
+  }
+
+  /** right-click a bed (respawn point; sleep at night) */
+  sendSleep(x: number, y: number, z: number) {
+    this.room?.send('sleep', { x, y, z })
+  }
+
+  sendWake() {
+    this.room?.send('wake', {})
+  }
+
+  /** the player's waypoint list (the server validates and saves it with their progress) */
+  sendWaypoints(list: unknown[]) {
+    this.room?.send('waypoints', { list })
+  }
+
+  /** ask for the edits of these chunks (flat [cx, cz, ...]); answered with 'chunk_edits' */
+  requestChunks(flat: number[]) {
+    const room = this.room
+    if (!room) return
+    const step = CHUNKS_PER_REQUEST * 2
+    for (let i = 0; i < flat.length; i += step) room.send('chunks', { c: flat.slice(i, i + step) })
+  }
+
   leave = () => {
-    for (const cb of this.furnaceReplies.values()) cb(null)
+    for (const cb of this.furnaceReplies.values()) cb()
     this.furnaceReplies.clear()
     const room = this.room
     this.room = null
@@ -287,27 +562,90 @@ export default class Network {
     room && room.leave()
   }
 
-  /** we finished mining a block (the server applies it and spawns the drops) */
-  sendBreak = (x: number, y: number, z: number, tool: string | null) => {
-    this.room?.send('break', { x, y, z, tool: tool ?? undefined })
+  // every message that changes our inventory carries a sequence number; the
+  // server acknowledges it in 'inv_state' so predicted changes can be replayed
+
+  sendInv = (seq: number, op: InvOp) => {
+    this.room?.send('inv', { seq, op })
   }
 
-  sendPlace = (x: number, y: number, z: number, id: number) => {
-    this.room?.send('place', { x, y, z, id })
+  /** we finished mining a block (the server applies it, wears the tool, spawns the drops) */
+  sendBreak = (seq: number, x: number, y: number, z: number) => {
+    this.room?.send('break', { seq, x, y, z })
   }
 
-  /** furnace slot action; resolves with our new cursor / leftover stack */
-  sendFurnace = (key: string, op: 'click' | 'right' | 'insert' | 'take', slot: string | null, stack: { id: string; count: number } | null) =>
-    new Promise<{ id: string; count: number } | null>(resolve => {
-      if (!this.room) return resolve(stack)
+  sendPlace = (seq: number, x: number, y: number, z: number, id: number) => {
+    this.room?.send('place', { seq, x, y, z, id })
+  }
+
+  sendAttack = (seq: number, mobId: number, crit: boolean) => {
+    this.room?.send('attack', { seq, mobId, crit })
+  }
+
+  /** content phase 11: a cart item onto a rail; pushing the cart one rides (or not) */
+  sendCart = (seq: number, x: number, y: number, z: number) => {
+    this.room?.send('cart', { seq, x, y, z })
+  }
+  sendRide = (push: [number, number] | null) => {
+    this.room?.send('ride', { push })
+  }
+
+  /** content phase 10: make one trade with a townsperson */
+  sendTrade = (seq: number, mobId: number, index: number) => {
+    this.room?.send('trade', { seq, mobId, index })
+  }
+
+  /** right-click on a mob (feed, tame, shear, sit) */
+  sendUseMob = (seq: number, mobId: number) => {
+    this.room?.send('use_mob', { seq, mobId })
+  }
+
+  /** let go of the bow: look direction and draw (0..1) */
+  sendShoot = (seq: number, dx: number, dy: number, dz: number, power: number) => {
+    this.room?.send('shoot', { seq, dx, dy, dz, power })
+  }
+
+  /** a shield up / down, with the yaw right now */
+  sendGuard = (on: boolean) => {
+    this.camera.getWorldDirection(direction)
+    this.room?.send('guard', { on, ry: Math.atan2(direction.x, direction.z) })
+  }
+
+  /** throw the held splash potion */
+  sendThrow = (seq: number, dx: number, dy: number, dz: number) => {
+    this.room?.send('throw', { seq, dx, dy, dz })
+  }
+
+  /** right-click an Ember Gate */
+  sendGate = (x: number, y: number, z: number) => {
+    this.room?.send('gate', { x, y, z })
+  }
+
+  sendEat = (seq: number) => {
+    this.room?.send('eat', { seq })
+  }
+
+  sendDead = (seq: number, dead: boolean) => {
+    this.room?.send('dead', { seq, dead })
+  }
+
+  /** health / hunger for saving (simulated locally) */
+  sendStats = (stats: { health: number; hunger: number; saturation: number }) => {
+    this.room?.send('stats', stats)
+  }
+
+  /** furnace slot action on our server-side cursor / inventory; resolves when applied */
+  sendFurnace = (seq: number, key: string, op: 'click' | 'right' | 'insert' | 'take', slot: string | null, invIndex: number) =>
+    new Promise<void>(resolve => {
+      if (!this.room) return resolve()
       const rid = this.nextRid++
       this.furnaceReplies.set(rid, resolve)
-      this.room.send('furnace', { rid, key, op, slot, stack })
-      // never hang the UI: give the stack back if the server does not answer
+      this.room.send('furnace', { seq, rid, key, op, slot, invIndex })
+      // never hang the UI
       setTimeout(() => {
         if (!this.furnaceReplies.has(rid)) return
         this.furnaceReplies.delete(rid)
-        resolve(op === 'take' ? null : stack)
+        resolve()
       }, 4000)
     })
 
@@ -325,6 +663,16 @@ export default class Network {
     })
   }
 
+  /** a world chat line arrived (own: this player said it) */
+  onChat: ((line: ChatLine, own: boolean) => void) | null = null
+
+  /** say something to everyone in this world */
+  sendChat = (text: string) => {
+    if (!this.room) return false
+    this.room.send('chat', { text })
+    return true
+  }
+
   /** Boxity emote picker: '' stops. */
   sendEmote = (id: string) => {
     if (!this.room) return
@@ -333,15 +681,6 @@ export default class Network {
 
   localEmote = ''
 
-  sendAttack = (mobId: number, weapon: string) => {
-    this.room?.send('attack', { mobId, weapon })
-  }
-  sendDrop = (stacks: { id: string; count: number }[]) => {
-    this.room?.send('drop', { stacks })
-  }
-  sendDead = (dead: boolean) => {
-    this.room?.send('dead', { dead })
-  }
 
   update = () => {
     const now = performance.now()
@@ -355,17 +694,22 @@ export default class Network {
     if (now - this.lastSend >= SEND_INTERVAL) {
       this.camera.getWorldDirection(direction)
       const ry = Math.atan2(direction.x, direction.z)
+      const rx = Math.asin(Math.max(-1, Math.min(1, direction.y)))
       const { x, y, z } = this.camera.position
       const l = this.last
       const moved =
         Math.abs(x - l.x) > 0.01 ||
         Math.abs(y - l.y) > 0.01 ||
         Math.abs(z - l.z) > 0.01
-      if (moved || Math.abs(ry - l.ry) > 0.01 || Number.isNaN(l.x)) {
+      const acted = this.act !== l.f || this.swings !== l.sw
+      if (moved || acted || Math.abs(ry - l.ry) > 0.01 || Math.abs(rx - l.rx) > 0.02 || Number.isNaN(l.x)) {
         l.x = x
         l.y = y
         l.z = z
         l.ry = ry
+        l.rx = rx
+        l.f = this.act
+        l.sw = this.swings
         room.send('move', l)
         this.lastSend = now
       }

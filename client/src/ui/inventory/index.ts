@@ -1,20 +1,31 @@
-import Inventory, { HOTBAR_SIZE, INVENTORY_SIZE, clickSlot, type Slots } from '../../inventory'
-import { consumeGrid, matchRecipe } from '../../crafting'
+import Inventory, { HOTBAR_SIZE, INVENTORY_SIZE, type InvOp, type Slots } from '../../inventory'
 import { getItem } from '../../items'
+import { matchRecipe } from '../../crafting'
 import { renderSlot } from '../hotbar'
+import RecipeBook from '../recipebook'
 
 /**
  * Inventory screen (E) with a 2x2 crafting grid, or the crafting table
  * screen with 3x3. Java mouse rules: left = whole stack, right = one / half,
  * shift-click = quick move, click the result to craft (shift = craft all).
+ * The Recipe Book (button next to the grid) lays known recipes into the grid.
+ * Left of the 2x2 grid: the armour slots (head, chest, legs, feet) and the off hand; empty ones show
+ * a faint outline of what goes there. Shift-click puts armour on (a shield into the off hand).
  */
+
+/** empty equipment slots show a faint picture of what goes there */
+const EQUIP_HINTS = ['leather_helmet', 'leather_chestplate', 'leather_leggings', 'leather_boots', 'shield']
+const EQUIP_TITLES = ['Head', 'Chest', 'Legs', 'Feet', 'Off hand']
 export default class InventoryScreen {
-  constructor(inventory: Inventory) {
+  constructor(inventory: Inventory, ops: (op: InvOp) => void) {
     this.inventory = inventory
+    this.ops = ops
     this.root.className = 'inv-screen hidden'
     this.root.innerHTML = `
       <div class="inv-title" id="inv-title">Crafting</div>
       <div class="inv-craft">
+        <div class="inv-equip" id="inv-equip"><div class="inv-grid armor-grid" id="armor-grid"></div></div>
+        <button class="rb-toggle" title="Recipe Book">Recipes</button>
         <div class="inv-grid craft-grid" id="craft-grid"></div>
         <div class="inv-arrow">➡</div>
         <div class="item result" id="craft-result"></div>
@@ -22,6 +33,12 @@ export default class InventoryScreen {
       <div class="inv-title">Inventory</div>
       <div class="inv-grid main-grid" id="main-grid"></div>
       <div class="inv-grid hotbar-grid" id="hotbar-grid"></div>`
+    this.book = new RecipeBook(inventory, ops)
+    this.root.appendChild(this.book.root)
+    this.root.querySelector('.rb-toggle')!.addEventListener('mousedown', e => {
+      e.preventDefault()
+      this.book.toggle()
+    })
     document.body.appendChild(this.root)
     this.cursorEl.className = 'item cursor-stack hidden'
     document.body.appendChild(this.cursorEl)
@@ -32,12 +49,32 @@ export default class InventoryScreen {
     this.result = this.root.querySelector('#craft-result') as HTMLElement
     this.title = this.root.querySelector('#inv-title') as HTMLElement
 
+    this.equipBox = this.root.querySelector('#inv-equip') as HTMLElement
+    const armorGrid = this.root.querySelector('#armor-grid') as HTMLElement
+    for (let i = 0; i < 5; i++) {
+      const el = document.createElement('div')
+      el.className = `item equip-slot${i === 4 ? ' off-slot' : ''}`
+      el.title = EQUIP_TITLES[i]
+      const hint = document.createElement('div')
+      hint.className = 'equip-hint'
+      const icon = getItem(EQUIP_HINTS[i])?.icon
+      if (icon) hint.style.backgroundImage = `url(${icon})`
+      el.appendChild(hint)
+      el.addEventListener('mousedown', e => {
+        e.preventDefault()
+        if (e.shiftKey) this.ops({ op: 'shift', space: 'equip', i })
+        else this.ops({ op: 'click', space: 'equip', i, right: e.button === 2 })
+      })
+      this.equipEls[i] = el
+      if (i < 4) armorGrid.appendChild(el)
+      else this.equipBox.appendChild(el)
+    }
     for (let i = HOTBAR_SIZE; i < INVENTORY_SIZE; i++) this.mainGrid.appendChild(this.slotEl(inventory.slots, i))
     for (let i = 0; i < HOTBAR_SIZE; i++) this.hotbarGrid.appendChild(this.slotEl(inventory.slots, i))
 
     this.result.addEventListener('mousedown', e => {
       e.preventDefault()
-      this.craft(e.shiftKey)
+      this.ops({ op: 'craft', size: this.size, all: e.shiftKey })
     })
 
     document.addEventListener('mousemove', e => {
@@ -50,6 +87,8 @@ export default class InventoryScreen {
   }
 
   inventory: Inventory
+  /** every change goes through the world (server-checked in multiplayer) */
+  ops: (op: InvOp) => void
   root = document.createElement('div')
   cursorEl = document.createElement('div')
   craftGrid: HTMLElement
@@ -59,78 +98,24 @@ export default class InventoryScreen {
   title: HTMLElement
   size: 2 | 3 = 2
   isOpen = false
+  book: RecipeBook
   private slotEls: HTMLElement[] = []
   private craftEls: HTMLElement[] = []
+  private equipEls: HTMLElement[] = []
+  private equipBox: HTMLElement
   onClose: (() => void) | null = null
 
   private slotEl(slots: Slots, index: number) {
     const el = document.createElement('div')
     el.className = 'item'
+    const space = slots === this.inventory.slots ? 'inv' : 'grid'
     el.addEventListener('mousedown', e => {
       e.preventDefault()
-      if (e.shiftKey && slots === this.inventory.slots) this.quickMove(index)
-      else if (e.shiftKey) this.quickMoveFromGrid(index)
-      else clickSlot(this.inventory, slots, index, e.button === 2)
+      if (e.shiftKey) this.ops({ op: 'shift', space, i: index })
+      else this.ops({ op: 'click', space, i: index, right: e.button === 2 })
     })
-    if (slots === this.inventory.slots) this.slotEls[index] = el
+    if (space === 'inv') this.slotEls[index] = el
     return el
-  }
-
-  /** shift-click: hotbar <-> main inventory */
-  private quickMove(index: number) {
-    const inv = this.inventory
-    const s = inv.slots[index]
-    if (!s) return
-    const def = getItem(s.id)
-    if (!def) return
-    const [from, to] = index < HOTBAR_SIZE ? [HOTBAR_SIZE, INVENTORY_SIZE] : [0, HOTBAR_SIZE]
-    for (let i = from; i < to && s.count > 0; i++) {
-      const t = inv.slots[i]
-      if (t && t.id === s.id && t.count < def.maxStack) {
-        const n = Math.min(def.maxStack - t.count, s.count)
-        t.count += n
-        s.count -= n
-      }
-    }
-    for (let i = from; i < to && s.count > 0; i++) {
-      if (!inv.slots[i]) {
-        inv.slots[i] = { ...s }
-        s.count = 0
-      }
-    }
-    if (s.count <= 0) inv.slots[index] = null
-    inv.changed()
-  }
-
-  private quickMoveFromGrid(index: number) {
-    const s = this.inventory.grid[index]
-    if (!s) return
-    const left = this.inventory.add(s.id, s.count)
-    s.count = left
-    if (left <= 0) this.inventory.grid[index] = null
-    this.inventory.changed()
-  }
-
-  private craft(all: boolean) {
-    const inv = this.inventory
-    let made = 0
-    for (;;) {
-      const res = matchRecipe(inv.grid, this.size)
-      if (!res) break
-      const def = getItem(res.id)
-      if (!def) break
-      if (all) {
-        if (inv.add(res.id, res.count) > 0) break
-      } else {
-        if (inv.cursor && (inv.cursor.id !== res.id || inv.cursor.count + res.count > def.maxStack)) break
-        if (inv.cursor) inv.cursor.count += res.count
-        else inv.cursor = { id: res.id, count: res.count }
-      }
-      consumeGrid(inv.grid)
-      made++
-      if (!all || made > 64) break
-    }
-    if (made) inv.changed()
   }
 
   open(size: 2 | 3) {
@@ -139,6 +124,8 @@ export default class InventoryScreen {
     this.craftGrid.innerHTML = ''
     this.craftEls = []
     this.craftGrid.classList.toggle('three', size === 3)
+    // armour is worn from the player's own inventory screen (not at a crafting table)
+    this.equipBox.classList.toggle('hidden', size === 3)
     // the grid is always stored 3x3 row-major; the 2x2 uses its top-left cells
     for (let r = 0; r < size; r++)
       for (let c = 0; c < size; c++) {
@@ -149,15 +136,17 @@ export default class InventoryScreen {
       }
     this.isOpen = true
     this.root.classList.remove('hidden')
+    this.book.attach(size)
     this.render()
   }
 
   close() {
     if (!this.isOpen) return
     this.isOpen = false
-    this.inventory.returnGrid()
-    this.inventory.returnCursor()
+    // crafting grid and cursor go back into the inventory
+    this.ops({ op: 'close' })
     this.root.classList.add('hidden')
+    this.book.detach()
     this.cursorEl.classList.add('hidden')
     this.onClose?.()
   }
@@ -167,9 +156,14 @@ export default class InventoryScreen {
     const inv = this.inventory
     for (let i = 0; i < INVENTORY_SIZE; i++) renderSlot(this.slotEls[i], inv.slots[i])
     for (let i = 0; i < 9; i++) if (this.craftEls[i]) renderSlot(this.craftEls[i], inv.grid[i])
+    for (let i = 0; i < 5; i++) {
+      renderSlot(this.equipEls[i], inv.equip[i])
+      this.equipEls[i].classList.toggle('filled', !!inv.equip[i])
+    }
     const res = matchRecipe(inv.grid, this.size)
     renderSlot(this.result, res ? { id: res.id, count: res.count } : null)
     renderSlot(this.cursorEl, inv.cursor)
     this.cursorEl.classList.toggle('hidden', !inv.cursor)
+    this.book.render()
   }
 }

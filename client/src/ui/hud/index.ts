@@ -1,14 +1,54 @@
 import Survival from '../../survival'
 import { boxity } from '../../bloxity'
-import foodIcon from '../../static/textures/item/cooked_porkchop.png'
+import { makeIcons } from '../../items/icons'
+import { EFFECT_REGISTRY } from '../../../../server/src/sim/content/index.ts'
+
+/** the hunger bar's drumstick and the armour bar's chestplate (drawn in code) */
+const foodIcon = makeIcons().hunger
+const armorIcon = makeIcons().armor
 
 /**
- * Survival HUD: hearts and hunger above the hotbar, a red hurt flash, and
- * the death screen (centre of the screen; Boxity's banners sit at the edges).
+ * The hearts: 9 x 8 pixel art drawn once in code (outline K, red R, a highlight H, shade D), as CSS
+ * images: full, half (the left half full), empty, and golden ones for Absorption.
+ */
+const HEART = ['.KK...KK.', 'KRRK.KRRK', 'KRHRKRRDK', 'KRRRRRRDK', '.KRRRRDK.', '..KRRDK..', '...KDK...', '....K....']
+type HeartColours = Record<'K' | 'R' | 'H' | 'D', string>
+const RED: HeartColours = { K: '#2a0606', R: '#e3262b', H: '#ffc8c8', D: '#a8151b' }
+const EMPTY: HeartColours = { K: '#2a0606', R: '#4a1315', H: '#5c1b1d', D: '#3a0d0f' }
+const GOLD: HeartColours = { K: '#2e1d02', R: '#f2c21b', H: '#fff4b8', D: '#b9860b' }
+const heartImage = (fill: HeartColours, rest: HeartColours, split = 9) => {
+  const c = document.createElement('canvas')
+  c.width = 9
+  c.height = 8
+  const g = c.getContext('2d')
+  if (!g) return 'none'
+  HEART.forEach((row, y) => {
+    for (let x = 0; x < 9; x++) {
+      const ch = row[x] as keyof HeartColours | '.'
+      if (ch === '.') continue
+      g.fillStyle = (x < split ? fill : rest)[ch]
+      g.fillRect(x, y, 1, 1)
+    }
+  })
+  return `url(${c.toDataURL()})`
+}
+const setHeartImages = () => {
+  const root = document.documentElement.style
+  root.setProperty('--heart-full', heartImage(RED, RED))
+  root.setProperty('--heart-half', heartImage(RED, EMPTY, 5))
+  root.setProperty('--heart-empty', heartImage(EMPTY, EMPTY))
+  root.setProperty('--heart-gold', heartImage(GOLD, GOLD))
+  root.setProperty('--heart-gold-half', heartImage(GOLD, EMPTY, 5))
+}
+
+/**
+ * Survival HUD: hearts and hunger above the hotbar (armour above the hearts while any is worn), a red
+ * hurt flash, and the death screen (centre of the screen; Boxity's banners sit at the edges).
  */
 export default class Hud {
   constructor(survival: Survival) {
     this.survival = survival
+    setHeartImages()
 
     this.root.className = 'hud hidden'
     this.hearts.className = 'hearts'
@@ -22,18 +62,44 @@ export default class Hud {
     for (let i = 0; i < 10; i++) {
       const h = document.createElement('span')
       h.className = 'heart'
-      h.textContent = '♥'
       this.hearts.appendChild(h)
       const f = document.createElement('img')
       f.className = 'food'
-      f.src = foodIcon
+      f.src = foodIcon()
       f.alt = ''
       this.hunger.appendChild(f)
     }
+    this.armor.className = 'armor-bar hidden'
+    for (let i = 0; i < 10; i++) {
+      const a = document.createElement('img')
+      a.className = 'armor-pt'
+      a.src = armorIcon()
+      a.alt = ''
+      this.armor.appendChild(a)
+    }
+    // experience: a segmented bar between the hearts / food and the hotbar, the level above its middle
+    this.xpBar.className = 'xp-bar'
+    this.xpFill.className = 'xp-fill'
+    this.xpBar.appendChild(this.xpFill)
+    this.xpLevel.className = 'xp-level'
+    this.root.append(this.xpBar, this.xpLevel)
+    // golden hearts (Absorption) over the red ones
+    this.gold.className = 'hearts gold hidden'
+    for (let i = 0; i < 10; i++) {
+      const h = document.createElement('span')
+      h.className = 'heart'
+      this.gold.appendChild(h)
+    }
+    // the active effects, under the minimap
+    this.effectsEl.className = 'effects-list'
+    document.body.appendChild(this.effectsEl)
+    const left = document.createElement('div')
+    left.className = 'hud-left'
+    left.append(this.armor, this.gold, this.hearts)
     const right = document.createElement('div')
     right.className = 'hud-right'
     right.append(this.air, this.hunger)
-    this.root.append(this.hearts, right)
+    this.root.append(left, right)
     document.body.appendChild(this.root)
 
     this.flash.className = 'hurt-flash'
@@ -65,7 +131,16 @@ export default class Hud {
   hearts = document.createElement('div')
   hunger = document.createElement('div')
   air = document.createElement('div')
+  armor = document.createElement('div')
+  gold = document.createElement('div')
+  effectsEl = document.createElement('div')
+  private effectsKey = ''
+  xpBar = document.createElement('div')
+  xpFill = document.createElement('div')
+  xpLevel = document.createElement('div')
+  private xpShown = -1
   private airShown = -1
+  private armorShown = -1
   flash = document.createElement('div')
   death = document.createElement('div')
   respawnButton: HTMLButtonElement
@@ -76,6 +151,55 @@ export default class Hud {
 
   setVisible(v: boolean) {
     this.root.classList.toggle('hidden', !v)
+  }
+
+  /** armour points (0..20): 10 chestplates, half ones for odd points; hidden with none worn */
+  setArmor(points: number) {
+    const p = Math.max(0, Math.min(20, Math.round(points)))
+    if (p === this.armorShown) return
+    this.armorShown = p
+    this.armor.classList.toggle('hidden', p === 0)
+    const pts = this.armor.children
+    for (let i = 0; i < 10; i++) {
+      const v = p - i * 2
+      pts[i].className = `armor-pt ${v >= 2 ? 'full' : v >= 1 ? 'half' : 'empty'}`
+    }
+  }
+
+  /** the active effects: a coloured badge, the name and level, the time left (redrawn when a second ticks) */
+  setEffects(list: { id: string; level: number; left: number }[], visible: boolean) {
+    const key = visible ? list.map(e => `${e.id}${e.level}${Math.ceil(e.left)}`).join('|') : ''
+    if (key === this.effectsKey) return
+    this.effectsKey = key
+    this.effectsEl.textContent = ''
+    if (!visible) return
+    for (const e of list.slice(0, 8)) {
+      const d = EFFECT_REGISTRY.get(e.id)
+      if (!d) continue
+      const row = document.createElement('div')
+      row.className = `effect${d.bad ? ' bad' : ''}${e.left < 10 ? ' ending' : ''}`
+      const badge = document.createElement('span')
+      badge.className = 'effect-badge'
+      badge.style.background = d.color
+      const name = document.createElement('span')
+      name.className = 'effect-name'
+      name.textContent = `${d.name}${e.level > 1 ? ` ${['', 'I', 'II', 'III', 'IV', 'V'][e.level] ?? e.level}` : ''}`
+      const time = document.createElement('span')
+      time.className = 'effect-time'
+      const s = Math.max(0, Math.ceil(e.left))
+      time.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+      row.append(badge, name, time)
+      this.effectsEl.appendChild(row)
+    }
+  }
+
+  /** experience: level and how far into it (0..1) */
+  setXp(level: number, progress: number) {
+    const key = level * 1000 + Math.round(progress * 200)
+    if (key === this.xpShown) return
+    this.xpShown = key
+    this.xpFill.style.width = `${Math.max(0, Math.min(1, progress)) * 100}%`
+    this.xpLevel.textContent = level > 0 ? String(level) : ''
   }
 
   /** breath bubbles (0..1), shown only while not full; drawn right to left like Java */
@@ -91,6 +215,13 @@ export default class Hud {
 
   render = () => {
     const h = this.survival.health
+    const ab = Math.min(20, Math.ceil(this.survival.absorb))
+    this.gold.classList.toggle('hidden', ab <= 0)
+    const golds = this.gold.children
+    for (let i = 0; i < 10; i++) {
+      const v = ab - i * 2
+      golds[i].className = `heart ${v >= 2 ? 'full' : v >= 1 ? 'half' : 'gone'}`
+    }
     const hearts = this.hearts.children
     for (let i = 0; i < 10; i++) {
       const v = h - i * 2

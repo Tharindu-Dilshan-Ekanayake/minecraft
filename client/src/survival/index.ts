@@ -13,6 +13,8 @@ export default class Survival {
   saturation = 5
   exhaustion = 0
   dead = false
+  /** extra health from Absorption (golden hearts): taken first */
+  absorb = 0
 
   private regenTimer = 0
   private starveTimer = 0
@@ -41,6 +43,11 @@ export default class Survival {
     // brief invulnerability like Java's hurt cooldown (0.5 s)
     if (this.hurtTimer > 0) return
     this.hurtTimer = 0.5
+    if (this.absorb > 0) {
+      const soak = Math.min(this.absorb, amount)
+      this.absorb -= soak
+      amount -= soak
+    }
     this.health = Math.max(0, this.health - amount)
     this.onHurt?.(amount)
     this.changed()
@@ -66,8 +73,9 @@ export default class Survival {
   }
 
   /** Landing after a fall: damage = blocks fallen - 3 (Java). */
-  fall(distance: number) {
-    const dmg = Math.floor(distance - 3)
+  /** a fall: 1 per block past 3; factor: armour enchantments (Soft Landing, Ward) */
+  fall(distance: number, factor = 1) {
+    const dmg = Math.floor((distance - 3) * factor)
     if (dmg > 0) this.damage(dmg)
   }
 
@@ -77,6 +85,7 @@ export default class Survival {
     this.saturation = 5
     this.exhaustion = 0
     this.dead = false
+    this.absorb = 0
     this.regenTimer = this.starveTimer = this.hurtTimer = 0
     this.changed()
   }

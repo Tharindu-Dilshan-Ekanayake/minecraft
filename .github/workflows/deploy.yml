@@ -1,17 +1,23 @@
-# Boxity deploy: one build, two platforms.
+# Boxity Legion deploy for MineBuild (game id: minebuild).
 #
-#   main -> production channel, dev -> playtest (dev) channel.
-#   Every push goes to prod; stage too once LEGION_DEPLOY_TOKEN_STAGE exists.
-#   Manual runs (workflow_dispatch) pick ONE target.
+#   main -> prod channel, dev -> dev channel.
+#   Every push deploys to the live platform; also to stage once LEGION_DEPLOY_TOKEN_STAGE exists.
+#   Manual runs (workflow_dispatch) pick ONE platform.
 #
-# Secrets (repository settings > Secrets > Actions):
-#   LEGION_DEPLOY_TOKEN        from hosting.bloxity.io         (required)
-#   LEGION_DEPLOY_TOKEN_STAGE  from hosting.stage.bloxity.io   (optional: enables stage)
+#   1. The game server (./server) is built as a Docker image and pushed to GHCR:
+#        ghcr.io/<owner>/minebuild-server:<channel>-<sha>
+#      After the FIRST push, make the package public once (GitHub > Packages >
+#      minebuild-server > Package settings > Change visibility > Public).
+#   2. Legion is told to roll that image out (JSON deploy call, seatCap = players per pod).
+#   3. The client (client/dist) is zipped and uploaded as the frontend for the same version.
 #
-# The client build never receives an environment, API URL or domain: the
-# platform tells the running game which environment it is in.
-# Reference: docs.bloxity.io > Environments > Release flow.
-name: Deploy to Boxity
+# Secrets (repository Settings > Secrets and variables > Actions):
+#   LEGION_DEPLOY_TOKEN        from hosting.bloxity.io        (required)
+#   LEGION_DEPLOY_TOKEN_STAGE  from hosting.stage.bloxity.io  (optional: enables stage)
+#
+# Legion injects PORT, NODE_ENV, CLIENT_ORIGIN, JWT_SECRET, MONGODB_URI, BLOXITY_GAME_ID,
+# BLOXITY_CHANNEL and POD_NAME into the server; nothing secret is baked into the image.
+name: Deploy to Boxity Legion
 
 on:
   push:
@@ -21,20 +27,21 @@ on:
       target:
         description: Platform to deploy to
         type: choice
-        options: [staging, prod]
-        default: staging
+        options: [live, stage]
+        default: live
 
 concurrency:
   group: deploy-${{ github.ref }}
   cancel-in-progress: false
 
 env:
-  # id from the Boxity hosting dashboard (<id>.host.bloxity.io)
-  GAME_ID: ${{ vars.BLOXITY_GAME_ID }}
+  GAME_ID: minebuild
+  # players per pod: the server's MAX_ONLINE (server/src/rooms/seats.ts, env WORLD_MAX_ONLINE)
+  SEAT_CAP: 25
 
 jobs:
   targets:
-    name: Pick targets
+    name: Pick platforms
     runs-on: ubuntu-latest
     outputs:
       list: ${{ steps.pick.outputs.list }}
@@ -42,118 +49,132 @@ jobs:
       - id: pick
         env:
           HAS_STAGE: ${{ secrets.LEGION_DEPLOY_TOKEN_STAGE != '' }}
+          EVENT: ${{ github.event_name }}
           MANUAL_TARGET: ${{ github.event.inputs.target }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          if [ "$EVENT" = "workflow_dispatch" ]; then
             echo "list=[\"$MANUAL_TARGET\"]" >> "$GITHUB_OUTPUT"
           elif [ "$HAS_STAGE" = "true" ]; then
-            echo 'list=["prod","staging"]' >> "$GITHUB_OUTPUT"
+            echo 'list=["live","stage"]' >> "$GITHUB_OUTPUT"
           else
-            echo 'list=["prod"]' >> "$GITHUB_OUTPUT"
+            echo 'list=["live"]' >> "$GITHUB_OUTPUT"
           fi
 
-  build:
-    name: Build (one bundle for every platform)
+  client:
+    name: Build client
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: client/package-lock.json
       - run: npm --prefix client ci
-      - run: npm --prefix server ci
       - run: npm --prefix client run build
-      - run: npm --prefix server run build
       - uses: actions/upload-artifact@v4
         with:
           name: client-dist
           path: client/dist
           retention-days: 3
-      - uses: actions/upload-artifact@v4
+
+  image:
+    name: Build + push server image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.tag.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: tag
+        env:
+          OWNER: ${{ github.repository_owner }}
+          CHANNEL: ${{ github.ref_name == 'main' && 'prod' || 'dev' }}
+        run: |
+          # GHCR image names must be lower case
+          owner=$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')
+          echo "image=ghcr.io/${owner}/${GAME_ID}-server:${CHANNEL}-${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@v3
         with:
-          name: server-build
-          path: |
-            server/build
-            server/package.json
-            server/package-lock.json
-          retention-days: 3
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: ./server
+          push: true
+          tags: ${{ steps.tag.outputs.image }}
 
   deploy:
     name: Deploy ${{ matrix.target }}
-    needs: [targets, build]
+    needs: [targets, client, image]
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         target: ${{ fromJson(needs.targets.outputs.list) }}
     env:
-      # channel from the branch: main = production, anything else = dev (playtest)
-      CHANNEL: ${{ github.ref_name == 'main' && 'production' || 'dev' }}
+      CHANNEL: ${{ github.ref_name == 'main' && 'prod' || 'dev' }}
+      IMAGE: ${{ needs.image.outputs.image }}
     steps:
-      - uses: actions/checkout@v4
-
       - name: Resolve platform
         id: platform
         env:
           TARGET: ${{ matrix.target }}
-          TOKEN_PROD: ${{ secrets.LEGION_DEPLOY_TOKEN }}
+          TOKEN_LIVE: ${{ secrets.LEGION_DEPLOY_TOKEN }}
           TOKEN_STAGE: ${{ secrets.LEGION_DEPLOY_TOKEN_STAGE }}
         run: |
           set -euo pipefail
-          if [ "$TARGET" = "staging" ]; then
-            # a staging job never reads or falls back to the prod token
+          if [ "$TARGET" = "stage" ]; then
+            # a stage job never falls back to the live token
             if [ -z "$TOKEN_STAGE" ]; then
               echo "::error::LEGION_DEPLOY_TOKEN_STAGE is not set; cannot deploy to stage" >&2
               exit 1
             fi
-            echo "api-url=https://api.stage.bloxity.io" >> "$GITHUB_OUTPUT"
             echo "legion-url=https://legion.stage.bloxity.io" >> "$GITHUB_OUTPUT"
-            echo "image-tag=stage-${CHANNEL}-${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+            echo "api-url=https://api.stage.bloxity.io" >> "$GITHUB_OUTPUT"
+            echo "::add-mask::$TOKEN_STAGE"
             echo "DEPLOY_TOKEN=$TOKEN_STAGE" >> "$GITHUB_ENV"
           else
-            if [ -z "$TOKEN_PROD" ]; then
-              echo "::error::LEGION_DEPLOY_TOKEN is not set; cannot deploy to prod" >&2
+            if [ -z "$TOKEN_LIVE" ]; then
+              echo "::error::LEGION_DEPLOY_TOKEN is not set; cannot deploy" >&2
               exit 1
             fi
-            echo "api-url=https://api.bloxity.io" >> "$GITHUB_OUTPUT"
             echo "legion-url=https://legion.bloxity.io" >> "$GITHUB_OUTPUT"
-            echo "image-tag=${CHANNEL}-${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
-            echo "DEPLOY_TOKEN=$TOKEN_PROD" >> "$GITHUB_ENV"
+            echo "api-url=https://api.bloxity.io" >> "$GITHUB_OUTPUT"
+            echo "::add-mask::$TOKEN_LIVE"
+            echo "DEPLOY_TOKEN=$TOKEN_LIVE" >> "$GITHUB_ENV"
           fi
+
+      - name: Deploy server (Legion)
+        env:
+          LEGION_URL: ${{ steps.platform.outputs.legion-url }}
+        run: |
+          set -euo pipefail
+          body=$(jq -nc --arg channel "$CHANNEL" --arg image "$IMAGE" --arg version "$GITHUB_SHA" \
+            --argjson seatCap "$SEAT_CAP" '{channel: $channel, image: $image, version: $version, seatCap: $seatCap}')
+          curl --fail-with-body -sS -X POST "$LEGION_URL/v1/apps/$GAME_ID/deploy" \
+            -H "Authorization: Bearer $DEPLOY_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d "$body"
 
       - uses: actions/download-artifact@v4
         with:
           name: client-dist
-          path: client/dist
-      - uses: actions/download-artifact@v4
-        with:
-          name: server-build
-          path: server
+          path: dist
 
-      # Preferred: the Boxity deploy action (add .github/actions/bloxity-deploy
-      # from docs.bloxity.io > Environments > Release flow). Until it is in the
-      # repo, the two curl steps below do the same with this target's token.
-      - name: Deploy server (Legion)
-        env:
-          LEGION_URL: ${{ steps.platform.outputs.legion-url }}
-          IMAGE_TAG: ${{ steps.platform.outputs.image-tag }}
-        run: |
-          set -euo pipefail
-          tar -czf server.tgz -C server build package.json package-lock.json
-          curl --fail-with-body -sS -X POST "$LEGION_URL/v1/apps/$GAME_ID/deploy" \
-            -H "Authorization: Bearer $DEPLOY_TOKEN" \
-            -F "channel=$CHANNEL" \
-            -F "tag=$IMAGE_TAG" \
-            -F "roomSize=25" \
-            -F "bundle=@server.tgz"
-
-      - name: Deploy frontend (hosting)
+      - name: Deploy frontend
         env:
           API_URL: ${{ steps.platform.outputs.api-url }}
         run: |
           set -euo pipefail
-          (cd client/dist && zip -qr ../../frontend.zip .)
-          curl --fail-with-body -sS -X POST "$API_URL/v1/hosting/games/$GAME_ID/frontend" \
+          # source maps stay out of the upload (players never fetch them; keeps the source private)
+          (cd dist && zip -qr ../build.zip . -x '*.map')
+          ls -l build.zip
+          curl --fail-with-body -sS -X POST \
+            "$API_URL/v1/hosting/games/$GAME_ID/frontend?channel=$CHANNEL&version=$GITHUB_SHA" \
             -H "Authorization: Bearer $DEPLOY_TOKEN" \
-            -F "channel=$CHANNEL" \
-            -F "bundle=@frontend.zip"
+            -H "Content-Type: application/zip" \
+            --data-binary @build.zip

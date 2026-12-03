@@ -21,6 +21,7 @@ import * as SkeletonUtilsModule from 'three/examples/jsm/utils/SkeletonUtils'
 // the r137 typings declare a namespace, the runtime exports `clone` directly
 const skeletonClone = (SkeletonUtilsModule as unknown as { clone(o: THREE.Object3D): THREE.Object3D }).clone
 import { avatarCdn } from './env'
+import { ACT_BOW, ACT_EAT, ACT_GUARD, ACT_MINE, ACT_SPRINT } from '../../../server/src/sim/constants.ts'
 
 const sdk = () => window.Legion?.SDK ?? null
 
@@ -37,6 +38,39 @@ export const isEquippedId = (id: unknown): id is string =>
 const gltfLoader = new GLTFLoader()
 const objLoader = new OBJLoader()
 const textureLoader = new THREE.TextureLoader()
+
+/** an item as held: its mesh (shared geometry and material, from the first-person hand's cache) */
+export type HeldModel = { mesh: THREE.Mesh; flat: boolean; stem?: boolean }
+let heldModelOf: ((id: string) => HeldModel | null) | null = null
+/** where other players' held items come from (main: the first-person hand builds and caches them) */
+export const setHeldModels = (fn: (id: string) => HeldModel | null) => {
+  heldModelOf = fn
+}
+
+/** what another player is doing (RemotePlayers fills it from the room state every frame) */
+export type AvatarPose = {
+  /** horizontal speed (blocks / s) */
+  speed: number
+  /** look pitch (radians, up +) */
+  pitch: number
+  /** ACT_* flags */
+  act: number
+  /** swing counter: a new value plays one swing */
+  swing: number
+  /** 0..1, eased: how far into a sneak */
+  crouch: number
+  held: string
+  off: string
+}
+
+/** bones turned by the walk / swing / sneak / look animations (player.glb names) */
+const POSE_BONES = ['Spine1', 'Neck1', 'ArmR1', 'ArmL1', 'LegR1', 'LegL1']
+/** rig units: the fist, from the shoulder (the arm hangs 2.4 down) */
+const FIST_DOWN = 2.15
+/** held items' size (rig units; the rig is 6.4 tall for the game's 1.8) */
+const HELD_FLAT = 1.9
+const HELD_BLOCK = 0.95
+const SWING_SECS = 0.3
 
 let basePromise: Promise<GLTF> | null = null
 /** rest transform inverses of every player.glb bone, captured once before any animation */
@@ -244,6 +278,9 @@ const _m = new THREE.Matrix4()
 const _p = new THREE.Vector3()
 const _wq = new THREE.Quaternion()
 const _one = new THREE.Vector3(1, 1, 1)
+const _q3 = new THREE.Quaternion()
+const _s = new THREE.Vector3()
+const _poseEul = new THREE.Euler(0, 0, 0, 'XYZ')
 const _dx = new THREE.Vector3()
 const PART_MESH_NAMES: Record<string, string> = {
   head: 'default_head',
@@ -292,11 +329,28 @@ export class RemoteAvatar {
   private back: THREE.Object3D | null = null
   private accessories: Record<string, AccessoryEntry[] | null> = {}
   private current: LegionEquipped = {}
+  /** the rig the current look was put on (a new rig is dressed from scratch) */
+  private dressedModel: THREE.Group | null = null
   private props: Partial<LegionProportions> = {}
   private neckOffsetBindY = 0
   private character: LegionCharacter | null = null
   /** set while an emote is playing so the owner can stop it on movement */
   emoteId = ''
+
+  // ---- animation (walk, swing, sneak, look, items in the hands)
+  /** each posed bone's parent turn at rest (model space), and its inverse */
+  private poseParent = new Map<string, { q: THREE.Quaternion; inv: THREE.Quaternion }>()
+  /** at the fists, in the model's axes (children of the arm bones) */
+  private fistR: THREE.Group | null = null
+  private fistL: THREE.Group | null = null
+  private heldR = ''
+  private heldL = ''
+  private heldMeshR: THREE.Mesh | null = null
+  private heldMeshL: THREE.Mesh | null = null
+  private walkPhase = 0
+  private walkAmp = 0
+  private swingT = 1
+  private lastSwing = -1
 
   constructor(root: THREE.Group) {
     this.root = root
@@ -430,8 +484,10 @@ export class RemoteAvatar {
         }
       }
     })
+    if (this.skeleton) this.shareSkeleton(scene, this.skeleton)
     if (this.skeleton && !this.character) this.patchSkeleton(this.skeleton)
     this.emote = new EmotePlayer(this.bones, this.bind)
+    this.preparePose(scene)
     // the custom character gets its own texture, nothing else
     if (this.character?.textureUrl) {
       const tex = loadTexture(this.character.textureUrl)
@@ -448,12 +504,16 @@ export class RemoteAvatar {
   private applyEquipped(eq: LegionEquipped, rev: number) {
     const s = sdk()
     if (!s || !this.model) return
-    const prev = this.current
+    // a new rig (first look, or back from a custom character) gets the whole look: an empty look
+    // (a guest) still needs its default skin, or the avatar stays plain white
+    const fresh = this.dressedModel !== this.model
+    this.dressedModel = this.model
+    const prev: LegionEquipped = fresh ? { skinId: '(new rig)' } : this.current
     this.current = { ...eq }
     const custom = !!this.character
 
     if (!custom) {
-      if (['skinId', 'pantsId', 'shirtId', 'faceId', 'makeupId'].some(f => eq[f] !== prev[f])) {
+      if (fresh || ['skinId', 'pantsId', 'shirtId', 'faceId', 'makeupId'].some(f => eq[f] !== prev[f])) {
         const tex = loadTexture(s.avatar.getSkinTextureUrlFor(eq))
         tex.flipY = false
         for (const m of this.materials) {
@@ -463,7 +523,7 @@ export class RemoteAvatar {
       }
       for (const slot in PART_SLOT) {
         const f = PART_SLOT[slot].field
-        if (eq[f] !== prev[f]) this.swapPart(slot, eq[f], rev)
+        if (fresh || eq[f] !== prev[f]) this.swapPart(slot, eq[f], rev)
       }
     }
     if (eq.hatId !== prev.hatId || !this.hat) this.loadHeadItem('hat', eq.hatId, rev)
@@ -477,7 +537,9 @@ export class RemoteAvatar {
 
   private material(url: string) {
     const tex = loadTexture(url)
-    const mat = new THREE.MeshLambertMaterial({ map: tex, transparent: true, alphaTest: 0.5, side: THREE.DoubleSide })
+    // alphaTest cuts the holes; not 'transparent' (three draws transparent double-sided meshes twice,
+    // recompiling the material state each time)
+    const mat = new THREE.MeshLambertMaterial({ map: tex, alphaTest: 0.5, side: THREE.DoubleSide })
     this.materials.push(mat)
     return mat
   }
@@ -678,6 +740,30 @@ export class RemoteAvatar {
    * shoulderWidth / torsoScaleX / legOffsetX move vertices (not bones) by
    * patching skeleton.boneMatrices, like Boxity's own renderer.
    */
+  /**
+   * Every body part of the rig comes with its own copy of the same skeleton; each copy works out and
+   * uploads its bone matrices every frame (a phone-sized cost per avatar). Parts with the same bones
+   * share the first one instead: one skeleton per avatar.
+   */
+  private shareSkeleton(scene: THREE.Object3D, skel: THREE.Skeleton) {
+    const same = (o: THREE.Skeleton) => {
+      if (o.bones.length !== skel.bones.length) return false
+      for (let i = 0; i < o.bones.length; i++) {
+        if (o.bones[i] !== skel.bones[i]) return false
+        const a = o.boneInverses[i].elements
+        const b = skel.boneInverses[i].elements
+        for (let k = 0; k < 16; k++) if (Math.abs(a[k] - b[k]) > 1e-4) return false
+      }
+      return true
+    }
+    scene.traverse(c => {
+      const sm = c as THREE.SkinnedMesh
+      if (!sm.isSkinnedMesh || sm.skeleton === skel || !same(sm.skeleton)) return
+      sm.skeleton.dispose()
+      sm.bind(skel, sm.bindMatrix)
+    })
+  }
+
   private patchSkeleton(skel: THREE.Skeleton) {
     const orig = skel.update.bind(skel)
     const spine1X = baseBindPos.get('Spine1')?.x ?? 0
@@ -800,6 +886,153 @@ export class RemoteAvatar {
         e.object.matrix.compose(_p, _wq, _one).multiply(e.local)
       }
     }
+  }
+
+  // ------------------------------------------------------------ animation
+
+  /** the posed bones' rest frames and the fists (once per rig, while it is still at rest) */
+  private preparePose(scene: THREE.Object3D) {
+    this.poseParent.clear()
+    this.fistR = this.fistL = null
+    this.heldR = this.heldL = ''
+    this.heldMeshR = this.heldMeshL = null
+    this.lastSwing = -1
+    scene.updateMatrixWorld(true)
+    const toModel = new THREE.Matrix4().copy(scene.matrixWorld).invert()
+    const m = new THREE.Matrix4()
+    for (const name of POSE_BONES) {
+      const bone = this.bones.get(name)
+      if (!bone?.parent) continue
+      const q = new THREE.Quaternion()
+      m.multiplyMatrices(toModel, bone.parent.matrixWorld).decompose(_p, q, _s)
+      this.poseParent.set(name, { q, inv: q.clone().invert() })
+    }
+    // a fist: a group under the arm bone that undoes the bone's rest turn (model axes), at the hand
+    const fist = (name: string) => {
+      const bone = this.bones.get(name)
+      if (!bone) return null
+      const world = new THREE.Quaternion()
+      m.multiplyMatrices(toModel, bone.matrixWorld).decompose(_p, world, _s)
+      const g = new THREE.Group()
+      g.quaternion.copy(world).invert()
+      g.position.set(0, -FIST_DOWN, 0).applyQuaternion(g.quaternion).divide(_s)
+      bone.add(g)
+      return g
+    }
+    this.fistR = fist('ArmR1')
+    this.fistL = fist('ArmL1')
+  }
+
+  /** turn a bone by a model-space rotation from its rest pose (about its own pivot) */
+  private turn(name: string, x: number, z: number) {
+    const bone = this.bones.get(name)
+    const pp = this.poseParent.get(name)
+    const rest = this.boneRest.get(name)
+    if (!bone || !pp || !rest) return
+    _q3.setFromEuler(_poseEul.set(x, 0, z))
+    // local = parent^-1 * R * parent * rest
+    bone.quaternion.copy(pp.inv).multiply(_q3).multiply(pp.q).multiply(rest.q)
+  }
+
+  /** an item into a fist (a new mesh on the shared geometry; still loading: tried again next frame) */
+  private hold(right: boolean, id: string) {
+    const fist = right ? this.fistR : this.fistL
+    if (!fist) return
+    const old = right ? this.heldMeshR : this.heldMeshL
+    if (old) fist.remove(old)
+    let mesh: THREE.Mesh | null = null
+    const model = id && heldModelOf ? heldModelOf(id) : null
+    if (model) {
+      mesh = new THREE.Mesh(model.mesh.geometry, model.mesh.material)
+      if (id === 'shield') {
+        // the shield's face forwards, on the forearm
+        mesh.scale.setScalar(HELD_FLAT * 1.1)
+        mesh.position.set(right ? 0.25 : -0.25, 0.7, 0.55)
+      } else if (!model.flat) {
+        // a block in front of the fist
+        mesh.scale.setScalar(HELD_BLOCK)
+        mesh.position.set(0, -0.35, 0.55)
+      } else {
+        // a sprite held edge-on to the player's sides: its tip (the icon's top right) forwards and
+        // up, its handle (bottom left) in the fist; upright ones (a torch) point forwards out of it
+        mesh.scale.setScalar(HELD_FLAT)
+        if (model.stem) {
+          mesh.rotation.set(Math.PI / 2 - 0.35, -Math.PI / 2, 0, 'XYZ')
+          mesh.position.set(0, -0.1, 0.45)
+        } else {
+          mesh.rotation.set(0, -Math.PI / 2, 0)
+          mesh.position.set(0, 0.3 * HELD_FLAT, 0.3 * HELD_FLAT)
+        }
+      }
+      fist.add(mesh)
+    }
+    if (right) {
+      this.heldMeshR = mesh
+      this.heldR = model || !id ? id : ''
+    } else {
+      this.heldMeshL = mesh
+      this.heldL = model || !id ? id : ''
+    }
+  }
+
+  /**
+   * Called every frame for a dressed player near enough to see: walking legs and arms, the head's
+   * pitch, a sneak's lean, the arm swing (hits, placing, mining), eating, a drawn bow, a raised
+   * shield, and the items in both hands. No allocation (only when the held item changes).
+   */
+  animate(dt: number, now: number, st: AvatarPose) {
+    if (!this.model || !this.poseParent.size) return
+    if (st.held !== this.heldR || (st.held && !this.heldMeshR)) this.hold(true, st.held)
+    if (st.off !== this.heldL || (st.off && !this.heldMeshL)) this.hold(false, st.off)
+    // an emote moves the bones itself
+    if (this.emote?.clip) return
+    const k = 1 - Math.exp(-dt * 10)
+    this.walkAmp += (Math.min(1, st.speed / 4.3) - this.walkAmp) * k
+    this.walkPhase = (this.walkPhase + dt * st.speed * 2.6) % (Math.PI * 2)
+    const sprint = st.act & ACT_SPRINT ? 1.25 : 1
+    const leg = Math.sin(this.walkPhase) * 0.75 * this.walkAmp * sprint
+    if (st.swing !== this.lastSwing) {
+      if (this.lastSwing >= 0) this.swingT = 0
+      this.lastSwing = st.swing
+    }
+    if (st.act & ACT_MINE && this.swingT >= 1) this.swingT = 0
+    if (this.swingT < 1) this.swingT = Math.min(1, this.swingT + dt / SWING_SECS)
+    const sw = this.swingT < 1 ? Math.sin(Math.sqrt(this.swingT) * Math.PI) : 0
+    const lean = 0.45 * st.crouch
+    const pitch = Math.max(-1.2, Math.min(1.2, st.pitch))
+
+    this.turn('Spine1', lean, 0)
+    this.turn('Neck1', -pitch - lean, 0)
+    this.turn('LegR1', leg, 0)
+    this.turn('LegL1', -leg, 0)
+
+    // arms: the walk's counter swing; the right one forwards a little when it holds something
+    let rx = -leg * 0.8 + (st.held ? -0.3 : 0)
+    let rz = 0
+    let lx = leg * 0.8 + (st.off ? -0.2 : 0)
+    let lz = 0
+    const shieldLeft = st.off === 'shield'
+    if (st.act & ACT_BOW) {
+      rx = lx = -1.45 - pitch
+      rz = 0.15
+      lz = -0.45
+    } else if (st.act & ACT_EAT) {
+      rx = -1.2 + Math.sin(now * 0.02) * 0.12
+      rz = 0.45
+    } else if (st.act & ACT_GUARD) {
+      if (shieldLeft) {
+        lx = -0.9
+        lz = -0.35
+      } else {
+        rx = -0.9
+        rz = 0.35
+      }
+    }
+    // the swing: up and across, then back down
+    rx -= sw * 1.5
+    rz += sw * 0.4
+    this.turn('ArmR1', rx, rz)
+    this.turn('ArmL1', lx, lz)
   }
 
   // ------------------------------------------------------------ emotes

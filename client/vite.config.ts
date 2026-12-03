@@ -25,8 +25,14 @@ export default {
   // the mob simulation is shared with the server (server/src/sim)
   server: { fs: { allow: ['..'] } },
   build: {
+    // es2022: top-level await (main.ts yields during boot); every browser with WebGL 2 games in mind
+    target: 'es2022',
     chunkSizeWarningLimit: 2000,
     assetsInlineLimit: 0,
-    sourcemap: true
+    sourcemap: true,
+    rollupOptions: {
+      // the multiplayer client (loaded on the first join, see network/index.ts) as one named chunk
+      output: { manualChunks: { multiplayer: ['@colyseus/sdk'] } }
+    }
   }
 }
