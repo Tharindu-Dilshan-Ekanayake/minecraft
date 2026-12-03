@@ -555,7 +555,7 @@ export const generateChunk = (seed: number, cx: number, cz: number, out: Uint16A
     }
   }
 
-  // 4d. ground patches from noise (no random stream): red sand, clay, mud, moss, ice, packed ice, obsidian
+  // 4d. ground patches from noise (no random stream): red sand, clay, mud, moss, packed ice, obsidian
   for (let lz = 0; lz < CHUNK; lz++)
     for (let lx = 0; lx < CHUNK; lx++) {
       const col = lz * CHUNK + lx
@@ -579,8 +579,7 @@ export const generateChunk = (seed: number, cx: number, cz: number, out: Uint16A
       } else if (biome === BIOME.peaks && out[top] === B.snow_block && perlin(x / 12, z / 12, c.o[13] + 8.9) > NATURE.packedIce) {
         out[top] = B.packed_ice
       }
-      // frozen sea in the cold
-      if (temps[col] < -0.2 && h < SEA_LEVEL && out[index(lx, SEA_LEVEL, lz)] === B.water) out[index(lx, SEA_LEVEL, lz)] = B.ice
+      // (the sea never freezes over: the cold seas stay open water, in every generation version)
       // the open top of a lava pool cooled into obsidian here and there
       if (caves && LAVA_LEVEL + 1 < HEIGHT) {
         const i = index(lx, LAVA_LEVEL, lz)

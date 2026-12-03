@@ -75,6 +75,8 @@ export const RECIPES: RecipeData[] = [
   { id: 'chiseled_stone_bricks', type: 'shaped', pattern: ['S', 'S'], key: { S: 'stone_brick_slab' }, result: { item: 'chiseled_stone_bricks' } },
   { id: 'chiseled_stone_bricks_from_cutting', type: 'stonecutting', input: 'stone', result: { item: 'chiseled_stone_bricks' } },
   { id: 'packed_mud', type: 'shapeless', ingredients: ['mud', 'wheat'], result: { item: 'packed_mud' } },
+  // packed ice from the peaks and glaciers loosens into clear ice (the sea no longer freezes over)
+  { id: 'ice', type: 'shapeless', ingredients: ['packed_ice'], result: { item: 'ice', count: 2 } },
   { id: 'mud_bricks', type: 'shaped', pattern: ['PP', 'PP'], key: { P: 'packed_mud' }, result: { item: 'mud_bricks', count: 4 } },
   { id: 'red_sandstone', type: 'shaped', pattern: ['SS', 'SS'], key: { S: 'red_sand' }, result: { item: 'red_sandstone' } },
   ...(['granite', 'marble', 'limestone', 'basalt'] as const).flatMap((r): RecipeData[] => [

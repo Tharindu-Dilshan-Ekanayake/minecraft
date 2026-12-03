@@ -98,6 +98,8 @@ performance.mark('mb:ui')
 const hand = new FirstPersonHand(renderer, (x, y, z) => terrain.getBlock(x, y, z), { ambient: core.ambient, sun: core.sun })
 // other players hold the same item models as the first-person hand
 setHeldModels(id => hand.heldModel(id))
+// the hotbar's items: their hand models are built ahead in idle moments (no hitch when one is picked)
+control.inventory.onChange(() => hand.warm(control.inventory.slots.slice(0, 9).map(s => s?.id)))
 control.onSwing = () => {
   hand.swingOnce()
   // others see the swing (a counter, mod 256)
@@ -127,6 +129,8 @@ const particles = new BlockParticles(scene, (x, y, z) => terrain.getBlock(x, y, 
   return Math.round((q === 'LOW' ? 0 : q === 'MEDIUM' ? 8 : 14) * PARTICLE_SHARE[options.get().particles])
 })
 control.onBroken = (x, y, z, id) => particles.burst(x, y, z, id)
+// chips fly off the face being dug
+control.onDig = (x, y, z, id, nx, ny, nz) => particles.chips(x, y, z, id, nx, ny, nz)
 // content phase 12: star beacon beams
 const beams = new Beams(scene, terrain)
 world.onHitMob = (x, y, z, crit) => crit && particles.sparks(x, y, z)

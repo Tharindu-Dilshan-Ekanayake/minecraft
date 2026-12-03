@@ -359,6 +359,10 @@ export const B = {
   relic_pot: 2145,
   husk_skull: 2146,
   void_glass: 2147,
+  /** flowing water (water.ts): level 1..7 at water_flow + level - 1 (7 next to a source), falling water at water_flow + 7 */
+  water_flow: 2160,
+  /** flowing lava (water.ts): level 1..7 at lava_flow + level - 1, falling lava at lava_flow + 7 */
+  lava_flow: 2168,
   /** client only: chunk not loaded yet (solid, invisible, unbreakable) */
   unloaded: 255
 } as const

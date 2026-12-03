@@ -41,6 +41,16 @@ id the client connects to `ws://<page host>:2567` (the local server above).
   dark; torches light them. Zombies and skeletons spawn in darkness (night or caves, never
   near torches) and burn in daylight; animals spawn on grass by day.
 - Water you can swim in (15 s of breath, then drowning), lava that burns, cactus that hurts.
+- **Flowing water** (`server/src/sim/water.ts`, the same code on the server and in single player): a
+  source (the sea, a lake, a poured bucket) spreads one block every quarter second, 7 blocks out and
+  lower each block, falls down drops and spreads again where it lands, and dries up when its source is
+  scooped or walled off. A cell between two sources on ground becomes a source (a 2 x 1 pool refills a
+  bucket). Dig beside water and it runs in at once; it washes plants away; the current carries you
+  towards lower water and drops. Only changes start it (the seas never move), at most 600 cells a step.
+- **Flowing lava** does the same, slower (a block a second) and shorter (3 blocks), and makes no new
+  sources. Where water and lava meet it is always **stone**: water touching lava (a pool or a flow)
+  turns it to stone, both running into one cell make stone, lava falling onto water makes stone. A water
+  and lava channel is an endless stone generator.
 
 ## Survival
 
@@ -49,7 +59,16 @@ id the client connects to `ws://<page host>:2567` (the local server above).
 - Player physics follow Java: walk 4.3 blocks/s, sprint (hold Shift, or double-tap W) 5.6, sneak
   (C) 1.3
   without falling off edges, 1.25-block jump.
-- Hold left-click to mine (crack overlay). Break times use Java hardness and tool tiers;
+- Hold left-click to mine: the outline and the cracks fit the block's own shape (a slab, a torch, a
+  lantern). The cracks are pixel art on the block's own 16 x 16 grid: dark crack pixels grow out from
+  the middle over 10 stages, the pixels beside them darken a stage later and the face goes mottled
+  near the end; pieces chip off the face being dug (MEDIUM / HIGH). When it breaks the block is simply
+  gone and a shower of small flat squares, each a piece of its own texture (a grass block's top gives
+  green bits), drifts out, falls and heaps where it stood, thinning out within a second or two: 64 on
+  HIGH, 32 on MEDIUM, half that with Fewer particles, none on LOW. With them a cloud of dust in the
+  block's colour scatters out low along the ground, drifts up, swells and fades in about a second
+  (digging puffs a wisp now and then). One instanced draw for the pieces (2 triangles a piece, a pool
+  of 320), one more only while dust is in the air (a pool of 96). Break times use Java hardness and tool tiers;
   stone needs a wooden pickaxe, iron a stone one, gold and diamond an iron one. Drops fall as
   item entities that you pick up by walking over them.
 - `E` opens the inventory with 2x2 crafting; right-click a crafting table for 3x3 and a
@@ -139,8 +158,10 @@ All original or everyday names, every texture painted in code.
   bottom), glimmer (3-5 glimmer dust, glows, iron pickaxe) and jade (mountains only). Ore height
   ranges, vein sizes and biomes are data (`data/ores.ts`).
 - **Ground:** clay on shallow sea floors (4 clay balls), mud in wet lowlands, red sand patches in
-  deserts (smelts into glass too), moss on forest floors, frozen sea in the cold (ice melts into
-  water when broken), packed ice on peaks, obsidian crust on lava pools (diamond pickaxe).
+  deserts (smelts into glass too), moss on forest floors, packed ice on peaks, obsidian crust on
+  lava pools (diamond pickaxe). Cold seas stay open water: the sea never freezes over (that rule was
+  taken out of every generation version; it only ever turned the top sea layer to ice, so the land
+  and saved edits stay where they were). Ice blocks still melt into water when broken.
 - **Plants:** 8 flowers in patches of one kind (rose, marigold, buttercup, clover, bluebell,
   lavender, daisy, foxglove), toadstools and button mushrooms in forests, dry shrubs in deserts,
   blueberry bushes (right-click picks ripe berries, the bush grows them back), reeds beside water
@@ -249,10 +270,13 @@ The player's own Boxity avatar arm is drawn in the lower right, like in block ga
 sleeve) is taken from an off-screen copy of the player's avatar and updates when the look changes.
 It holds the selected item: blocks as a small cube with their faces, tools, food and plants as a
 pixel sprite with depth, gripped in the fist: a tool by the end of its handle (head up and forward),
-a torch or plant by its foot, a shield by its middle. It swings when mining, placing, using or hitting, dips when the item
-changes, bobs when walking, lags a little behind the view, and is lit like the world (darker at
-night and in caves). Narrow phone screens move it in and shrink it a little. Cost: one extra render
-pass with 2 draw calls and a few hundred triangles.
+a torch or plant by its foot, a shield by its middle. Mining, placing, using or hitting strike with
+it: fast out and slow back (0.3 s), the arm reaching in and up towards the crosshair while the item
+pitches forward about the fist, then a small dip on the way back; holding the button keeps striking.
+It dips when the item changes, bobs when walking, lags a little behind the view, and is lit like the
+world (darker at night and in caves). The hotbar's items get their hand models built ahead in idle
+moments, so picking one never stalls a frame. Narrow phone screens move it in and shrink it a little.
+Cost: one extra render pass with 2 draw calls and a few hundred triangles.
 
 ## Sound and feel
 
@@ -270,6 +294,8 @@ pass with 2 draw calls and a few hundred triangles.
   in daylight they leave players alone unless hit; string and spider eyes), **gloops** (jelly cubes
   that hop at you and split into two small ones; gel), and by biome **mummies** in deserts (they do
   not burn in the sun; sometimes paper) and **frost skeletons** in snow (arrows).
+- A creature drawn with two skins (the sheep: its wool is a second skin) is built with one geometry
+  group per skin (2 draw calls), so all of it shows and it can be hit like any other.
 - **Animals** (by day on their ground, in herds): cows, pigs, sheep, **chickens** (feathers, eggs every
   few minutes; fried eggs), **deer** (shy: they bolt unless you hold their food; venison) and **wolves**.
 - **Breeding**: feed two animals their food (wheat for cows and sheep, carrots / potatoes / beetroot for

@@ -484,15 +484,23 @@ vUv.x += aWalk.z;
 /** Merged geometry + material(s) for one model. Built once per model. */
 export const buildMobModel = (key: string) => {
   const model = MOB_MODELS[key]
-  const geos = model.parts.map(p => {
-    const mi = p.material ?? 0
-    const g = boxGeometry(p, model.texSize[mi][0], model.texSize[mi][1])
-    // mergeBufferGeometries(useGroups) takes the material index from each geometry's groups
-    g.clearGroups()
-    g.addGroup(0, Infinity, mi)
-    return g
-  })
-  const merged = mergeBufferGeometries(geos, true)
+  // parts sorted by material, then ONE group per material: three r137's mergeBufferGeometries(useGroups)
+  // numbers groups by part (not by material), which drew only the first parts of a two-skin model (the
+  // sheep) and made a ray that reached it throw (no material for group 2+): it could not be hit
+  const parts = model.parts.map((p, i) => ({ p, i, mi: p.material ?? 0 })).sort((a, b) => a.mi - b.mi || a.i - b.i)
+  const geos = parts.map(({ p, mi }) => boxGeometry(p, model.texSize[mi][0], model.texSize[mi][1]))
+  const merged = mergeBufferGeometries(geos, false)
+  merged.clearGroups()
+  if (model.texSize.length > 1) {
+    let start = 0
+    for (let k = 0; k < parts.length; ) {
+      const mi = parts[k].mi
+      let count = 0
+      for (; k < parts.length && parts[k].mi === mi; k++) count += geos[k].index ? geos[k].index!.count : geos[k].getAttribute('position').count
+      merged.addGroup(start, count, mi)
+      start += count
+    }
+  }
   for (const g of geos) g.dispose()
   const materials = paintMobSkins(model.painter ?? key, model.parts, model.texSize, model.variants ?? 1).map(canvas => {
     const m = new THREE.MeshLambertMaterial({ map: skinTexture(canvas), alphaTest: 0.5, side: THREE.DoubleSide })
