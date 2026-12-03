@@ -970,7 +970,10 @@ Like the rest of the game's art, their textures and icons are original pixel art
   inventory) its contents fall out next to it, so nothing is ever lost.
 - **Minimap.** Top right: a north-up map of the area around you (one pixel per block, the real
   block colours, shading for hills, deeper water darker), your direction, other players (blue),
-  mobs (red hostile, white passive), waypoints, and your coordinates. `N` hides it.
+  mobs (red hostile, white passive), waypoints, and your coordinates. `N` hides it. It hides
+  while a menu is open (pause, Options); on phones in landscape it sits left of the map /
+  inventory / menu buttons, clear of the Use and Attack buttons. Menus and lists scroll with a
+  finger on phones (the game view itself never scrolls).
 - **World map.** `M` (or the map button on phones): every chunk you explored this session,
   drag to move, wheel or +/- to zoom, players and waypoints with names.
 - **Waypoints.** `B` marks the spot you stand on, or name one in the world map (Add here). They

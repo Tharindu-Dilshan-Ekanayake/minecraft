@@ -2634,3 +2634,52 @@ body:has(.chat.hidden) #tc-chat {
     margin: 0 0 4px;
   }
 }
+
+/* ---- phones: menus and lists scroll with a finger (the game itself keeps touch-action: none) ---- */
+.menu,
+.menu *,
+.options,
+.options *,
+.worlds-box,
+.worlds-box *,
+.rb-list,
+.rb-list *,
+.wm-list,
+.wm-list *,
+.chat-log,
+.chat-log *,
+.trade-screen .tr-list,
+.trade-screen .tr-list *,
+.stonecutter-screen .sc-inputs,
+.stonecutter-screen .sc-inputs *,
+.stonecutter-screen .sc-outputs,
+.stonecutter-screen .sc-outputs * {
+  touch-action: pan-y;
+}
+/* a slider is dragged sideways: no scrolling from it */
+.options .opt-slider,
+.options .opt-slider * {
+  touch-action: none;
+}
+/* the pause menu: buttons from a quarter down (higher on short screens), scrolls when they do not fit */
+.menu:not(.start) {
+  box-sizing: border-box;
+  height: 100%;
+  padding: max(12px, min(25vh, 50vh - 140px)) 0 calc(16px + var(--safe-b));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+/* no minimap over a menu (the pause menu, the title, Options) */
+body:has(.menu:not(.hidden), .options:not(.hidden)) .minimap {
+  display: none;
+}
+/* phones in landscape: the minimap goes left of the map / inventory / menu buttons, smaller, so the
+   Use / Attack buttons below never cover it */
+body.mobile:not(.portrait) .minimap {
+  top: calc(10px + var(--safe-t));
+  right: calc(20px + var(--safe-r) + 3 * 46px * var(--tc) + 2 * 8px * var(--tc));
+}
+body.mobile:not(.portrait) .minimap canvas {
+  width: 88px;
+  height: 88px;
+}
