@@ -1,8 +1,14 @@
 /**
  * How many people are playing right now (single player and multiplayer alike), for the title screen.
  *
- *   POST /api/online/ping   { id }   a player is in a world: the browser sends one a minute
- *   GET  /api/online                  { online }  who pinged in the last 90 seconds
+ *   POST /api/online/ping   { id, sp: true }   a player is in a single player world: one a minute
+ *   GET  /api/online                  { online }  players connected to multiplayer worlds (each room's
+ *                                     own count, as the world list shows it) + single player pings
+ *                                     of the last 90 seconds
+ *
+ * Multiplayer is counted from the rooms, not from pings: a player in another tab or on an old page is
+ * still connected and still counts. Pings without `sp` (pages from before this change, which pinged in
+ * multiplayer too) are ignored so nobody is counted twice.
  *
  * `id` is a random string the browser makes for each visit: it is not an account, is never saved on the
  * player's side, and nothing but the id and the time of its last ping is kept (the database drops it
@@ -29,8 +35,10 @@ let writes = 0
 let cached = { at: 0, n: 0 }
 
 const ping = createEndpoint('/api/online/ping', { method: 'POST' }, async ctx => {
-  const id = (ctx.body as { id?: unknown } | undefined)?.id
+  const body = ctx.body as { id?: unknown; sp?: unknown } | undefined
+  const id = body?.id
   if (typeof id !== 'string' || !ID_RE.test(id)) return json(400, { error: 'bad id' })
+  if (body?.sp !== true) return json(200, { ok: true })
   const now = Date.now()
   if (now - (last.get(id) ?? 0) < MIN_GAP_MS) return json(200, { ok: true })
   if (now - windowAt > 60_000) {
@@ -53,7 +61,9 @@ const online = createEndpoint('/api/online', { method: 'GET' }, async () => {
   const now = Date.now()
   if (now - cached.at > COUNT_CACHE_MS) {
     try {
-      cached = { at: now, n: await (await getStore()).playersSince(now - ALIVE_MS) }
+      const store = await getStore()
+      const [single, multi] = await Promise.all([store.playersSince(now - ALIVE_MS), store.playersInWorlds(now)])
+      cached = { at: now, n: single + multi }
     } catch {
       return json(200, { online: null })
     }

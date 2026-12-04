@@ -113,6 +113,7 @@ export class MongoStore implements Store {
     const worlds = db.collection<WorldDoc>('mc_worlds')
     await worlds.createIndex({ lastActiveAt: -1 })
     await worlds.createIndex({ leaseRoom: 1 }, { sparse: true })
+    await worlds.createIndex({ leaseUntil: 1 })
     const players = db.collection<PlayerDoc>('mc_players')
     await players.createIndex({ k: 1 })
     // records saved before worlds could be listed per player: their ids are "<world>:<key>"
@@ -382,6 +383,13 @@ export class MongoStore implements Store {
 
   async playersSince(since: number) {
     return this.presence.countDocuments({ at: { $gte: new Date(since) } })
+  }
+
+  async playersInWorlds(now: number) {
+    const [r] = await this.worlds
+      .aggregate<{ n: number }>([{ $match: { leaseUntil: { $gt: now }, online: { $gt: 0 } } }, { $group: { _id: null, n: { $sum: '$online' } } }])
+      .toArray()
+    return r?.n ?? 0
   }
 
   async close() {

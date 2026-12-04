@@ -1,8 +1,8 @@
 /**
- * "N playing now" on the title screen: everyone in a world (single player or multiplayer) tells the
- * server once a minute with a random id made for this visit (not an account, not stored on the
- * computer); the title asks for the count. Nothing is sent from a hidden tab, and a server that does
- * not answer just leaves the badge out.
+ * "N playing now" on the title screen. Multiplayer players are counted by the server from its rooms;
+ * a single player world tells the server once a minute with a random id made for this visit (not an
+ * account, not stored on the computer). The title asks for the total. Nothing is sent from a hidden
+ * tab, and a server that does not answer just leaves the badge out.
  */
 import { apiBase } from './api'
 
@@ -20,7 +20,7 @@ const makeId = () => {
 /** this visit's id (a new one on every page load) */
 const visitId = makeId()
 
-export const startOnlineCount = (isPlaying: () => boolean, onCount: (n: number | null) => void) => {
+export const startOnlineCount = (isPlaying: () => boolean, isSinglePlayer: () => boolean, onCount: (n: number | null) => void) => {
   let pinged = 0
   let asked = 0
   const tick = () => {
@@ -28,9 +28,10 @@ export const startOnlineCount = (isPlaying: () => boolean, onCount: (n: number |
     const now = Date.now()
     if (isPlaying()) {
       asked = 0
-      if (now - pinged >= PING_EVERY) {
+      // multiplayer: the server counts the room's players itself
+      if (isSinglePlayer() && now - pinged >= PING_EVERY) {
         pinged = now
-        fetch(`${apiBase()}/api/online/ping`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: visitId }), keepalive: true }).catch(() => {})
+        fetch(`${apiBase()}/api/online/ping`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: visitId, sp: true }), keepalive: true }).catch(() => {})
       }
     } else {
       // not in a world: the next ping is at once when they enter one
