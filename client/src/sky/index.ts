@@ -15,6 +15,7 @@ import { terrainUniforms } from '../voxel/material'
 import { daylight, dayPhase, sunHeight } from '../../../server/src/sim/time.ts'
 import { perlin } from '../../../server/src/sim/noise.ts'
 import { quality } from '../bloxity/quality'
+import type { SkyWeather } from '../weather'
 
 const DAY_SKY = new THREE.Color(0x76b6f2)
 const WATER_FOG = new THREE.Color(0x173a8a)
@@ -52,6 +53,16 @@ const DUSK_CORE = new THREE.Color(0xffd27c)
 const DUSK_CLOUD = new THREE.Color(0xffa48a)
 const DUSK_SUN = new THREE.Color(1, 0.62, 0.36)
 const WHITE = new THREE.Color(1, 1, 1)
+// weather (weather/index.ts): a grey sky in rain, darker in a storm, a lightning flash
+const RAIN_ZENITH = new THREE.Color(0x6f7a88)
+const RAIN_HORIZON = new THREE.Color(0x9aa3ad)
+const STORM_ZENITH = new THREE.Color(0x3a414c)
+const STORM_HORIZON = new THREE.Color(0x5d656f)
+const RAIN_LIGHT = new THREE.Color(0.8, 0.85, 0.92)
+const FLASH = new THREE.Color(0.86, 0.9, 1)
+const CLEAR_SKY: SkyWeather = { overcast: 0, storm: 0, flash: 0 }
+const greyZenith = new THREE.Color()
+const greyHorizon = new THREE.Color()
 
 const domeVertex = /* glsl */ `
 varying vec3 vDir;
@@ -129,7 +140,7 @@ export default class Sky {
     scene.fog = this.fog
 
     const sunMat = new THREE.MeshBasicMaterial({ map: squareTexture('#fffbe0', '#ffe27a', false), transparent: true, fog: false, depthWrite: false })
-    const moonMat = new THREE.MeshBasicMaterial({ map: squareTexture('#e6ebf5', '#b9c2d6', true), transparent: true, fog: false, depthWrite: false })
+    const moonMat = (this.moonMaterial = new THREE.MeshBasicMaterial({ map: squareTexture('#e6ebf5', '#b9c2d6', true), transparent: true, fog: false, depthWrite: false }))
     this.sunMaterial = sunMat
     this.sun = new THREE.Mesh(new THREE.PlaneGeometry(70, 70), sunMat)
     this.moon = new THREE.Mesh(new THREE.PlaneGeometry(50, 50), moonMat)
@@ -200,6 +211,7 @@ export default class Sky {
   fog: THREE.Fog
   sun: THREE.Mesh
   sunMaterial: THREE.MeshBasicMaterial
+  moonMaterial: THREE.MeshBasicMaterial
   moon: THREE.Mesh
   dome: THREE.Mesh
   domeUniforms: {
@@ -222,7 +234,7 @@ export default class Sky {
   private cloudDummy = new THREE.Object3D()
 
   /** time = world seconds; radius = render distance in chunks */
-  update(time: number, radius: number, eye: EyeMedium, mood: SkyMood = PLAIN) {
+  update(time: number, radius: number, eye: EyeMedium, mood: SkyMood = PLAIN, wx: SkyWeather = CLEAR_SKY) {
     const d = mood.cinder ? 0 : mood.drift ? 0.32 : daylight(time)
     this.daylight = d
     const phase = dayPhase(time)
@@ -246,19 +258,35 @@ export default class Sky {
       u.uZenith.value.lerp(duskZenith, dusk * 0.6)
       u.uHorizon.value.lerp(duskHorizon, dusk * 0.75)
     }
-    u.uGlowAmt.value = glow * glow * (3 - 2 * glow)
+    // rain: the sky clouds over grey (a storm darker), the sunset glow hides behind it
+    const oc = mood.cinder || mood.drift ? 0 : wx.overcast
+    const storm = oc > 0 ? wx.storm : 0
+    if (oc > 0) {
+      greyZenith.copy(RAIN_ZENITH).lerp(STORM_ZENITH, storm).multiplyScalar(0.08 + 0.92 * d)
+      greyHorizon.copy(RAIN_HORIZON).lerp(STORM_HORIZON, storm).multiplyScalar(0.1 + 0.9 * d)
+      u.uZenith.value.lerp(greyZenith, oc * 0.9)
+      u.uHorizon.value.lerp(greyHorizon, oc * 0.9)
+    }
+    u.uGlowAmt.value = glow * glow * (3 - 2 * glow) * (1 - oc)
     this.background.copy(u.uHorizon.value)
-    if (dusk > 0) this.background.lerp(DUSK_GLOW, dusk * 0.18)
+    if (dusk > 0) this.background.lerp(DUSK_GLOW, dusk * 0.18 * (1 - oc))
 
     // terrain light
     terrainUniforms.uSky.value = 0.26 + 0.74 * d
     const lightCol = terrainUniforms.uSkyColor.value as THREE.Color
     lightCol.copy(NIGHT_LIGHT).lerp(DAY_LIGHT, d)
-    if (dusk > 0) lightCol.lerp(DUSK_LIGHT, dusk * 0.6)
+    if (dusk > 0) lightCol.lerp(DUSK_LIGHT, dusk * 0.6 * (1 - oc))
+    // under rain clouds the land is dimmer and cooler (a storm darker still)
+    const dim = 1 - oc * (0.22 + 0.2 * storm)
+    if (oc > 0) {
+      terrainUniforms.uSky.value *= dim
+      lightCol.lerp(RAIN_LIGHT, oc * 0.6)
+    }
 
     // entity lights (mobs, players, items)
     this.ambient.intensity = 0.3 + 0.5 * d
-    this.sunLight.intensity = 0.15 + 0.6 * d
+    this.sunLight.intensity = (0.15 + 0.6 * d) * dim
+    this.ambient.intensity *= dim
     this.sunLight.position.set(Math.cos(angle) * 100, Math.max(0.2, Math.abs(Math.sin(angle))) * 100, 30)
 
     // fog
@@ -278,6 +306,22 @@ export default class Sky {
       this.fog.color.copy(this.background)
       this.fog.far = Math.max(24, radius * 16 - 2) * (mood.cinder ? 0.8 : 1)
       this.fog.near = this.fog.far * (mood.cinder ? 0.35 : 0.6)
+      // rain closes the view in a little (a storm more)
+      if (oc > 0) {
+        this.fog.far *= 1 - oc * (0.1 + 0.12 * storm)
+        this.fog.near *= 1 - oc * 0.3
+      }
+    }
+    // lightning: the sky and the open land light up for a moment
+    const flash = mood.cinder || mood.drift || eye !== 'air' ? 0 : wx.flash
+    if (flash > 0) {
+      u.uZenith.value.lerp(FLASH, flash * 0.55)
+      u.uHorizon.value.lerp(FLASH, flash * 0.6)
+      this.background.lerp(FLASH, flash * 0.6)
+      this.fog.color.lerp(FLASH, flash * 0.6)
+      terrainUniforms.uSky.value = Math.min(1.2, terrainUniforms.uSky.value + flash * 0.75)
+      lightCol.lerp(FLASH, flash * 0.7)
+      this.ambient.intensity += flash * 0.5
     }
     // the least light: the Cinderlands glow red; Night Sight lifts it; Darkness closes the fog in
     const amb = terrainUniforms.uAmbient.value as THREE.Color
@@ -321,10 +365,12 @@ export default class Sky {
     this.domeUniforms.uSunDir.value.set(dx, dy, 0)
     // a low sun is orange
     this.sunMaterial.color.copy(WHITE)
+    // behind rain clouds: sun, moon and stars fade
+    this.sunMaterial.opacity = this.moonMaterial.opacity = 1 - oc * 0.95
     if (dusk > 0) this.sunMaterial.color.lerp(DUSK_SUN, dusk * 0.9)
     this.sun.visible = eye === 'air' && dy > -0.2 && !mood.cinder && !mood.drift
     this.moon.visible = eye === 'air' && dy < 0.2 && !mood.cinder && !mood.drift
-    const starAlpha = mood.drift ? 1 : Math.max(0, 1 - d * 1.4)
+    const starAlpha = mood.drift ? 1 : Math.max(0, 1 - d * 1.4) * (1 - oc)
     this.starMaterial.opacity = starAlpha
     this.stars.visible = eye === 'air' && starAlpha > 0.02 && !mood.cinder
     this.stars.position.copy(cam)
@@ -336,7 +382,11 @@ export default class Sky {
     if (showClouds) {
       this.cloudMaterial.color.setScalar(0.1 + 0.9 * d)
       // lit pink and orange from below by a low sun
-      if (dusk > 0) this.cloudMaterial.color.lerp(DUSK_CLOUD, dusk * 0.7)
+      if (dusk > 0) this.cloudMaterial.color.lerp(DUSK_CLOUD, dusk * 0.7 * (1 - oc))
+      // rain clouds: grey, a storm's dark
+      if (oc > 0) this.cloudMaterial.color.multiplyScalar(1 - oc * (0.35 + 0.3 * storm))
+      if (flash > 0) this.cloudMaterial.color.lerp(FLASH, flash * 0.7)
+      this.cloudMaterial.opacity = 0.82 + 0.13 * oc
       this.layoutClouds(time)
       const side = cam.y < CLOUD_Y ? THREE.BackSide : THREE.FrontSide
       if (this.cloudMaterial.side !== side) {

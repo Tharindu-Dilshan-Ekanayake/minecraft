@@ -8,6 +8,7 @@ import { blockIcon } from './voxel/atlas'
 import { setWaterView } from './voxel/material'
 import { addHeldLight, beginHeldLights, endHeldLights, heldGlow } from './voxel/heldLight'
 import Sky from './sky'
+import Weather from './weather'
 import UI from './ui'
 import Audio from './audio'
 import Network, { preloadMultiplayer } from './network'
@@ -73,6 +74,9 @@ boxity.loadingStep('Preparing the world...')
 bootStep('Preparing the world...', 85)
 const terrain = new VoxelTerrain(scene, camera)
 const sky = new Sky(scene, camera, core.ambient, core.sun)
+// rain, snow and thunderstorms (one draw call for all the drops; the same weather for everyone of a world)
+const weather = new Weather(scene, camera)
+weather.onStrike = distance => audio.thunder(distance)
 const control = new Control(scene, camera, player, terrain, audio)
 
 // the title screen shows a still photo (above). The live world behind the menu that the photo was
@@ -203,7 +207,11 @@ const updatePlace = () => {
       open = false
       break
     }
-  audio.setPlace(!open && y < SEA_LEVEL + 2 ? 'cave' : !open ? 'none' : isDaytime(world.time) ? 'day' : 'night')
+  const cave = !open && y < SEA_LEVEL + 2
+  audio.setPlace(cave ? 'cave' : !open ? 'none' : isDaytime(world.time) ? 'day' : 'night')
+  // the rain overhead: muffled under a roof, faint deep in a cave
+  const far = cave ? 0.2 : 1
+  audio.setWeather(weather.rain * far, weather.snow * far, weather.now.storm * far, !open)
 }
 /**
  * Every preset keeps under its triangle budget (on screen: LOW 100k, MEDIUM / HIGH 300k): a view
@@ -308,7 +316,7 @@ boxity.onUser.on(() => void network.onUserChanged())
 
 // dev-only handle for local tooling (perf readouts, headless tests); stripped from production builds
 if (import.meta.env.DEV) {
-  ;(window as unknown as { __game: unknown }).__game = { renderer, scene, camera, terrain, control, network, ui, world, sky, quality, hand, titleWorld, boxity, options }
+  ;(window as unknown as { __game: unknown }).__game = { renderer, scene, camera, terrain, control, network, ui, world, sky, weather, quality, hand, titleWorld, boxity, options }
 }
 
 let loadingEnded = false
@@ -347,7 +355,10 @@ let lastFrame = performance.now()
   skyMood.drift = drift
   skyMood.vision = world.effects.level('night_vision') > 0
   skyMood.dark = world.effects.level('darkness') > 0
-  sky.update(titleWorld?.active ? titleWorld.view.time : world.time, terrain.radius, control.eyeInWater ? 'water' : control.eyeInLava ? 'lava' : 'air', skyMood)
+  const eye = control.eyeInWater ? 'water' : control.eyeInLava ? 'lava' : 'air'
+  weather.light = 0.3 + 0.7 * sky.daylight
+  weather.update(delta, now, world.time, terrain.world, ui.playing && terrain.active && !titleWorld?.active && !cinder && !drift, eye === 'air')
+  sky.update(titleWorld?.active ? titleWorld.view.time : world.time, terrain.radius, eye, skyMood, weather.sky)
   setWaterView(control.eyeInWater)
   ui.setBurning(world.effects.burning)
   ui.update()

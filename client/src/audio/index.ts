@@ -227,6 +227,18 @@ export default class Audio {
     this.ambient.setPlace(place)
   }
 
+  /** the weather where the player is (twice a second): rain / snow / storm 0..1, a roof overhead */
+  setWeather(rain: number, snow: number, storm: number, covered: boolean) {
+    if (this.disabled) return
+    this.ambient.setWeather(rain, snow, storm, covered)
+  }
+
+  /** thunder after a lightning strike `distance` blocks away (later and quieter further off) */
+  thunder(distance: number) {
+    if (this.disabled || this.muted) return
+    this.ambient.thunder(Math.min(3.5, distance / 45), Math.max(0.25, Math.min(1, 1.25 - distance / 110)))
+  }
+
   setMasterVolume(v: number) {
     this.masterVolume = Math.max(0, Math.min(1, v))
     this.applyMaster()
