@@ -1,5 +1,5 @@
 import Survival from '../../survival'
-import { boxity } from '../../bloxity'
+import { ADS_ENABLED, boxity } from '../../bloxity'
 import { makeIcons } from '../../items/icons'
 import { EFFECT_REGISTRY } from '../../../../server/src/sim/content/index.ts'
 
@@ -247,7 +247,8 @@ export default class Hud {
     this.respawnButton.textContent = 'Respawn'
     this.unsubCountdown?.()
     const sdk = boxity.sdk
-    if (sdk) {
+    // (ads off: the game's own screen, Respawn at once)
+    if (sdk && ADS_ENABLED) {
       this.deathHandle = sdk.deathScreen.show()
       this.unsubCountdown = this.deathHandle.onCountdown(n => {
         this.respawnButton.disabled = n > 0
