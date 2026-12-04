@@ -3,7 +3,8 @@
  * part's six faces are filled by the mob's painter, faces of the head carry the face. No image
  * files; drawn once per mob type when its model is first built.
  */
-import { hash, shade, type Rgb } from '../voxel/textures'
+import { COLOR_RGB, hash, shade, type Rgb } from '../voxel/textures'
+import { COLORS } from '../../../server/src/sim/content/data/building.ts'
 
 export type Face = 'top' | 'bottom' | 'right' | 'front' | 'left' | 'back'
 type BoxPart = { size: [number, number, number]; uv: [number, number]; material?: number }
@@ -109,10 +110,10 @@ const pig: Painter = (part, face, x, y, _w, h) => {
   return hash(x >> 1, y >> 1, 44) > 0.88 ? shade(pink, 0.86) : noisy(pink, x, y, 45, 0.08)
 }
 
-/** sheep: its skin (material 0) and its wool (material 1, the face left open) */
-const sheep: Painter = (part, face, x, y, w, h) => {
+/** sheep: its skin (material 0) and its wool (material 1, the face left open), in any of the 16 colours */
+const SHEEP_WHITE: Rgb = [236, 234, 226]
+const sheepOf = (wool: Rgb): Painter => (part, face, x, y, w, h) => {
   const face0: Rgb = [214, 196, 168]
-  const wool: Rgb = [236, 234, 226]
   if (part === 6) {
     // wool on the head: the face stays open
     if (face === 'front' && x >= 1 && x <= w - 2 && y >= 1) return null
@@ -489,10 +490,70 @@ const revenant: Painter = (part, face, x, y, w) => {
   return noisy([52, 44, 40], x, y, 1605 + part, 0.25)
 }
 
+/** horse coats (sim/mobs.ts HORSE_COATS): body, mane and tail, lower legs; a pattern on some */
+type Coat = { coat: Rgb; mane: Rgb; legs?: Rgb; pattern?: 'dapple' | 'stripe' | 'pinto' | 'blaze' }
+const HORSE_COATS: Coat[] = [
+  { coat: [150, 84, 44], mane: [104, 52, 28], pattern: 'blaze' }, // chestnut
+  { coat: [118, 68, 38], mane: [34, 26, 22], legs: [38, 30, 26] }, // bay
+  { coat: [42, 36, 34], mane: [22, 18, 18] }, // black
+  { coat: [232, 228, 218], mane: [206, 200, 190] }, // white
+  { coat: [156, 156, 154], mane: [72, 72, 74], legs: [96, 96, 98], pattern: 'dapple' }, // grey
+  { coat: [214, 170, 96], mane: [242, 232, 204], pattern: 'blaze' }, // palomino
+  { coat: [192, 162, 112], mane: [74, 56, 38], legs: [86, 66, 46], pattern: 'stripe' }, // dun
+  { coat: [128, 78, 46], mane: [58, 40, 30], pattern: 'pinto' } // pinto
+]
+/** a horse in its coat; part 10 is the saddle (worn: the '33s' model) */
+const horseOf = (c: Coat): Painter => (part, face, x, y, w, h) => {
+  const white: Rgb = [236, 232, 224]
+  const body = (seed: number): Rgb => {
+    if (c.pattern === 'pinto' && hash(x >> 2, y >> 2, seed) > 0.55) return noisy(white, x, y, seed + 1, 0.06)
+    if (c.pattern === 'dapple' && hash(x, y, seed) > 0.8) return noisy(shade(c.coat, 1.22), x, y, seed + 2, 0.06)
+    return noisy(c.coat, x, y, seed + 3, 0.1)
+  }
+  if (part === 10) {
+    // a leather seat, darker at its edges; an iron ring for the girth on each side
+    const leather: Rgb = [112, 64, 34]
+    if ((face === 'left' || face === 'right') && y === h - 1 && x === Math.floor(w / 2)) return [196, 196, 204]
+    if (x === 0 || x === w - 1 || y === 0 || y === h - 1) return noisy(shade(leather, 0.7), x, y, 1701)
+    return noisy(leather, x, y, 1702, 0.08)
+  }
+  if (part === 0) {
+    if (c.pattern === 'stripe' && face === 'top' && Math.abs(x - (w - 1) / 2) < 1) return noisy(c.mane, x, y, 1703)
+    return body(1704)
+  }
+  if (part === 1) {
+    // the mane along the back of the neck and over its crest
+    if (face === 'back' || (face === 'top' && y < 3)) return noisy(c.mane, x, y, 1705, 0.14)
+    if ((face === 'left' || face === 'right') && (face === 'left' ? x >= w - 2 : x < 2)) return noisy(c.mane, x, y, 1706, 0.14)
+    return body(1707)
+  }
+  if (part === 2) {
+    if (face === 'front') {
+      if (y === 1 && (x === 0 || x === w - 1)) return [20, 16, 14]
+      if (y >= h - 2) return y === h - 1 && (x === 1 || x === w - 2) ? ([24, 18, 16] as Rgb) : noisy(shade(c.coat, 0.62), x, y, 1708)
+      if (c.pattern === 'blaze' && x === Math.floor(w / 2)) return noisy(white, x, y, 1709, 0.05)
+    }
+    if (face === 'top' && c.pattern === 'blaze' && x === Math.floor(w / 2)) return noisy(white, x, y, 1710, 0.05)
+    if (face === 'top' && y < 2) return noisy(c.mane, x, y, 1711)
+    return body(1712)
+  }
+  if (part === 3 || part === 4) return noisy(shade(c.coat, 0.9), x, y, 1713)
+  if (part === 9) return noisy(c.mane, x, y, 1714, 0.16)
+  // legs: dark hooves; lower legs dark (bay, grey, dun) or one white sock on a blaze
+  if (y >= h - 1) return [52, 42, 36]
+  if (y >= h - 5 && c.legs) return noisy(c.legs, x, y, 1715)
+  if (y >= h - 4 && c.pattern === 'blaze' && (part === 5 || part === 8)) return noisy(white, x, y, 1716, 0.05)
+  return body(1717 + part)
+}
+
 /** painters that come in skin columns (townsfolk: one per profession) */
 const VARIANT_PAINTERS: Record<string, (col: number) => Painter> = {
   19: col => townsfolk(LOOKS[col] ?? LOOKS[0]),
-  20: col => townsfolk(LOOKS[col] ?? LOOKS[0], true)
+  20: col => townsfolk(LOOKS[col] ?? LOOKS[0], true),
+  // sheep: one wool colour per cell (8 x 2: the atlas stays 512 wide)
+  5: col => sheepOf(col === 0 ? SHEEP_WHITE : (COLOR_RGB[COLORS[col]] ?? SHEEP_WHITE)),
+  // horses: one coat per cell (4 x 2)
+  33: col => horseOf(HORSE_COATS[col] ?? HORSE_COATS[0])
 }
 
 const PAINTERS: Record<string, Painter> = {
@@ -501,7 +562,7 @@ const PAINTERS: Record<string, Painter> = {
   2: boomer,
   3: cow,
   4: pig,
-  5: sheep,
+  5: sheepOf(SHEEP_WHITE),
   6: chicken,
   7: deer,
   8: wolf,
@@ -526,9 +587,10 @@ const PAINTERS: Record<string, Painter> = {
   32: revenant
 }
 
-/** one canvas per material, the parts' faces painted into their UV rectangles (`variants` skins side by side) */
-export const paintMobSkins = (key: string, parts: BoxPart[], sizes: [number, number][], variants = 1) => {
+/** one canvas per material, the parts' faces painted into their UV rectangles (`variants` skins in `rows` rows) */
+export const paintMobSkins = (key: string, parts: BoxPart[], sizes: [number, number][], variants = 1, rows = 1) => {
   if (variants > 1) {
+    const perRow = variants / rows
     const out = sizes.map(([w, h]) => {
       const c = document.createElement('canvas')
       c.width = w
@@ -536,8 +598,8 @@ export const paintMobSkins = (key: string, parts: BoxPart[], sizes: [number, num
       return c
     })
     for (let col = 0; col < variants; col++) {
-      const one = paintOne(VARIANT_PAINTERS[key]?.(col), parts, sizes.map(([w, h]) => [w / variants, h] as [number, number]))
-      one.forEach((c, i) => out[i].getContext('2d')!.drawImage(c, col * c.width, 0))
+      const one = paintOne(VARIANT_PAINTERS[key]?.(col), parts, sizes.map(([w, h]) => [w / perRow, h / rows] as [number, number]))
+      one.forEach((c, i) => out[i].getContext('2d')!.drawImage(c, (col % perRow) * c.width, Math.floor(col / perRow) * c.height))
     }
     return out
   }

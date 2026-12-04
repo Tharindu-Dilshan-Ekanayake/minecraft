@@ -181,6 +181,13 @@ export default class Network {
   private serverTimeAt = 0
 
   lastSend = 0
+  /**
+   * Moves go out on a steady 100 ms beat, each with where the camera was exactly on the beat (between
+   * the two frames around it). Frames come every ~16 ms, so sending "when 100 ms have passed" made gaps
+   * of 100 or 116 ms and steps 15 % apart in length: other players saw the walk speed wobble.
+   */
+  private nextBeat = 0
+  private prevCam = { x: 0, y: 0, z: 0, t: 0 }
   lastTime = performance.now()
   last = { x: NaN, y: NaN, z: NaN, ry: NaN, rx: 0, f: 0, sw: 0 }
   /** what the player is doing, for others' animations (ACT_* flags, set by main every frame) */
@@ -692,12 +699,20 @@ export default class Network {
     const room = this.room
     if (!room) return
 
-    // send own position (throttled, only when changed)
-    if (now - this.lastSend >= SEND_INTERVAL) {
+    // send own position on the beat (only when changed): where the camera was at the beat itself
+    const cam = this.camera.position
+    const prev = this.prevCam
+    if (now >= this.nextBeat) {
+      const beat = this.nextBeat
+      // the next beat; after a stall (a hidden tab, a long frame) the beat starts again from now
+      this.nextBeat = now - beat > SEND_INTERVAL ? now + SEND_INTERVAL : beat + SEND_INTERVAL
+      const f = now > prev.t && beat > prev.t ? Math.min(1, (beat - prev.t) / (now - prev.t)) : 1
       this.camera.getWorldDirection(direction)
       const ry = Math.atan2(direction.x, direction.z)
       const rx = Math.asin(Math.max(-1, Math.min(1, direction.y)))
-      const { x, y, z } = this.camera.position
+      const x = prev.x + (cam.x - prev.x) * f
+      const y = prev.y + (cam.y - prev.y) * f
+      const z = prev.z + (cam.z - prev.z) * f
       const l = this.last
       const moved =
         Math.abs(x - l.x) > 0.01 ||
@@ -721,6 +736,11 @@ export default class Network {
         this.sendEmote('')
       }
     }
+
+    prev.x = cam.x
+    prev.y = cam.y
+    prev.z = cam.z
+    prev.t = now
 
     // draw everybody else
     if (room.state && room.state.players) {

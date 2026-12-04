@@ -255,6 +255,7 @@ export class GameSession {
       },
       onSpell: (kind, x, y, z) => events.onSpell?.(kind, x, y, z),
       onRide: (pid, mobId) => events.onRide?.(pid, mobId),
+      onGraze: (x, y, z, to) => this.setBlock(x, y, z, to),
       // the Wyrm fell: the exit gate and its egg rise in the middle of the main island; a great deal of experience
       onWyrmDead: (x, y, z) => {
         exitGate((bx, by, bz, id) => this.setBlock(bx, by, bz, id))
@@ -1157,6 +1158,16 @@ export class GameSession {
     const ember = enchLevel(held, 'ember')
     const hit = this.sim.attack(p, mobId, damage, strength * (1 + 0.8 * gale), { plunder: enchLevel(held, 'plunder'), fire: ember ? 4 * ember : 0 })
     if (hit) wearForAttack(inv)
+    // a full sword swing (not a critical one) sweeps: creatures right beside the one hit take a point (Java)
+    if (hit && target && id?.endsWith('_sword') && charge >= CRIT_CHARGE && !crit) {
+      const near = [...this.sim.mobs.values()].filter(o => {
+        if (o === target || o.owner) return false
+        const ai = MOB_DEFS[o.type].ai
+        if (ai === 'cart' || ai === 'townsfolk') return false
+        return Math.hypot(o.x - target.x, o.z - target.z) < 1.6 && Math.abs(o.y - target.y) < 1.2
+      })
+      for (const o of near) this.sim.hurtMob(o, 1, p.id, o.x - p.x, o.z - p.z, 0.4)
+    }
     return hit
   }
 
@@ -1392,7 +1403,7 @@ export class GameSession {
   throwPotion(p: SimPlayer, dx: number, dy: number, dz: number, inv: Inventory) {
     if (p.dead || ![dx, dy, dz].every(Number.isFinite)) return false
     const def = ITEM_REGISTRY.get(inv.held?.id ?? '')
-    if (def?.use !== 'throw' || !def.effects) return false
+    if (def?.use !== 'throw' || (!def.effects && def.id !== 'egg')) return false
     const len = Math.hypot(dx, dy, dz)
     if (len < 0.5 || len > 1.5) return false
     inv.take(1)
@@ -1400,8 +1411,16 @@ export class GameSession {
     const fx = p.x + ux * 0.4
     const fy = p.y - 0.1 + uy * 0.4
     const fz = p.z + uz * 0.4
-    this.splashAt(fx, fy, fz, ux, uy, uz, def, p.id)
+    if (def.id === 'egg') this.eggAt(fx, fy, fz, ux, uy, uz)
+    else this.splashAt(fx, fy, fz, ux, uy, uz, def, p.id)
     return true
+  }
+
+  /** a thrown egg flies, breaks where it lands and now and then a chick (or four) comes out (sim.hatch) */
+  private eggAt(fx: number, fy: number, fz: number, ux: number, uy: number, uz: number) {
+    const path = traceArrow(fx, fy, fz, ux, uy, uz, 0.42, (x, y, z) => SOLID[this.world.getBlock(x, y, z)] === 1, this.sim.boxes(), this.arrowPath)
+    this.events.onSplash?.(fx, fy, fz, path.x, path.y, path.z, path.t, '#f2e8d2')
+    this.sim.hatch(path.x - ux * 0.3, path.y, path.z - uz * 0.3)
   }
 
   /** a splash potion flies from (fx, fy, fz) along (ux, uy, uz) and bursts where it lands (a player's throw, a launcher's) */
@@ -1628,7 +1647,8 @@ export class GameSession {
       throwSplash: (x: number, y: number, z: number, dx: number, dy: number, dz: number, item: string) => {
         const def = ITEM_REGISTRY.get(item)
         const len = Math.hypot(dx, dy, dz) || 1
-        if (def?.use === 'throw') this.splashAt(x, y, z, dx / len, dy / len, dz / len, def, '')
+        if (item === 'egg') this.eggAt(x, y, z, dx / len, dy / len, dz / len)
+        else if (def?.use === 'throw') this.splashAt(x, y, z, dx / len, dy / len, dz / len, def, '')
       },
       boneMeal: (x: number, y: number, z: number) => {
         const id = get(x, y, z)

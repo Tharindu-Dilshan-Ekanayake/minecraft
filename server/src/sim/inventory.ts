@@ -81,6 +81,7 @@ export type InvOp =
   | { op: 'openPack' }
   /** put on the held armour piece (swaps with what is worn there) */
   | { op: 'wear' }
+  | { op: 'swapHands' }
   /** enchanting altar: take offer 0..2 for the item in grid cell 0 (azurite in cell 1) */
   | { op: 'enchant'; choice: number; at?: number[] }
   /** anvil: the result of grid cells 0 and 1 (and the name typed) to the cursor */
@@ -790,6 +791,15 @@ export const applyInvOp = (inv: Inventory, op: InvOp, ctx: InvContext): boolean 
       inv.slots[inv.selected] = worn
       break
     }
+    case 'swapHands': {
+      // the held item and the off-hand one change places (a backpack can't go in the off hand)
+      const held = inv.held
+      const off = inv.equip[OFFHAND]
+      if (locked >= 0 || (!held && !off) || !fitsEquip(held, OFFHAND)) return false
+      inv.equip[OFFHAND] = held
+      inv.slots[inv.selected] = off
+      break
+    }
     case 'craft':
       if (op.size !== 2 && op.size !== 3) return false
       if (op.size === 3 && !ctx.tableNear) return false
@@ -869,10 +879,16 @@ export const swapHeld = (inv: Inventory, into: string): ItemStack[] => {
   return left > 0 ? [{ id: into, count: left }] : []
 }
 
-/** placing: one of the held block item is used */
+/** placing: one of the held block item is used, else one from the off hand (a torch there while a pickaxe is held) */
 export const consumeForPlace = (inv: Inventory, blockId: number) => {
-  if (!placesBlock(inv.held?.id, blockId)) return false
-  inv.take(1)
+  if (placesBlock(inv.held?.id, blockId)) {
+    inv.take(1)
+    return true
+  }
+  const off = inv.equip[OFFHAND]
+  if (!off || !placesBlock(off.id, blockId)) return false
+  if (--off.count <= 0) inv.equip[OFFHAND] = null
+  inv.changed()
   return true
 }
 

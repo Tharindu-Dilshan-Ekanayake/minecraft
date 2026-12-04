@@ -224,7 +224,14 @@ All original or everyday names, every texture painted in code.
   to draw (the view zooms in), let go to shoot. Power grows with the draw (full after 1 s, 6 to 9
   damage); arrows fly in an arc and drop where they land, to be picked up again. The server traces
   every shot. The off hand's arrows are used first.
-- **Off hand**: any item (a shield, a torch, arrows); it shows at the lower left.
+- **Off hand**: any item (a shield, a torch, arrows); it shows at the lower left. **X** (or the
+  ⇄ touch button, top right) swaps it with the held item. Right-click with a hand that has no use
+  there (a pickaxe, a sword, nothing) places the off-hand block: mine with a pickaxe and drop torches
+  as you go.
+- **Light in the hand**: a torch, lantern, glowstone or other glowing block held in either hand
+  lights the ground and walls around its holder (about 80% of the placed block's light, a little
+  flicker), moving with them; other players' too (the 3 nearest). Per pixel in the terrain shader:
+  no extra draw calls. LOW: only your own.
 - **Food**: eating takes 1.6 s (bites and a munch; you walk slowly). New dishes: mushroom stew,
   beetroot soup, vegetable stew and fruit salad (in a bowl, which you get back), pumpkin pie and
   blueberry muffins (sugar comes from reeds).
@@ -915,6 +922,90 @@ applies at once; Done (or Esc) goes back a page. Kept on the device (`mc-options
   with grey borders and a thick white frame round the chosen one. The hearts are drawn once in code
   (9 x 8 pixels: full, half, empty and golden for Absorption) and used as CSS images.
 
+- **Sunsets and sunrises** (`client/src/sky/index.ts`). The sky is a dome with a gradient (deep blue
+  overhead, paler at the horizon) instead of one flat colour. When the sun is low, its side of the sky
+  glows orange round the sun and peach to pink along the horizon, the top turns violet blue, clouds
+  are lit pink and orange, the sun itself goes orange and the land gets warm light; the glow fades
+  out a while after the sun has gone. The fog takes the horizon's colour. Before, the flat sky colour
+  was mixed towards orange while it darkened, which came out a muddy grey brown. Cost: one draw call,
+  about 550 triangles, a few multiplies per pixel, and only for pixels where the sky shows (the dome
+  sits on the far plane and is drawn after the land, like a skybox). Under water, in lava, in the
+  Cinderlands, the Drift and Darkness the flat colour stays.
+- **Smooth motion.** Things that used to jump now move over a few frames:
+  - **Walking.** The player, the camera, mobs and other players move by each frame's own timestamp
+    (requestAnimationFrame's), not by the clock when the frame's code happens to run (that started a
+    varying few ms into each frame, more on a slow computer): walking a straight line, the distance
+    per shown frame was 10.5 % uneven at full speed and 37 % with the processor slowed 4 times (a
+    judder, worst on LOW computers); now 0.1 % and 0.0 %.
+  - **The minimap** slides with the player every frame (the painted ground is a little larger than
+    the view and moved by a CSS transform; the arrow turns the same way) instead of being redrawn 4
+    times a second on LOW a whole block at a time; the ground is repainted only on stepping into
+    another block. Map tiles of chunks arriving are built 1 ms a frame (up to 24 at once before).
+  - **New creatures.** Their models (a sheep's 16 coats: 18 ms) are all built on entering a world if
+    the title did not build them already, never when one first walks into view.
+  - **Stairs and slabs.** Stepping up lifts the body half a block at once; the eye follows over about
+    a tenth of a second (`stepOffset` in `client/src/control/index.ts`), so a staircase is one even
+    climb. Biggest camera move in one frame on a half-step staircase: 0.15 blocks (was 0.5).
+  - **Mobs turn** towards a new heading over a few frames instead of spinning round in one snapshot.
+  - **Killed mobs** go red, tip over onto their side (0.4 s, like the classic games), then shrink
+    into a small white puff at 0.8 s (no puff on LOW). A mob that leaves in any other way (out of
+    range, a boomer blowing up, a cured or departing townsperson) still just goes.
+  - **Dropped items and experience orbs** are drawn between their snapshots like mobs (falling: 100 %
+    of frames move, was 1 in 6), and an item the player picks up flies into them (0.15 s) instead of
+    vanishing (the pickup message and the item's removal can come in either order).
+  - **Pens hold.** Fences, walls and closed gates are 1.5 blocks high for mobs too (players already
+    collided with that): animals used to treat a fence as a one-block step and hop out (`tall` in
+    `server/src/sim/mobs.ts`). Ten animals in a fenced pen for 60 s: all 10 still inside (was 2).
+  - **Other players' head tilt** is eased like their position, and a newly chosen item rises into the
+    hand quickly and settles gently instead of stopping dead.
+- **Animals, closer to Java** (`server/src/sim/mobs.ts`, `session.ts`; checked one by one in a browser test):
+  - **Sheep come in colours**: wild ones mostly white, about 5 % each light grey, grey and black, 3 %
+    brown, a rare pink one. A dye on a sheep colours it (one dye used); shears give wool of its colour,
+    a woolly sheep killed drops one of its colour and a shorn one none. A lamb's wool mixes its parents'
+    as dyes mix (red + white = pink), else takes one parent's. The colour is saved (`wc`) and sent in the
+    mob's `v`. Drawn from one 512 x 64 skin atlas (16 cells, 8 x 2): still one draw call for every sheep.
+  - **Sheep graze**: now and then (a shorn one more often, a lamb most) a sheep stands with its head
+    in the grass, the grass block turns to dirt (or a tuft goes) and its wool is back; a lamb grows a
+    minute. Shorn sheep on grass for 30 s: 5 of 6 had their wool back.
+    While it eats, the sheep bows its head to the ground and chews (2 s): a spare bit of `v` says
+    "grazing", and the vertex shader turns the head and wool cap about the neck, eased in and out.
+    Same draw call, nothing allocated per frame.
+    Cows put their heads down to the grass too (now and then, 2.5-4.5 s), but only to look the part:
+    the grass stays (6 cows for 40 s: 5 grazed, no block changed).
+    Pigs root in the grass the same way (6 pigs for 40 s: 4 did, no block changed); a pig's head is low, so
+    it hardly drops (each model sets its own `neckDrop`), and the snout stops just above the grass.
+    Chickens peck: for 1.5-3 s quick dips to the grass and half way back up, each bird to its own beat
+    (6 for 40 s: 5 pecked, no block changed); the head tucks back a little (`neckFwd`) to stay on the chest.
+    Deer graze too, warily: never with a player within 8 blocks, and one who comes within 6 makes it look
+    up and bolt. Its mouth is too close to the shoulder to reach the grass by turning alone, so neck, head,
+    antlers and ears bow further (`headBow` 1.5) and the neck's foot slides down the chest (6 deer for 40 s:
+    4 grazed, no block changed).
+    Wolves eat meat, not grass: a wild wolf that kills a sheep or deer goes to the meat it dropped (if
+    nobody takes it first; it gives up after 15 s), eats it head down for 3 s and is whole again; a tamed
+    wolf fed meat eats from the hand (head down a moment; a sitting one stays sitting).
+    Every farm animal fed by hand (pig, cow, sheep, chicken, deer, horse) eats it the same way: it stands
+    head down for 1.3 s (a chicken pecks), then goes on (in love: to its partner); a hit stops it. A fed
+    sheep eats the wheat, not the grass (the block stays, its wool doesn't grow back from it).
+  - **Horses** (new, `type 33`): herds of 2-5 on plains and meadows in eight coats (chestnut, bay, black,
+    white, dapple grey, palomino, dun with its dark stripe, pinto); they graze with the neck right down
+    (`headBow` 1.5). Apples tame one (1 in 3; a tamed horse doesn't sit, it trusts its owner); wheat,
+    sugar or a gilded apple feed and breed them (a foal takes a parent's coat, now and then its own).
+    A **saddle** (new: 5 leather + an iron ingot, or found in camp chests) goes on a tamed horse; then its
+    owner rides it: forward gallops the way you look (about 7 blocks a second), it steps up blocks, sneak
+    gets off; a hurt ridden horse does not bolt; strangers can't ride it. Killed it drops leather and
+    its saddle. Saved with coat and saddle (`wc`, `sd`). Drawn from one 256 x 128 coat atlas (4 x 2); a
+    saddled horse is a second model: two draw calls at most for every horse. Its call is a whinny.
+  - **Killing**: an animal that dies burning (Ember, fire) drops cooked meat; animals give 1-3
+    experience (was 2); a hit lifts it off its feet a little; a full sword swing (not a critical one)
+    sweeps, a point to each creature right beside the one hit (not tamed ones, townsfolk, carts).
+  - **Falls hurt**: a point per block after the third (a cow dropped 10 blocks: 10 -> 3); chickens
+    flutter and jelly cubes bounce unhurt. Knocked off a cliff by a player, the experience is theirs.
+  - **Panic**: a hurt animal with nothing to run from (fire, a fall, a wolf) dashes this way and that.
+  - **Wild wolves hunt** sheep and deer close by now and then (never a kept one) and the prey drops
+    what it drops.
+  - **Eggs can be thrown** (and launched): one in eight hatches a chick, one in 32 of those four.
+  - **Idle animals watch** a player close by for a few seconds.
+
 ## Art and sound
 
 All art and sound is original and made in code when the game starts. The game ships no image,
@@ -1080,7 +1171,24 @@ Like the rest of the game's art, their textures and icons are original pixel art
 - Block edits stream per chunk. A joining player downloads only the edits of the chunks in
   view, so joining an old world costs the same as joining a new one (a 200 000-edit world:
   about 200 kB at render distance 5). Live edits arrive as small messages.
-- Player positions are sent 10 times per second and smoothed on the other clients.
+- **Smooth movement of others** (`client/src/network/interp.ts`). Player positions are sent 10
+  times per second, on a steady 100 ms beat (the position exactly at the beat, worked out from the
+  two frames around it, so frame timing does not add jitter). Other clients draw each player and
+  mob about 145 ms in the past, moving evenly between the two snapshots around that moment, instead
+  of chasing the newest one. A player walking a steady 4.3 blocks/s used to be drawn surging
+  between about 2 and 7.5 blocks/s (40 % wobble from frame to frame, legs pulsing with it); now
+  the wobble is under 4 % (legs under 2 %). Walking mobs went from 2.4 % to 1.1 % speed change
+  between frames. Arrival jitter is filtered (snapshots are timed on the sender's beat), a pause
+  is held instead of glided over, and a jump of more than 8 blocks (teleport, respawn) is drawn
+  at once. Fixed-size typed arrays: nothing is allocated per frame.
+- **Crash protection** (`server/src/rooms/WorldRoom.ts`, `server/src/index.ts`). A world room
+  catches errors in its timers, simulation steps and leave handling (`onUncaughtException`, logged
+  at most 20 times a minute) so one bad step cannot take the server down; message handlers
+  check their input; a failed promise is logged instead of stopping the process. Colyseus kicks a
+  client that sends malformed data or more than 60 messages a second. Stress test (4 worlds, 88
+  real players moving and mining, 12 clients sending 16 000 junk messages and 857 broken frames
+  and rejoining 224 times, plus one flooder): the server stayed up, no real player was
+  disconnected, tick 0.54 ms average, event loop worst 40 ms; joins 17 ms (95 %: 32 ms).
 - Measured locally with 25 bot players spreading out over 270 blocks on a 200 000-edit world,
   each asking for its whole view every 2 s: server tick 0.75 ms on average (worst 14 ms) of a
   100 ms budget, mining round trip 5 ms (95th percentile 11 ms).
@@ -1162,6 +1270,13 @@ again every frame.
 The load-test world's seed is random, so frame times vary from run to run with the terrain. Machine
 load matters too: Windows SmartScreen often keeps the CPU above 90 %, and the slowed phone run
 feels it most.
+
+Smooth-movement check (December 2026, Vite dev server, so held to 60 Hz): three runs each of the code
+before and after the snapshot interpolation, taken in turns. Phone LOW before: 59.1, 59.9, 54.3 fps
+(95 % of frames: 59.5, 59.5, 30); after: 59.0, 59.3, 58.4 (95 %: 59.5 in all three). Desktop HIGH
+60 fps in all six. Server in the "after" runs: tick 0.43-0.86 ms average, CPU 5-14 %, 98-141 MB, no
+disconnects. Two earlier single runs of the new code had a bad phone run (37 and 54 fps) and so had
+one "before" run: the slowed phone run depends on the random seed and what else the machine is doing.
 
 ## Saved worlds and players
 

@@ -6,6 +6,7 @@ import Player from './player'
 import VoxelTerrain from './voxel'
 import { blockIcon } from './voxel/atlas'
 import { setWaterView } from './voxel/material'
+import { addHeldLight, beginHeldLights, endHeldLights, heldGlow } from './voxel/heldLight'
 import Sky from './sky'
 import UI from './ui'
 import Audio from './audio'
@@ -29,7 +30,7 @@ import { options } from './ui/options/store'
 import '@fontsource/pixelify-sans/400.css'
 import './style.css'
 import { paintTitleBackground, showTitlePhoto } from './ui/titlebg'
-import { isMobile } from './utils'
+import { frameClock, isMobile } from './utils'
 
 // boot timeline (performance marks 'mb:*': read by the load-time test; a handful, once)
 performance.mark('mb:main')
@@ -145,6 +146,8 @@ const beams = new Beams(scene, terrain)
 world.onHitMob = (x, y, z, crit) => crit && particles.sparks(x, y, z)
 // creatures: hearts when in love, their sounds near the player
 world.renderer.onHearts = (x, y, z) => particles.hearts(x, y, z)
+// a killed mob, after it tipped over: a little white puff (none on LOW)
+world.renderer.onPoof = (x, y, z) => particles.motes(x, y, z, '#ececec', 12, false)
 // content phase 9: splash potions and fireballs burst (drops of colour, a sound near the player)
 world.renderer.onBurst = (x, y, z, color, big, potion) => {
   particles.splash(x, y, z, color, big)
@@ -312,17 +315,20 @@ let loadingEnded = false
 let lastFrame = performance.now()
 
 // animation
-;(function animate() {
+;(function animate(frameTime?: number) {
   requestAnimationFrame(animate)
 
   // paused during ad breaks and while the WebGL context is lost
   if (boxity.adBreak || core.contextLost) return
 
-  const now = performance.now()
-  const delta = Math.min(0.1, (now - lastFrame) / 1000)
+  // the frame's own timestamp: frames are shown evenly, so moving by it keeps a walk smooth (the
+  // moment this code runs varies by a few ms per frame)
+  const now = frameTime ?? performance.now()
+  const delta = Math.max(0, Math.min(0.1, (now - lastFrame) / 1000))
   lastFrame = now
+  frameClock.now = now
 
-  control.update()
+  control.update(now)
   titleWorld?.update(delta, core.contextLost)
   terrain.update()
   network.update()
@@ -353,6 +359,15 @@ let lastFrame = performance.now()
     placeTimer = 0.5
     updatePlace()
   }
+
+  // lights carried in hands: your own (a little below the eye, where the hand is), then other players'
+  beginHeldLights(delta, quality.get().name === 'LOW' ? 1 : 4)
+  if (ui.playing && !control.survival.dead) {
+    const glow = Math.max(heldGlow(control.inventory.held?.id), heldGlow(control.inventory.offhand?.id))
+    if (glow) addHeldLight(camera.position.x, camera.position.y - 0.45, camera.position.z, glow)
+  }
+  if (ui.playing) network.remotePlayers.addHeldLights()
+  endHeldLights()
 
   renderer.info.reset()
   // on the title (no world, no live title world) there is nothing to draw behind the photo

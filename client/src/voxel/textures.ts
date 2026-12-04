@@ -895,8 +895,8 @@ for (const [name, w] of Object.entries(WOOD)) {
     })
 }
 
-// the 16 colours
-const COLOR_RGB: Record<string, Rgb> = {
+// the 16 colours (also the sheep's wool: mobs/skins.ts)
+export const COLOR_RGB: Record<string, Rgb> = {
   white: [234, 236, 236],
   light_gray: [156, 158, 152],
   gray: [72, 76, 80],

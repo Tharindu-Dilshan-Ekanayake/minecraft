@@ -158,6 +158,8 @@ export default class GameWorld {
       this.attack(id, crit)
       const m = this.renderer.smoothed.get(id)
       if (m) {
+        // if this blow kills it, it falls over (the snapshot with the hit often never comes)
+        m.hurtAt = performance.now()
         this.onHitMob?.(m.x, m.y, m.z, crit)
         if (assist) control.faceToward(m.x, m.y + (MOB_DEFS[m.type as keyof typeof MOB_DEFS]?.height ?? 1.6) * 0.6, m.z)
       }
@@ -173,6 +175,7 @@ export default class GameWorld {
     control.onShoot = (dx, dy, dz, power) => this.shoot(dx, dy, dz, power)
     control.onGuard = on => this.guard(on)
     control.onWear = () => this.invOp({ op: 'wear' })
+    control.onSwapHands = () => this.invOp({ op: 'swapHands' })
     control.onBucket = (x, y, z) => this.bucket(x, y, z)
     // food put on a campfire (it cooks there and pops out)
     control.onCampfire = (x, y, z) => void this.furnace(`${x},${y},${z}`, 'insert', null, this.inventory.selected)
@@ -428,6 +431,7 @@ export default class GameWorld {
       (!!def.tame && held === def.tame.item && !(flags & FLAG_TAMED)) ||
       (held === 'shears' && !!def.shear && !(flags & FLAG_SHEARED) && !(flags & FLAG_BABY)) ||
       (held === 'bucket' && type === 3 && !(flags & FLAG_BABY)) ||
+      (type === 5 && !!held?.endsWith('_dye')) ||
       def.ai === 'townsfolk' ||
       (type === 20 && held === 'gilded_apple') ||
       def.ai === 'cart' ||
@@ -473,6 +477,8 @@ export default class GameWorld {
 
   /** an item picked up pops; experience chimes (a little higher or lower each time) */
   private pickupSound(item: string) {
+    // the item flies into the player
+    this.renderer.pickedUp(item)
     if (item === XP_ORB) this.control.audio.playEffect('xp', (Math.random() - 0.5) * 700)
     else this.control.audio.playEffect('pop')
   }
@@ -680,7 +686,7 @@ export default class GameWorld {
     let bestCos = 0.906
     for (const [id, m] of this.renderer.smoothed) {
       const def = MOB_DEFS[m.type as keyof typeof MOB_DEFS]
-      if (!def?.hostile) continue
+      if (!def?.hostile || m.dieAt) continue
       const tx = m.x - o.x
       const ty = m.y + def.height * 0.5 - o.y
       const tz = m.z - o.z
@@ -831,7 +837,8 @@ export default class GameWorld {
     // riding: the body follows the cart as drawn (smoothed)
     if (this.riding !== null) {
       const s = this.renderer.smoothed.get(String(this.riding))
-      this.control.riding = s ? { x: s.x, y: s.y, z: s.z } : this.control.riding
+      // a horse's saddle sits higher than a cart's seat
+      this.control.riding = s ? { x: s.x, y: s.y + (s.type === 33 ? 0.62 : 0), z: s.z } : this.control.riding
     }
     const room = this.network.room
     if (room) {

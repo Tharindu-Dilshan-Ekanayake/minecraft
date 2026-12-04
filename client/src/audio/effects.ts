@@ -26,6 +26,7 @@ export type EffectName =
   | 'baa'
   | 'cluck'
   | 'snort'
+  | 'neigh'
   | 'bark'
   | 'growl'
   | 'groan'
@@ -490,6 +491,22 @@ const RECIPES: Record<EffectName, (ctx: BaseAudioContext) => AudioBuffer> = {
     return make(ctx, 0.3, 0.45, 45, (t, r) => {
       lp += 0.18 * (r() * 2 - 1 - lp)
       return lp * 3 * Math.min(1, t / 0.02) * Math.exp(-t * 11)
+    })
+  },
+  // a horse: a whinny, a bright shaky call sliding down, then a breathy blow through the nose
+  neigh: ctx => {
+    let ph = 0
+    let lp = 0
+    return make(ctx, 1.05, 0.5, 49, (t, r) => {
+      if (t < 0.8) {
+        const f = 820 - 430 * Math.min(1, t / 0.75) + Math.sin(TWO_PI * 17 * t) * (40 + 60 * t)
+        ph += (TWO_PI * f) / ctx.sampleRate
+        const env = Math.min(1, t / 0.05) * Math.min(1, (0.8 - t) / 0.2)
+        return (0.7 * Math.sin(ph) + 0.45 * Math.sin(2 * ph) + 0.2 * Math.sin(3 * ph) + 0.12 * (r() - 0.5)) * env * 0.8
+      }
+      const k = t - 0.8
+      lp += 0.22 * (r() * 2 - 1 - lp)
+      return lp * 2.4 * Math.min(1, k / 0.02) * Math.exp(-k * 14)
     })
   },
   // a wolf: two quick barks

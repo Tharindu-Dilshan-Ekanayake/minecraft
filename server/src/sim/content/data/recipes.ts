@@ -115,6 +115,8 @@ export const RECIPES: RecipeData[] = [
   ...brewingRecipes(),
   // content phase 6
   { id: 'shears', type: 'shaped', pattern: [' I', 'I '], key: { I: 'iron_ingot' }, result: { item: 'shears' }, category: 'tools' },
+  // a saddle: a leather seat over an iron-ringed girth
+  { id: 'saddle', type: 'shaped', pattern: ['LLL', 'LIL'], key: { L: 'leather', I: 'iron_ingot' }, result: { item: 'saddle' }, category: 'tools' },
   { id: 'white_wool_from_string', type: 'shaped', pattern: ['SS', 'SS'], key: { S: 'string' }, result: { item: 'white_wool' } },
   { id: 'arrow_with_feather', type: 'shaped', pattern: ['F', 'S', 'E'], key: { F: 'flint', S: 'stick', E: 'feather' }, result: { item: 'arrow', count: 4 }, category: 'combat' },
   { id: 'cooked_chicken', type: 'smelting', input: 'raw_chicken', result: { item: 'cooked_chicken' } },

@@ -4,6 +4,9 @@ import { boxity } from '../bloxity'
 import { quality } from '../bloxity/quality'
 import { ACT_SNEAK, EYE_HEIGHT as SHARED_EYE, SNEAK_EYE_HEIGHT } from '../../../server/src/sim/constants.ts'
 import NameTags from './nameTags'
+import { addHeldLight, heldGlow } from '../voxel/heldLight'
+import { Track, type Pose } from './interp'
+import { frameNow } from '../utils'
 
 // Rendering for other players.
 //  - Everybody: 2 instanced meshes (body + head) = 2 draw calls, always.
@@ -36,6 +39,8 @@ const headMaterial = new THREE.MeshLambertMaterial({ color: 0xe0b48a })
 const dummy = new THREE.Object3D()
 const hidden = new THREE.Matrix4().makeScale(0, 0, 0)
 const ndc = new THREE.Vector3()
+/** where a player is drawn this frame (reused) */
+const drawn: Pose = { x: 0, y: 0, z: 0, ry: 0 }
 
 export type PlayerSnapshot = {
   x: number
@@ -61,6 +66,8 @@ type Tracked = {
   y: number
   z: number
   ry: number
+  /** the server's snapshots: drawn a little in the past, evenly between two (network/interp.ts) */
+  track: Track
   seen: number
   root: THREE.Group
   avatar: RemoteAvatar | null
@@ -76,6 +83,8 @@ type Tracked = {
   name: string
   /** what the dressed avatar shows (walk, look, actions, held items); filled every frame */
   pose: AvatarPose
+  /** how bright what they hold glows (a torch, a lantern...: heldLight.ts; 0 none) */
+  glow: number
 }
 
 const parseJson = (s: string | undefined): Record<string, never> => {
@@ -134,7 +143,7 @@ export default class RemotePlayers {
     this.frame++
     this.index = 0
     this.selfId = selfId
-    this.now = performance.now()
+    this.now = frameNow()
     this.delta = delta
     // frame-rate independent smoothing
     this.alpha = 1 - Math.exp(-delta * 12)
@@ -160,6 +169,15 @@ export default class RemotePlayers {
     this.head.instanceMatrix.needsUpdate = true
   }
 
+  /** other players near holding a light light the ground round them (heldLight.ts; as many as it takes) */
+  addHeldLights() {
+    this.tracked.forEach(this.addHeldLightOf)
+  }
+
+  private addHeldLightOf = (s: Tracked) => {
+    if (s.glow && s.seen === this.frame && s.dist < 40 * 40) addHeldLight(s.x, s.y - 0.45, s.z, s.glow, s.x * 0.37 + s.z)
+  }
+
   // class-field arrow so forEach doesn't allocate a closure each frame
   updateOne = (p: PlayerSnapshot, id: string) => {
     if (id === this.selfId || this.index >= MAX_PLAYERS) return
@@ -169,34 +187,35 @@ export default class RemotePlayers {
       const root = new THREE.Group()
       this.scene.add(root)
       s = {
-        x: p.x, y: p.y, z: p.z, ry: p.ry, seen: 0, root, avatar: null, dist: Infinity,
+        x: p.x, y: p.y, z: p.z, ry: p.ry, track: new Track(this.now, p.x, p.y, p.z, p.ry), seen: 0, root, avatar: null, dist: Infinity,
         equipped: '', proportions: '', emote: '', emoteAt: 0, playerId: p.playerId || id, moving: false,
-        cell: -1, name: '',
+        cell: -1, name: '', glow: 0,
         pose: { speed: 0, pitch: 0, act: 0, swing: 0, crouch: 0, held: '', off: '' }
       }
       this.tracked.set(id, s)
     }
     s.seen = this.frame
     s.playerId = p.playerId || id
+    s.glow = Math.max(heldGlow(p.held), heldGlow(p.off))
 
     const a = this.alpha
-    const dx = p.x - s.x
-    const dy = p.y - s.y
-    const dz = p.z - s.z
+    // a new snapshot from the server; then the place to draw, evenly between two snapshots
+    if (s.track.changed(p.x, p.y, p.z, p.ry)) s.track.push(this.now, p.x, p.y, p.z, p.ry)
+    s.track.sample(this.now, drawn)
+    const dx = p.x - drawn.x
+    const dy = p.y - drawn.y
+    const dz = p.z - drawn.z
     s.moving = dx * dx + dy * dy + dz * dz > 0.0004
-    s.x += dx * a
-    s.y += dy * a
-    s.z += dz * a
-    // walking speed (blocks / s, eased) and the sneak (eased like the eye's own drop)
+    // walking speed (blocks / s, eased) from how far it is drawn moving, and the sneak (eased like the eye's own drop)
     const pose = s.pose
-    const run = this.delta > 0 ? Math.hypot(dx * a, dz * a) / this.delta : 0
+    const run = this.delta > 0 ? Math.hypot(drawn.x - s.x, drawn.z - s.z) / this.delta : 0
     pose.speed += (Math.min(8, run) - pose.speed) * a
     pose.crouch += ((p.act ?? 0) & ACT_SNEAK ? 1 - pose.crouch : -pose.crouch) * a
     const lift = pose.crouch * SNEAK_DROP
-    // shortest-path yaw interpolation
-    let d = p.ry - s.ry
-    d = Math.atan2(Math.sin(d), Math.cos(d))
-    s.ry += d * a
+    s.x = drawn.x
+    s.y = drawn.y
+    s.z = drawn.z
+    s.ry = drawn.ry
 
     // squared distance to the local camera (for LOD)
     const cx = this.camera.position.x - s.x
@@ -229,7 +248,8 @@ export default class RemotePlayers {
       }
       s.avatar.update(this.now, s.moving)
       if (s.root.visible && s.dist < ANIMATE_FAR * ANIMATE_FAR) {
-        pose.pitch = p.rx ?? 0
+        // the head's tilt arrives 10 times a second like the position: eased, not jumping between them
+        pose.pitch += ((p.rx ?? 0) - pose.pitch) * a
         pose.act = p.act ?? 0
         pose.swing = p.swing ?? 0
         pose.held = p.held ?? ''

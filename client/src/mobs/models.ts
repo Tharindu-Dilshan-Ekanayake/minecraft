@@ -15,7 +15,7 @@
 import * as THREE from 'three'
 import { mergeBufferGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils'
 import { paintMobSkins } from './skins'
-import { FLAG_CAPTAIN, FLAG_SHEARED, FLAG_SITTING, FLAG_TAMED } from '../../../server/src/sim/mobs.ts'
+import { FLAG_CAPTAIN, FLAG_SHEARED, FLAG_SITTING, FLAG_TAMED, VARIANT_SADDLE } from '../../../server/src/sim/mobs.ts'
 
 type Part = {
   /** box size in px */
@@ -36,6 +36,13 @@ type Part = {
   swing?: number
   /** the swing turns about Y (a spider's sideways legs) instead of X */
   swingY?: boolean
+  /** a head that can bow (a grazing sheep, cow, pig or chicken): it turns down about this point (px; on
+   * the middle line, x = 0) */
+  neck?: [number, number, number]
+  /** how far the bowed head also drops (blocks per radian; default 0.5): a low head (a pig's) little */
+  neckDrop?: number
+  /** how far it is pushed forward (blocks per radian; default 0.06): a chicken's tucks back a little */
+  neckFwd?: number
 }
 
 export type MobModel = {
@@ -51,6 +58,10 @@ export type MobModel = {
    * column in the vertex shader, so every townsperson is still one draw call
    */
   variants?: number
+  /** the skins in this many rows (sheep: 16 wool colours as 8 x 2) */
+  variantRows?: number
+  /** how far a grazing head bows (radians; default 1.1): a deer's long reach down more */
+  headBow?: number
 }
 
 const PX = 1 / 16
@@ -103,6 +114,10 @@ const boxGeometry = (p: Part, tw: number, th: number) => {
   for (let i = 0; i < n; i++) hinge.set([p.pivot[0] * PX, hy * PX, p.pivot[2] * PX, p.swingY ? 1 : 0], i * 4)
   geo.setAttribute('aSwing', new THREE.BufferAttribute(swing, 1))
   geo.setAttribute('aHinge', new THREE.BufferAttribute(hinge, 4))
+  // a head that bows: x its push forward, yz its neck (blocks), w = 1 + its drop; every other part w = 0
+  const head = new Float32Array(n * 4)
+  if (p.neck) for (let i = 0; i < n; i++) head.set([p.neckFwd ?? 0.06, p.neck[1] * PX, p.neck[2] * PX, 1 + (p.neckDrop ?? 0.5)], i * 4)
+  geo.setAttribute('aHead', new THREE.BufferAttribute(head, 4))
   return geo
 }
 
@@ -131,18 +146,44 @@ const SKELETON_PARTS: Part[] = [
   { size: [2, 12, 2], uv: [0, 16], pivot: [-2, 6, 0], swing: 0.8 },
   { size: [2, 12, 2], uv: [0, 16], pivot: [2, 6, 0], swing: -0.8 }
 ]
+// a pig's low head roots about its neck, hardly dropping (its snout ends just above the grass)
+const PIG_NECK = { neck: [0, 11, 7] as [number, number, number], neckDrop: 0.08 }
+// a chicken pecks: head, beak and wattle dip about the neck till the beak taps the grass
+const CHICKEN_NECK = { neck: [0, 10, 3] as [number, number, number], neckDrop: 0.3, neckFwd: -0.03 }
+// a deer's neck, head, antlers and ears bow together about the neck's foot, which slides down the chest
+// (its mouth is too close to the shoulder to reach the grass by turning alone): 11 px down at 1.5 rad
+const DEER_NECK = { neck: [0, 21, 6.5] as [number, number, number], neckDrop: 0.46, neckFwd: 0.02 }
+// a horse's neck, head and ears bow about the neck's foot (it dips a little below the chest): the muzzle
+// comes down to the grass at 1.5 rad
+const HORSE_NECK = { neck: [0, 21, 8] as [number, number, number], neckDrop: 0.33, neckFwd: 0 }
+/** horse (64 x 64 a coat): a long body on long legs, an arched neck with its mane, a long face, a tail */
+const HORSE_PARTS: Part[] = [
+  { size: [10, 20, 10], uv: [0, 0], pivot: [0, 18, 0], rot: [-HALF, 0, 0] },
+  { size: [4, 12, 7], uv: [40, 0], pivot: [0, 21, 8], offset: [0, 5, 0], rot: [0.55, 0, 0], ...HORSE_NECK },
+  { size: [5, 5, 10], uv: [0, 30], pivot: [0, 30, 15], ...HORSE_NECK },
+  { size: [1, 3, 1], uv: [30, 30], pivot: [-1.5, 34, 11], ...HORSE_NECK },
+  { size: [1, 3, 1], uv: [30, 30], pivot: [1.5, 34, 11], ...HORSE_NECK },
+  ...legs4([4, 13, 4], [40, 20], 3.5, 6.5, 7, -7.5, 0.7),
+  { size: [3, 11, 3], uv: [0, 46], pivot: [0, 22, -10], offset: [0, -5, 0], rot: [0.35, 0, 0] }
+]
+/** a saddle on its back (part 10) */
+const SADDLE: Part = { size: [11, 3, 9], uv: [16, 46], pivot: [0, 24, 1] }
+// the head (and its woolly cap) bow about the neck to graze
+const SHEEP_NECK: [number, number, number] = [0, 17, 7]
 const SHEEP_PARTS: Part[] = [
-  { size: [6, 6, 8], uv: [0, 0], pivot: [0, 19, 10] },
+  { size: [6, 6, 8], uv: [0, 0], pivot: [0, 19, 10], neck: SHEEP_NECK },
   { size: [8, 16, 6], uv: [28, 8], pivot: [0, 15, 0], rot: [-HALF, 0, 0] },
   ...legs4([4, 12, 4], [0, 16], 3, 6, 5, -7),
-  { size: [6, 6, 6], uv: [0, 0], pivot: [0, 19, 9], inflate: 0.6, material: 1 },
+  { size: [6, 6, 6], uv: [0, 0], pivot: [0, 19, 9], inflate: 0.6, material: 1, neck: SHEEP_NECK },
   { size: [8, 16, 6], uv: [28, 8], pivot: [0, 15, 0], rot: [-HALF, 0, 0], inflate: 1.75, material: 1 }
 ]
+// a wolf eating: head, snout and ears dip about the front of its mane till the snout is at the ground
+const WOLF_NECK = { neck: [0, 10, 6] as [number, number, number], neckDrop: 0.12, neckFwd: -0.1 }
 const WOLF_PARTS: Part[] = [
-  { size: [6, 6, 4], uv: [0, 0], pivot: [0, 10.5, 7.5] },
-  { size: [3, 3, 4], uv: [0, 10], pivot: [0, 9.5, 11] },
-  { size: [2, 2, 1], uv: [16, 14], pivot: [-2, 14.5, 7] },
-  { size: [2, 2, 1], uv: [16, 14], pivot: [2, 14.5, 7] },
+  { size: [6, 6, 4], uv: [0, 0], pivot: [0, 10.5, 7.5], ...WOLF_NECK },
+  { size: [3, 3, 4], uv: [0, 10], pivot: [0, 9.5, 11], ...WOLF_NECK },
+  { size: [2, 2, 1], uv: [16, 14], pivot: [-2, 14.5, 7], ...WOLF_NECK },
+  { size: [2, 2, 1], uv: [16, 14], pivot: [2, 14.5, 7], ...WOLF_NECK },
   { size: [8, 6, 7], uv: [21, 0], pivot: [0, 10, 3.5] },
   { size: [6, 9, 6], uv: [18, 14], pivot: [0, 10, -3], rot: [-HALF, 0, 0] },
   ...legs4([2, 8, 2], [0, 18], 1.5, 4, 2, -6, 0.75),
@@ -205,7 +246,7 @@ export const MOB_MODELS: Record<string, MobModel> = {
   3: {
     texSize: [[64, 32]],
     parts: [
-      { size: [8, 8, 6], uv: [0, 0], pivot: [0, 20, 9] },
+      { size: [8, 8, 6], uv: [0, 0], pivot: [0, 20, 9], neck: [0, 19, 7] },
       { size: [12, 18, 10], uv: [18, 4], pivot: [0, 17, -1], rot: [-HALF, 0, 0] },
       ...legs4([4, 12, 4], [0, 16], 4, 6, 6, -7)
     ]
@@ -214,23 +255,23 @@ export const MOB_MODELS: Record<string, MobModel> = {
   4: {
     texSize: [[64, 32]],
     parts: [
-      { size: [8, 8, 8], uv: [0, 0], pivot: [0, 12, 10] },
-      { size: [4, 3, 1], uv: [16, 16], pivot: [0, 10, 14.5] },
+      { size: [8, 8, 8], uv: [0, 0], pivot: [0, 12, 10], ...PIG_NECK },
+      { size: [4, 3, 1], uv: [16, 16], pivot: [0, 10, 14.5], ...PIG_NECK },
       { size: [10, 16, 8], uv: [28, 8], pivot: [0, 10, 0], rot: [-HALF, 0, 0] },
       ...legs4([4, 6, 4], [0, 16], 3, 3, 5, -7, 0.8)
     ]
   },
   // sheep (64x32) + wool overlay (second material)
-  5: { texSize: [[64, 32], [64, 32]], parts: SHEEP_PARTS },
+  5: { texSize: [[512, 64], [512, 64]], variants: 16, variantRows: 2, parts: SHEEP_PARTS },
   // a shorn sheep: the same, without its wool
   '5s': { texSize: [[64, 32]], parts: SHEEP_PARTS.slice(0, 6), painter: '5' },
   // chicken (64x32): lying body, head with beak and wattle, wings, thin legs
   6: {
     texSize: [[64, 32]],
     parts: [
-      { size: [4, 6, 3], uv: [0, 0], pivot: [0, 10, 4] },
-      { size: [4, 2, 2], uv: [14, 0], pivot: [0, 11, 6.5] },
-      { size: [2, 2, 2], uv: [14, 4], pivot: [0, 8.5, 5.5] },
+      { size: [4, 6, 3], uv: [0, 0], pivot: [0, 10, 4], ...CHICKEN_NECK },
+      { size: [4, 2, 2], uv: [14, 0], pivot: [0, 11, 6.5], ...CHICKEN_NECK },
+      { size: [2, 2, 2], uv: [14, 4], pivot: [0, 8.5, 5.5], ...CHICKEN_NECK },
       { size: [6, 8, 6], uv: [0, 9], pivot: [0, 8, 0], rot: [-HALF, 0, 0] },
       { size: [1, 4, 6], uv: [24, 13], pivot: [-3.5, 9, 0] },
       { size: [1, 4, 6], uv: [24, 13], pivot: [3.5, 9, 0] },
@@ -241,18 +282,22 @@ export const MOB_MODELS: Record<string, MobModel> = {
   // deer (64x64): slender body on long legs, a long neck, ears, antlers, a white tail
   7: {
     texSize: [[64, 64]],
+    headBow: 1.5,
     parts: [
       { size: [8, 14, 8], uv: [0, 0], pivot: [0, 16, 0], rot: [-HALF, 0, 0] },
-      { size: [4, 9, 4], uv: [32, 0], pivot: [0, 21, 6.5], offset: [0, 3, 0], rot: [0.45, 0, 0] },
-      { size: [5, 5, 7], uv: [0, 22], pivot: [0, 26.5, 9.5] },
-      { size: [1, 6, 1], uv: [48, 0], pivot: [-1.5, 29, 8], offset: [0, 3, 0], rot: [0, 0, 0.4] },
-      { size: [1, 6, 1], uv: [48, 0], pivot: [1.5, 29, 8], offset: [0, 3, 0], rot: [0, 0, -0.4] },
-      { size: [1, 3, 2], uv: [52, 0], pivot: [-3, 28, 8], rot: [0, 0, 0.7] },
-      { size: [1, 3, 2], uv: [52, 0], pivot: [3, 28, 8], rot: [0, 0, -0.7] },
+      { size: [4, 9, 4], uv: [32, 0], pivot: [0, 21, 6.5], offset: [0, 3, 0], rot: [0.45, 0, 0], ...DEER_NECK },
+      { size: [5, 5, 7], uv: [0, 22], pivot: [0, 26.5, 9.5], ...DEER_NECK },
+      { size: [1, 6, 1], uv: [48, 0], pivot: [-1.5, 29, 8], offset: [0, 3, 0], rot: [0, 0, 0.4], ...DEER_NECK },
+      { size: [1, 6, 1], uv: [48, 0], pivot: [1.5, 29, 8], offset: [0, 3, 0], rot: [0, 0, -0.4], ...DEER_NECK },
+      { size: [1, 3, 2], uv: [52, 0], pivot: [-3, 28, 8], rot: [0, 0, 0.7], ...DEER_NECK },
+      { size: [1, 3, 2], uv: [52, 0], pivot: [3, 28, 8], rot: [0, 0, -0.7], ...DEER_NECK },
       ...legs4([3, 12, 3], [24, 22], 2.5, 6, 5.5, -5.5, 0.6),
       { size: [2, 3, 1], uv: [36, 22], pivot: [0, 19, -7.5] }
     ]
   },
+  // horse: eight coats (4 x 2 cells of 64 x 64: the atlas 256 x 128); saddled
+  33: { texSize: [[256, 128]], variants: 8, variantRows: 2, headBow: 1.5, parts: HORSE_PARTS },
+  '33s': { texSize: [[256, 128]], variants: 8, variantRows: 2, headBow: 1.5, parts: [...HORSE_PARTS, SADDLE], painter: '33' },
   // wolf (64x32): wild; tamed with its red collar; tamed and sitting
   8: { texSize: [[64, 32]], parts: WOLF_PARTS },
   '8t': { texSize: [[64, 32]], parts: [...WOLF_PARTS, COLLAR], painter: '8' },
@@ -260,7 +305,11 @@ export const MOB_MODELS: Record<string, MobModel> = {
     texSize: [[64, 32]],
     painter: '8',
     parts: [
-      ...WOLF_PARTS.slice(0, 5).map(p => ({ ...p, pivot: [p.pivot[0], p.pivot[1] + 2, p.pivot[2] - 1] as [number, number, number] })),
+      ...WOLF_PARTS.slice(0, 5).map(p => ({
+        ...p,
+        pivot: [p.pivot[0], p.pivot[1] + 2, p.pivot[2] - 1] as [number, number, number],
+        ...(p.neck ? { neck: [0, p.neck[1] + 2, p.neck[2] - 1] as [number, number, number] } : {})
+      })),
       { size: [6, 9, 6], uv: [18, 14], pivot: [0, 8.5, -2.5], rot: [-HALF + 0.75, 0, 0] },
       { size: [2, 8, 2], uv: [0, 18], pivot: [-1.5, 4, 1.5] },
       { size: [2, 8, 2], uv: [0, 18], pivot: [1.5, 4, 1.5] },
@@ -428,8 +477,9 @@ export const MOB_MODELS: Record<string, MobModel> = {
 }
 
 /** which model draws a mob: its type, or a variant for its state */
-export const modelKey = (type: number, flags: number) => {
+export const modelKey = (type: number, flags: number, variant = 0) => {
   if (type === 5 && flags & FLAG_SHEARED) return '5s'
+  if (type === 33 && variant & VARIANT_SADDLE) return '33s'
   if (type === 8 && flags & FLAG_TAMED) return flags & FLAG_SITTING ? '8ts' : '8t'
   if (type === 21 && flags & FLAG_CAPTAIN) return '21c'
   return String(type)
@@ -453,7 +503,8 @@ const addWalk = (m: THREE.MeshLambertMaterial) => {
         `#include <common>
 attribute float aSwing;
 attribute vec4 aHinge;
-attribute vec3 aWalk;`
+attribute vec4 aHead;
+attribute vec4 aWalk;`
       )
       .replace(
         '#include <begin_vertex>',
@@ -466,14 +517,26 @@ if (aSwing != 0.0) {
   if (aHinge.w > 0.5) q = vec3(q.x * c + q.z * s, q.y, -q.x * s + q.z * c);
   else q = vec3(q.x, q.y * c - q.z * s, q.y * s + q.z * c);
   transformed = aHinge.xyz + q;
+}
+// a bowed head (aWalk.w: radians down): turned about the neck (on the middle line: aHead.yz) and
+// lowered (aHead.w - 1) and pushed forward (aHead.x) with it, both per radian
+if (aHead.w > 0.5 && aWalk.w != 0.0) {
+  float hc = cos(aWalk.w);
+  float hs = sin(aWalk.w);
+  vec3 neck = vec3(0.0, aHead.y, aHead.z);
+  vec3 h = transformed - neck;
+  h = vec3(h.x, h.y * hc - h.z * hs, h.y * hs + h.z * hc);
+  transformed = neck + h + vec3(0.0, (1.0 - aHead.w) * aWalk.w, aHead.x * aWalk.w);
 }`
       )
-      // a skin column per instance (townsfolk professions); 0 for everyone else
+      // a skin cell per instance (townsfolk professions, sheep's wool): the column as a fraction, the
+      // row's offset (a tenth per unit) above it; 0 for everyone else
       .replace(
         '#include <uv_vertex>',
         `#include <uv_vertex>
 #ifdef USE_UV
-vUv.x += aWalk.z;
+vUv.x += fract(aWalk.z);
+vUv.y += floor(aWalk.z) * 0.1;
 #endif`
       )
   }
@@ -502,7 +565,7 @@ export const buildMobModel = (key: string) => {
     }
   }
   for (const g of geos) g.dispose()
-  const materials = paintMobSkins(model.painter ?? key, model.parts, model.texSize, model.variants ?? 1).map(canvas => {
+  const materials = paintMobSkins(model.painter ?? key, model.parts, model.texSize, model.variants ?? 1, model.variantRows ?? 1).map(canvas => {
     const m = new THREE.MeshLambertMaterial({ map: skinTexture(canvas), alphaTest: 0.5, side: THREE.DoubleSide })
     // fire creatures light themselves (the skin is its own emissive map)
     if (model.glow) {

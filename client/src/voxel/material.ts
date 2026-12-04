@@ -1,7 +1,9 @@
 /**
  * Terrain shader: texture x (tint * face shade * AO) x light, where light is
  * max(sky light * daylight, warm block light) through a Minecraft-like curve.
- * No scene lights are used for terrain, so day / night is one uniform.
+ * No scene lights are used for terrain, so day / night is one uniform. A light carried in the hand
+ * (heldLight.ts) adds its own, per pixel (greedy quads are too big for it per vertex), only while
+ * there is one.
  */
 import * as THREE from 'three'
 import { atlasTexture } from './atlas'
@@ -11,6 +13,21 @@ import { ATLAS_TILES } from './mesher'
 const UV_SCALE = (1 / (ATLAS_TILES * 256)).toFixed(10)
 /** a tile without its 2-unit insets on both sides, in texture space (greedy quads wrap inside it) */
 const SPAN = ((256 - 4) / (ATLAS_TILES * 256)).toFixed(10)
+/** lights carried in hands at once (heldLight.ts MAX_HELD_LIGHTS) */
+const MAX_HELD = 4
+
+/** sky light (x, times daylight) and warm block light (y), both 0-1, through the curve; at least uAmbient */
+const LIGHT_CURVE = /* glsl */ `
+uniform float uSky;
+uniform vec3 uSkyColor;
+uniform vec3 uAmbient;
+vec3 lightCurve(float sky, float block) {
+  vec3 l = max(vec3(sky * uSky) * uSkyColor, vec3(block) * vec3(1.0, 0.93, 0.82));
+  vec3 curve = mix(l / (4.0 - 3.0 * l), l, 0.55);
+  // uAmbient: the least light anywhere (the Cinderlands' glow, Night Sight)
+  return max(curve, max(vec3(0.05), uAmbient));
+}
+`
 
 const vertexShader = /* glsl */ `
 attribute vec2 uvp;
@@ -20,21 +37,20 @@ attribute vec3 tint;
 /** plants (grass, flowers, crops) shrink away from this distance (blocks; the quality preset sets it) */
 uniform float uPlantFar;
 attribute vec2 light;
-uniform float uSky;
-uniform vec3 uSkyColor;
-uniform vec3 uAmbient;
+${LIGHT_CURVE}
 varying vec2 vUv;
 varying vec2 vRep;
 varying vec3 vColor;
+varying vec2 vLight;
+varying vec3 vTint;
+varying vec3 vWorld;
 #include <fog_pars_vertex>
 void main() {
   vUv = uvp * ${UV_SCALE};
   vRep = rep;
-  float s = light.x * uSky;
-  vec3 l = max(vec3(s) * uSkyColor, vec3(light.y) * vec3(1.0, 0.93, 0.82));
-  vec3 curve = mix(l / (4.0 - 3.0 * l), l, 0.55);
-  // uAmbient: the least light anywhere (the Cinderlands' glow, Night Sight)
-  vColor = tint * max(curve, max(vec3(0.05), uAmbient));
+  vColor = tint * lightCurve(light.x, light.y);
+  vLight = light;
+  vTint = tint;
   // a plant past uPlantFar shrinks into its block's foot (no pixels at all), growing back over 3 blocks;
   // the whole plant decides together (its block, not each corner)
   vec3 p = position;
@@ -43,6 +59,7 @@ void main() {
     float d = length((modelViewMatrix * vec4(foot, 1.0)).xyz);
     p = foot + (position - foot) * clamp((uPlantFar - d) / 3.0, 0.0, 1.0);
   }
+  vWorld = (modelMatrix * vec4(p, 1.0)).xyz;
   vec4 mvPosition = modelViewMatrix * vec4(p, 1.0);
   gl_Position = projectionMatrix * mvPosition;
   #include <fog_vertex>
@@ -51,9 +68,16 @@ void main() {
 
 const fragmentShader = /* glsl */ `
 uniform sampler2D map;
+/** lights carried in hands: xyz where, w its level (0-15); uHeldN how many (0: the check is skipped) */
+uniform vec4 uHeld[${MAX_HELD}];
+uniform float uHeldN;
+${LIGHT_CURVE}
 varying vec2 vUv;
 varying vec2 vRep;
 varying vec3 vColor;
+varying vec2 vLight;
+varying vec3 vTint;
+varying vec3 vWorld;
 #include <fog_pars_fragment>
 // colour grade (a few multiplies, no extra pass): saturation up, a soft S-curve, sunlit warmth
 vec3 grade(vec3 c) {
@@ -67,14 +91,25 @@ void main() {
   vec2 uv = vUv;
   if (vRep.x + vRep.y > 0.0) uv += fract(vRep) * ${SPAN};
   vec4 t = texture2D(map, uv);
+  vec3 color = vColor;
+  // a light in someone's hand: its level less the distance, if that beats the block's own light
+  if (uHeldN > 0.5) {
+    float h = 0.0;
+    for (int i = 0; i < ${MAX_HELD}; i++) {
+      if (float(i) >= uHeldN) break;
+      h = max(h, uHeld[i].w - distance(vWorld, uHeld[i].xyz));
+    }
+    h = clamp(h / 15.0, 0.0, 1.0);
+    if (h > vLight.y) color = vTint * lightCurve(vLight.x, h);
+  }
   #ifdef WATER
-    gl_FragColor = vec4(grade(t.rgb * vColor), 0.78);
+    gl_FragColor = vec4(grade(t.rgb * color), 0.78);
   #else
     // only see-through tiles test alpha (the solid mesh has no discard: the GPU skips hidden pixels early)
     #ifdef CUTOUT
       if (t.a < 0.5) discard;
     #endif
-    gl_FragColor = vec4(grade(t.rgb * vColor), 1.0);
+    gl_FragColor = vec4(grade(t.rgb * color), 1.0);
   #endif
   #include <fog_fragment>
 }
@@ -87,7 +122,9 @@ export const terrainUniforms: { [k: string]: THREE.IUniform } = {
   uSky: { value: 1 },
   uSkyColor: { value: new THREE.Color(1, 1, 1) },
   uAmbient: { value: new THREE.Color(0, 0, 0) },
-  uPlantFar: { value: 64 }
+  uPlantFar: { value: 64 },
+  uHeld: { value: Array.from({ length: MAX_HELD }, () => new THREE.Vector4()) },
+  uHeldN: { value: 0 }
 }
 
 export const opaqueMaterial = new THREE.ShaderMaterial({

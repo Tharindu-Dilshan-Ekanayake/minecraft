@@ -57,11 +57,18 @@ export default class MapTiles {
     this.version++
   }
 
-  /** build the tiles of chunks that arrived or changed (a few per call keeps frames smooth) */
-  flush(budget = 24) {
+  /**
+   * build the tiles of chunks that arrived or changed, for at most `ms` per call (at least one tile):
+   * walking over a chunk border brings a ring of chunks at once, and building them all in that frame
+   * (up to 24 used to) made a hitch on a slower computer
+   */
+  flush(ms = 1) {
     if (!this.ready || !this.dirty.size) return
+    const end = performance.now() + ms
+    let first = true
     for (const key of this.dirty) {
-      if (budget-- <= 0) break
+      if (!first && performance.now() >= end) break
+      first = false
       this.dirty.delete(key)
       const cx = Math.floor(key / 65536) - 32768
       const cz = (key % 65536) - 32768

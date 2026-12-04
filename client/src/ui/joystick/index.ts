@@ -265,6 +265,7 @@ export default class Joystick {
     sneak.addEventListener('pointerup', sneakUp)
     sneak.addEventListener('pointercancel', sneakUp)
     this.tapButton('tc-inv', () => this.onInventory?.())
+    this.tapButton('tc-swap', () => this.control.swapHands())
     this.tapButton('tc-map', () => this.onMap?.())
     this.tapButton('tc-chat', () => {
       this.releaseAll()

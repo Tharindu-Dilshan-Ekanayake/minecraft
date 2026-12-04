@@ -34,6 +34,8 @@ export const ITEMS: ItemData[] = [
   { id: 'copper_ingot', name: 'Copper Ingot', category: 'misc' },
   { id: 'ruby', name: 'Ruby', category: 'misc' },
   { id: 'leather', name: 'Leather', category: 'misc' },
+  // a tamed horse wears it to be ridden
+  { id: 'saddle', name: 'Saddle', category: 'misc', stack: 1 },
   { id: 'wheat', name: 'Wheat', category: 'misc' },
   { id: 'bone_meal', name: 'Bone Meal', category: 'misc' },
   // content phase 2: minerals (tin smelts into ingots; the rest are used by later systems)
@@ -104,7 +106,7 @@ export const ITEMS: ItemData[] = [
   { id: 'string', name: 'String', category: 'misc' },
   { id: 'spider_eye', name: 'Spider Eye', category: 'food', food: { hunger: 2, saturation: 3.2 }, effects: [{ id: 'poison', seconds: 5 }] },
   { id: 'gel', name: 'Gel', category: 'misc' },
-  { id: 'egg', name: 'Egg', category: 'food', stack: 16 },
+  { id: 'egg', name: 'Egg', category: 'food', stack: 16, use: 'throw' },
   { id: 'fried_egg', name: 'Fried Egg', category: 'food', food: { hunger: 4, saturation: 4.8 } },
   { id: 'shears', name: 'Shears', category: 'tools', stack: 1, durability: 238 }
 ]
