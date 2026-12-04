@@ -530,6 +530,14 @@ export class FileStore implements Store {
     return n
   }
 
+  playersInWorlds(now: number) {
+    return this.serial(async () => {
+      let n = 0
+      for (const [, f] of await this.allWorlds()) if ((f.leaseUntil ?? 0) > now) n += f.online ?? 0
+      return n
+    })
+  }
+
   async close() {
     await this.queue
   }

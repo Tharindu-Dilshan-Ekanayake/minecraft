@@ -178,9 +178,11 @@ export interface Store {
   queueRemove(worldId: string, key: string): Promise<void>
   /** players waiting per world (worlds without a queue are left out) */
   queueCounts(worldIds: string[], now: number): Promise<Map<string, number>>
-  /** a player is in a world right now (single or multiplayer): one ping a minute from a random per-visit id, never an account */
+  /** a player is in a single player world right now: one ping a minute from a random per-visit id, never an account */
   playPing(id: string, now: number): Promise<void>
   /** how many different ids pinged since `since` (ms) */
   playersSince(since: number): Promise<number>
+  /** players connected to multiplayer worlds right now (each room's own count, while its lease holds) */
+  playersInWorlds(now: number): Promise<number>
   close(): Promise<void>
 }

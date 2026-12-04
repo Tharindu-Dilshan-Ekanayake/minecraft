@@ -429,6 +429,7 @@ let lastFrame = performance.now()
     if (onlineEl) {
       startOnlineCount(
         () => ui.playing,
+        () => ui.current !== null,
         n => {
           onlineEl.classList.toggle('hidden', !n || n < 1)
           if (n && n >= 1) onlineEl.querySelector('span')!.textContent = `${n} playing now`
