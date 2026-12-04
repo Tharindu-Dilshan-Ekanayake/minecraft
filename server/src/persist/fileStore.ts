@@ -516,6 +516,20 @@ export class FileStore implements Store {
     })
   }
 
+  // who is playing now: kept in memory (the file store is for one local server)
+  private presence = new Map<string, number>()
+
+  async playPing(id: string, now: number) {
+    this.presence.set(id, now)
+    if (this.presence.size > 5000) for (const [k, t] of this.presence) if (t < now - 600_000) this.presence.delete(k)
+  }
+
+  async playersSince(since: number) {
+    let n = 0
+    for (const t of this.presence.values()) if (t >= since) n++
+    return n
+  }
+
   async close() {
     await this.queue
   }

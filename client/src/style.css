@@ -58,6 +58,25 @@ body.title-photo .menu.start::after {
 }
 .menu:not(.start) .title-logo,
 .menu:not(.start) .menu-foot { display: none; }
+/* how many are playing now (single player and multiplayer): bottom left of the title, above the version line */
+.online-count {
+  position: absolute;
+  left: 12px;
+  bottom: calc(34px + var(--safe-b, 0px));
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px 5px 10px;
+  font-size: 14px;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.55);
+  border: 2px solid rgba(255, 255, 255, 0.25);
+  text-shadow: 1px 1px 0 #000;
+  pointer-events: none;
+}
+.online-count.hidden, .menu:not(.start) .online-count { display: none; }
+.online-count i { width: 10px; height: 10px; border-radius: 50%; background: #4be04b; box-shadow: 0 0 0 2px rgba(75, 224, 75, 0.3), 0 0 8px #4be04b; }
+@media (max-height: 520px) { .online-count { bottom: 28px; font-size: 12px; padding: 3px 9px 3px 8px; } }
 .title-logo { position: relative; margin: -9vh 0 3.5vh; }
 .logo {
   position: relative;

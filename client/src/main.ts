@@ -12,6 +12,7 @@ import Weather from './weather'
 import UI from './ui'
 import Audio from './audio'
 import Network, { preloadMultiplayer } from './network'
+import { startOnlineCount } from './network/online'
 import FirstPersonHand, { type HandState } from './hand'
 import BlockParticles from './particles'
 import Beams from './beams'
@@ -423,6 +424,17 @@ let lastFrame = performance.now()
       warmIcons(mayWarm)
       preloadMultiplayer()
     }, 3000)
+    // "N playing now" on the title: ask while on the menu, say hello once a minute while in a world
+    const onlineEl = document.querySelector<HTMLElement>('#online-count')
+    if (onlineEl) {
+      startOnlineCount(
+        () => ui.playing,
+        n => {
+          onlineEl.classList.toggle('hidden', !n || n < 1)
+          if (n && n >= 1) onlineEl.querySelector('span')!.textContent = `${n} playing now`
+        }
+      )
+    }
     boxity.loadingEnd()
     bootDone()
   }
