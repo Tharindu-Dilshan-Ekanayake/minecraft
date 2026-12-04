@@ -109,6 +109,7 @@ import { XP_ORB, deathDrop, splitOrbs } from './xp.ts'
 import { addEffect, applyEffects, effectLevel, instantAmount, meleeEffectBonus, pruneEffects, resistanceFactor } from './effects.ts'
 import type { HurtKind } from './mobs.ts'
 import { START_TIME, isDaytime } from './time.ts'
+import { weatherAt, type Weather } from './weather.ts'
 import { chunkOf, editKey, parseEditKey } from './voxel.ts'
 import { WaterFlow, isWater, waterWants } from './water.ts'
 
@@ -305,6 +306,8 @@ export class GameSession {
   /** planted things ("x,y,z") that may still grow: crops, stems, bushes, saplings, reeds, cacti */
   crops = new Set<string>()
   private cropTimer = 0
+  /** the weather now (sim/weather.ts: from the seed and the clock), refreshed each tick */
+  readonly weather: Weather = { rain: 0, storm: 0 }
   /** which twentieth of the crops gets its moisture checked this second */
   private cropPass = 0
   /** leaves that lost their tree: "x,y,z" -> world time they fall */
@@ -326,7 +329,11 @@ export class GameSession {
   tick(dt: number, players: SimPlayer[]) {
     this.time += dt
     this.players = players
-    this.sim.tick(dt, players, isDaytime(this.time))
+    // a thunderstorm is dark enough for monsters out of doors (and townsfolk go in); rain puts out the undead
+    const seed = this.world.seed
+    if (seed !== undefined) weatherAt(seed, this.time, this.weather)
+    this.sim.wet = this.weather.rain
+    this.sim.tick(dt, players, isDaytime(this.time) && this.weather.storm <= 0.5)
     this.circuits.update(dt)
     this.water.tick(dt)
     this.funnelCarts(dt)
@@ -796,7 +803,8 @@ export class GameSession {
   /** can the player sleep in the bed at (x, y, z) now? (in reach, night, no monsters within 8 blocks) */
   canSleep(p: SimPlayer, x: number, y: number, z: number): SleepCheck {
     if (!this.bedHead(x, y, z) || !this.inReach(p, x, y, z)) return 'far'
-    if (isDaytime(this.time)) return 'day'
+    // by day only in a thunderstorm
+    if (isDaytime(this.time) && this.weather.storm <= 0.5) return 'day'
     for (const m of this.sim.mobs.values()) {
       if (!MOB_DEFS[m.type].hostile) continue
       if (Math.abs(m.x - (x + 0.5)) <= 8 && Math.abs(m.z - (z + 0.5)) <= 8 && Math.abs(m.y - y) <= 5) return 'monsters'

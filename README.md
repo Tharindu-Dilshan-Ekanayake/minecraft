@@ -40,6 +40,27 @@ id the client connects to `ws://<page host>:2567` (the local server above).
 - 20-minute day / night cycle with sun, moon, stars and clouds. Caves and covered places are
   dark; torches light them. Zombies and skeletons spawn in darkness (night or caves, never
   near torches) and burn in daylight; animals spawn on grass by day.
+- **Weather** (`server/src/sim/weather.ts` for the rules, `client/src/weather/` to draw it): rain,
+  snow and thunderstorms. The world's time is cut into 5-minute spells: about 6 in 10 clear, 3 in 10
+  rain, 1 in 10 a thunderstorm; a new spell fades in over half a minute and a world's first 10 minutes
+  are clear. Snow falls on snowy land, glaciers and high peaks; nothing falls in deserts, canyons, the
+  Cinderlands or the Drift. The weather comes from the world's seed and clock, so every player of a
+  world sees the same shower and the same lightning at the same moment, a saved world comes back with
+  its weather, and **nothing is sent over the network** for it.
+  - Look: a grey sky (darker in a storm, the sunset glow, sun, moon and stars fade behind it), dimmer
+    cooler light, a little closer fog; lightning is a jagged bolt with a flash of the sky and open land.
+  - Drops: **one draw call** for all of them (LOW 900, MEDIUM 2200, HIGH 3600 quads; light showers draw
+    fewer). They fall, drift with the wind, wrap round the player and stop at roofs, leaves and the
+    ground in the vertex shader (a 64 x 64 height texture round the player, refreshed 8 rows a frame
+    from the terrain's height cache): no rain indoors. Nothing per drop on the CPU, nothing allocated
+    per frame.
+  - Sound (Web Audio, no files): a rain loop (muffled under a roof, faint in caves, a deeper roar in a
+    storm), drops pattering, a soft wind with snow, thunder after each flash (later and quieter the
+    further away it struck); birds keep quiet in the rain.
+  - Rules: rain puts out burning zombies; a thunderstorm by day counts as dark (monsters can spawn out
+    of doors, townsfolk go in, and you can sleep through it).
+  - Cost (measured): CPU 0.01 ms a frame (HIGH) to 0.05 ms (LOW on a CPU slowed 4x); standing still on
+    LOW with the CPU slowed 4x, 70 fps clear and 68 fps in a storm; HIGH 143 fps either way.
 - Water you can swim in (15 s of breath, then drowning), lava that burns, cactus that hurts.
 - **Flowing water** (`server/src/sim/water.ts`, the same code on the server and in single player): a
   source (the sea, a lake, a poured bucket) spreads one block every quarter second, 7 blocks out and

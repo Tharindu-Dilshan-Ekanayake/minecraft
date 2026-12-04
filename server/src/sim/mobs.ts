@@ -25,6 +25,7 @@ import { DRIFT_X0, DRIFT_Z0, crystalSpots, isDrift } from './drift.ts'
 import { RAIL_BASE, RAIL_ENDS, RAIL_RISE, RAIL_SHAPE, isRail, railToward } from './rails.ts'
 import { JOB_OF, PEDDLER_TRADES, hasTraded, loadTown, newTown, restock, saveTown, type Town, type TownSave } from './townsfolk.ts'
 import { XP_ORB, splitOrbs } from './xp.ts'
+import { precipAt } from './weather.ts'
 import { effectLevel, tickSeconds, type Effects } from './effects.ts'
 import { COLORS, DYE_MIXES, type Color } from './content/data/building.ts'
 
@@ -429,6 +430,8 @@ export class MobSim {
   items = new Map<number, ItemEntity>()
   time = 0
   isDay = true
+  /** how hard it rains (sim/weather.ts; the session sets it): rain puts out the burning undead */
+  wet = 0
   private nextId = 1
   private spawnTimer = 0
   private arrows: { at: number; playerId: string; amount: number; x: number; z: number; kind?: HurtKind; mobId?: number; tx?: number; ty?: number; tz?: number; effect?: string; fx?: string }[] = []
@@ -450,6 +453,12 @@ export class MobSim {
   private sp = 1
 
   // ------------------------------------------------------------ public
+
+  /** rain falls on this mob now (not in dry lands, not snow) */
+  private rainedOn(mob: Mob) {
+    const seed = this.world.seed
+    return this.wet > 0.3 && seed !== undefined && precipAt(seed, mob.x, mob.y, mob.z, this.world.genVersion ?? 1) === 'rain'
+  }
 
   tick(dt: number, players: SimPlayer[], isDay: boolean) {
     this.time += dt
@@ -1180,7 +1189,7 @@ export class MobSim {
     }
 
     // the undead (not mummies) burn in daylight under open sky (1 damage per second)
-    mob.burning = (def.burns && this.isDay && this.world.skyExposed(Math.floor(mob.x), Math.floor(mob.y + 1), Math.floor(mob.z))) || this.time < mob.fireUntil
+    mob.burning = (def.burns && this.isDay && this.world.skyExposed(Math.floor(mob.x), Math.floor(mob.y + 1), Math.floor(mob.z)) && !this.rainedOn(mob)) || this.time < mob.fireUntil
     if (mob.burning && def.fireproof) mob.burning = false
     if (mob.burning) {
       mob.burnTimer += dt

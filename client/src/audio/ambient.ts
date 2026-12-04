@@ -3,6 +3,10 @@
  * timer (never per frame): birdsong in the day, crickets at night under the open sky, drips and a low
  * wind in caves. Each call is a couple of oscillators or a short noise burst, so it costs next to
  * nothing; quiet, under the music.
+ *
+ * Weather (weather/index.ts): rain is a loop of filtered noise (muffled under a roof, a deeper roar in
+ * a storm) with drops pattering now and then; snow brings a soft wind; thunder rolls in after each
+ * flash of lightning, later and quieter the further away it struck. All updated twice a second at most.
  */
 
 export type Place = 'day' | 'night' | 'cave' | 'none'
@@ -14,6 +18,15 @@ export class Ambient {
   private place: Place = 'none'
   private wind: { src: AudioBufferSourceNode; gain: GainNode } | null = null
   private level = 1
+  /** the rain loop: hiss (high) and roar (low), their gains follow setWeather() */
+  private rainLoop: { src: AudioBufferSourceNode; hiss: GainNode; roar: GainNode; muffle: BiquadFilterNode } | null = null
+  private snowWind: { src: AudioBufferSourceNode; gain: GainNode } | null = null
+  /** a longer noise for the rain (a 1 s loop is heard repeating); made the first time it rains */
+  private rainNoise: AudioBuffer | null = null
+  private rain = 0
+  private snow = 0
+  private storm = 0
+  private covered = false
 
   constructor(private readonly ctx: BaseAudioContext, destination: AudioNode) {
     this.out = ctx.createGain()
@@ -58,6 +71,13 @@ export class Ambient {
   private tick() {
     const t = this.ctx.currentTime + 0.05
     const r = Math.random()
+    // drops on leaves and the ground near by (out of doors)
+    if (this.rain > 0.15 && !this.covered && this.place !== 'cave') for (let i = 0; i < 3 + this.storm * 3; i++) if (Math.random() < this.rain) this.patter(t + Math.random() * 0.35)
+    // birds keep quiet in the rain
+    if (this.rain > 0.2 || this.snow > 0.3) {
+      if (this.place === 'cave' && r < 0.12) this.drip(t)
+      return
+    }
     if (this.place === 'day' && r < 0.22) this.bird(t)
     else if (this.place === 'night' && r < 0.5) this.cricket(t)
     else if (this.place === 'cave' && r < 0.12) this.drip(t)
@@ -125,6 +145,148 @@ export class Ambient {
     o.start(t)
     o.stop(t + 0.3)
     // the echo loop fades by itself; its nodes go when nothing references them
+  }
+
+  /**
+   * The weather where the player is (main.ts, twice a second): rain and snow 0..1, storm 0..1,
+   * covered = a roof overhead (the rain is heard muffled).
+   */
+  setWeather(rain: number, snow: number, storm: number, covered: boolean) {
+    const ctx = this.ctx
+    const now = ctx.currentTime
+    this.rain = rain
+    this.snow = snow
+    this.storm = storm
+    this.covered = covered
+    // the rain loop starts with the first drops and stops a while after the last
+    if (rain > 0.01 && !this.rainLoop) {
+      if (!this.rainNoise) {
+        const len = Math.floor(ctx.sampleRate * 2.7)
+        this.rainNoise = ctx.createBuffer(1, len, ctx.sampleRate)
+        const d = this.rainNoise.getChannelData(0)
+        let seed = 7
+        let last = 0
+        for (let i = 0; i < len; i++) {
+          seed = (seed * 1664525 + 1013904223) >>> 0
+          // a little pinker than white noise: softer, more like rain
+          last = last * 0.55 + ((seed / 4294967296) * 2 - 1) * 0.45
+          d[i] = last * 1.6
+        }
+      }
+      const src = ctx.createBufferSource()
+      src.buffer = this.rainNoise
+      src.loop = true
+      const hp = ctx.createBiquadFilter()
+      hp.type = 'highpass'
+      hp.frequency.value = 450
+      const muffle = ctx.createBiquadFilter()
+      muffle.type = 'lowpass'
+      muffle.frequency.value = 6000
+      const hiss = ctx.createGain()
+      hiss.gain.value = 0
+      src.connect(hp).connect(muffle).connect(hiss).connect(this.out)
+      const lp = ctx.createBiquadFilter()
+      lp.type = 'lowpass'
+      lp.frequency.value = 320
+      const roar = ctx.createGain()
+      roar.gain.value = 0
+      src.connect(lp).connect(roar).connect(this.out)
+      src.start()
+      this.rainLoop = { src, hiss, roar, muffle }
+    }
+    const loop = this.rainLoop
+    if (loop) {
+      loop.hiss.gain.setTargetAtTime(rain * (covered ? 0.07 : 0.12), now, 1.2)
+      loop.roar.gain.setTargetAtTime(rain * (0.04 + 0.12 * storm) * (covered ? 0.7 : 1), now, 1.2)
+      loop.muffle.frequency.setTargetAtTime(covered ? 900 : 6000, now, 0.4)
+      if (rain <= 0.01) {
+        this.rainLoop = null
+        loop.hiss.gain.setTargetAtTime(0, now, 0.8)
+        loop.roar.gain.setTargetAtTime(0, now, 0.8)
+        loop.src.stop(now + 4)
+      }
+    }
+    // snow: a soft wind
+    if (snow > 0.01 && !this.snowWind) {
+      const src = ctx.createBufferSource()
+      src.buffer = this.noise
+      src.loop = true
+      const f = ctx.createBiquadFilter()
+      f.type = 'bandpass'
+      f.frequency.value = 420
+      f.Q.value = 0.6
+      const gain = ctx.createGain()
+      gain.gain.value = 0
+      src.connect(f).connect(gain).connect(this.out)
+      src.start()
+      this.snowWind = { src, gain }
+    }
+    const wind = this.snowWind
+    if (wind) {
+      wind.gain.gain.setTargetAtTime(snow * (covered ? 0.02 : 0.05), now, 1.5)
+      if (snow <= 0.01) {
+        this.snowWind = null
+        wind.gain.gain.setTargetAtTime(0, now, 0.8)
+        wind.src.stop(now + 4)
+      }
+    }
+  }
+
+  /** thunder: a crack and a long rolling rumble, `delay` s after the flash, quieter far off (0..1) */
+  thunder(delay: number, loudness: number) {
+    if (!this.timer) return
+    const ctx = this.ctx
+    const t = ctx.currentTime + delay
+    const v = loudness * (this.covered ? 0.6 : 1)
+    // the rumble: low noise, its filter sliding down, swelling and rolling away over 4 s
+    const src = ctx.createBufferSource()
+    src.buffer = this.rainNoise ?? this.noise
+    src.loop = true
+    const lp = ctx.createBiquadFilter()
+    lp.type = 'lowpass'
+    lp.frequency.setValueAtTime(700, t)
+    lp.frequency.exponentialRampToValueAtTime(110, t + 2.5)
+    const g = ctx.createGain()
+    g.gain.setValueAtTime(0, t)
+    g.gain.linearRampToValueAtTime(0.5 * v, t + 0.08)
+    g.gain.setTargetAtTime(0.28 * v, t + 0.1, 0.4)
+    g.gain.linearRampToValueAtTime(0.36 * v, t + 1.2 + Math.random() * 0.6)
+    g.gain.exponentialRampToValueAtTime(0.0005, t + 4.5)
+    src.connect(lp).connect(g).connect(this.out)
+    src.start(t, Math.random() * 0.5)
+    src.stop(t + 4.6)
+    // close strikes crack first
+    if (loudness > 0.55) {
+      const c = ctx.createBufferSource()
+      c.buffer = this.noise
+      const bp = ctx.createBiquadFilter()
+      bp.type = 'bandpass'
+      bp.frequency.value = 1800
+      bp.Q.value = 0.7
+      const cg = ctx.createGain()
+      cg.gain.setValueAtTime(0.35 * v, t)
+      cg.gain.exponentialRampToValueAtTime(0.0005, t + 0.35)
+      c.connect(bp).connect(cg).connect(this.out)
+      c.start(t, Math.random() * 0.5)
+      c.stop(t + 0.4)
+    }
+  }
+
+  /** one drop: a tiny high tick */
+  private patter(t: number) {
+    const ctx = this.ctx
+    const s = ctx.createBufferSource()
+    s.buffer = this.noise
+    const f = ctx.createBiquadFilter()
+    f.type = 'bandpass'
+    f.frequency.value = 2500 + Math.random() * 3000
+    f.Q.value = 4
+    const g = ctx.createGain()
+    g.gain.setValueAtTime(0.05 + Math.random() * 0.04, t)
+    g.gain.exponentialRampToValueAtTime(0.0005, t + 0.03)
+    s.connect(f).connect(g).connect(this.out)
+    s.start(t, Math.random() * 0.9)
+    s.stop(t + 0.04)
   }
 
   /** a soft low wind in caves: looping filtered noise */
