@@ -37,6 +37,14 @@ const autoTouch = () => {
 export let isMobile = detectTouch()
 
 /**
+ * The current frame's timestamp (requestAnimationFrame's, set by the main loop): what moves on screen
+ * moves by it, so motion stays even (performance.now() at the moment some code runs varies by a few
+ * ms from frame to frame: that showed as a judder)
+ */
+export const frameClock = { now: 0 }
+export const frameNow = () => frameClock.now || performance.now()
+
+/**
  * Touch or mouse can change while the game runs: a laptop with a touch screen, or Chrome DevTools'
  * device toolbar turned on after the page loaded (a phone-sized viewport with touch, no reload). The
  * first touch switches to the touch controls; a mouse / trackpad click or a movement key switches

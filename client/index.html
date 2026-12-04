@@ -16,7 +16,8 @@
     <script defer src="https://sdk.bloxity.io/legion-sdk.min.js"></script>
     <!-- the boot screen: styled from the first byte (the game's stylesheet comes with its script), nothing unstyled shows -->
     <style>
-      html, body { margin: 0; height: 100%; background: #0d1426; }
+      /* no scroll bar: the game's (hidden) page under the boot screen still takes room until its stylesheet arrives */
+      html, body { margin: 0; height: 100%; background: #0d1426; overflow: hidden; }
       body:not(.ready) > :not(#boot):not(script) { visibility: hidden !important; }
       #boot {
         position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px;

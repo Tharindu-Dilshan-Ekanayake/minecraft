@@ -4,7 +4,9 @@ import { boxity } from '../bloxity'
 import { quality } from '../bloxity/quality'
 import { ACT_SNEAK, EYE_HEIGHT as SHARED_EYE, SNEAK_EYE_HEIGHT } from '../../../server/src/sim/constants.ts'
 import NameTags from './nameTags'
+import { addHeldLight, heldGlow } from '../voxel/heldLight'
 import { Track, type Pose } from './interp'
+import { frameNow } from '../utils'
 
 // Rendering for other players.
 //  - Everybody: 2 instanced meshes (body + head) = 2 draw calls, always.
@@ -81,6 +83,8 @@ type Tracked = {
   name: string
   /** what the dressed avatar shows (walk, look, actions, held items); filled every frame */
   pose: AvatarPose
+  /** how bright what they hold glows (a torch, a lantern...: heldLight.ts; 0 none) */
+  glow: number
 }
 
 const parseJson = (s: string | undefined): Record<string, never> => {
@@ -139,7 +143,7 @@ export default class RemotePlayers {
     this.frame++
     this.index = 0
     this.selfId = selfId
-    this.now = performance.now()
+    this.now = frameNow()
     this.delta = delta
     // frame-rate independent smoothing
     this.alpha = 1 - Math.exp(-delta * 12)
@@ -165,6 +169,15 @@ export default class RemotePlayers {
     this.head.instanceMatrix.needsUpdate = true
   }
 
+  /** other players near holding a light light the ground round them (heldLight.ts; as many as it takes) */
+  addHeldLights() {
+    this.tracked.forEach(this.addHeldLightOf)
+  }
+
+  private addHeldLightOf = (s: Tracked) => {
+    if (s.glow && s.seen === this.frame && s.dist < 40 * 40) addHeldLight(s.x, s.y - 0.45, s.z, s.glow, s.x * 0.37 + s.z)
+  }
+
   // class-field arrow so forEach doesn't allocate a closure each frame
   updateOne = (p: PlayerSnapshot, id: string) => {
     if (id === this.selfId || this.index >= MAX_PLAYERS) return
@@ -176,13 +189,14 @@ export default class RemotePlayers {
       s = {
         x: p.x, y: p.y, z: p.z, ry: p.ry, track: new Track(this.now, p.x, p.y, p.z, p.ry), seen: 0, root, avatar: null, dist: Infinity,
         equipped: '', proportions: '', emote: '', emoteAt: 0, playerId: p.playerId || id, moving: false,
-        cell: -1, name: '',
+        cell: -1, name: '', glow: 0,
         pose: { speed: 0, pitch: 0, act: 0, swing: 0, crouch: 0, held: '', off: '' }
       }
       this.tracked.set(id, s)
     }
     s.seen = this.frame
     s.playerId = p.playerId || id
+    s.glow = Math.max(heldGlow(p.held), heldGlow(p.off))
 
     const a = this.alpha
     // a new snapshot from the server; then the place to draw, evenly between two snapshots

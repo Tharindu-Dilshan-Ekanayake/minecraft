@@ -533,6 +533,12 @@ const drawIcons = (): Record<string, LazyIcon> => {
       { shape: poly([[8, 1.5], [13.8, 6], [8, 14.5], [2.2, 6]]), pal: ruby },
       { shape: poly([[8, 2.8], [12, 6], [4, 6]]), pal: { ...ruby, d: ruby.l, m: ruby.l, l: '#ffd0da' } }
     ]),
+    // a saddle from the side: a curved leather seat, its flap, an iron stirrup hanging below
+    saddle: render([
+      { shape: poly([[1.5, 6.5], [3.5, 4], [6, 5.5], [10, 5.5], [12.5, 3], [14.5, 4.5], [13.5, 8.5], [2.5, 8.5]]), pal: LEATHER },
+      { shape: poly([[5, 8], [11, 8], [10.5, 11.5], [5.5, 11.5]]), pal: LEATHER_DARK },
+      { shape: any(seg(8, 11, 8, 12.5, 0.4), seg(6.5, 13.5, 9.5, 13.5, 0.55), seg(6.5, 12.6, 6.5, 13.6, 0.45), seg(9.5, 12.6, 9.5, 13.6, 0.45)), pal: MATERIAL.iron }
+    ]),
     // a stretched hide with notched edges
     leather: render([{ shape: poly([[2, 4], [5, 2], [8, 3.5], [11, 2], [14, 4], [12.8, 8], [14.5, 12], [11, 14], [8, 12.5], [5, 14], [1.5, 12], [3.2, 8]]), pal: LEATHER }]),
     // a bed seen from the side: head board, pillow, red blanket, legs

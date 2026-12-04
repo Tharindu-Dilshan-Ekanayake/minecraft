@@ -17,6 +17,7 @@ import { boxity } from '../bloxity'
 import { BLOCK_DEFS, FACE_TILES, LIGHT_EMIT, OPAQUE, RENDER, RENDER_CROSS, RENDER_TORCH, TINT, TINT_BIRCH, TINT_FOLIAGE, TINT_GRASS, TINT_PLANT, TINT_SPRUCE } from '../../../server/src/sim/blocks.ts'
 import { HEIGHT } from '../../../server/src/sim/constants.ts'
 import { getItem } from '../items'
+import { HELD_SHARE, heldGlow } from '../voxel/heldLight'
 import { ITEM_REGISTRY } from '../../../server/src/sim/content/index.ts'
 import { CONNECT_GROUP, KIND_CODE, SHAPE_KIND, shapeBoxes } from '../../../server/src/sim/shapes.ts'
 
@@ -581,7 +582,9 @@ export default class FirstPersonHand {
           const e = LIGHT_EMIT[this.getBlock(x + dx, y + dy, z + dz)]
           if (e) lamp = Math.max(lamp, e - (Math.abs(dx) + Math.abs(dy) + Math.abs(dz)))
         }
-    this.exposureTarget = Math.max(open ? 1 : 0.18, lamp / 15)
+    // a light in either hand lights the arm too
+    const held = Math.max(heldGlow(this.heldId), heldGlow(this.offId)) * HELD_SHARE
+    this.exposureTarget = Math.max(open ? 1 : 0.18, Math.max(lamp, held) / 15)
   }
 
   update(dt: number, s: HandState) {

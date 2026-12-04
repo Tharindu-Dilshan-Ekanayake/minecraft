@@ -38,7 +38,7 @@ for (const r of BREWING_RECIPES)
 /** what a bottle becomes with a reagent (undefined: nothing) */
 export const brewResult = (bottle: string, reagent: string) => BREW.get(`${bottle}+${reagent}`)
 export const isReagent = (id: string) => REAGENTS.has(id)
-export const isBottle = (id: string) => BOTTLES.has(id) || ITEM_REGISTRY.get(id)?.use === 'drink' || ITEM_REGISTRY.get(id)?.use === 'throw'
+export const isBottle = (id: string) => BOTTLES.has(id) || ITEM_REGISTRY.get(id)?.use === 'drink' || (ITEM_REGISTRY.get(id)?.use === 'throw' && !!ITEM_REGISTRY.get(id)?.effects)
 /** hidden state items never leave an alembic */
 export const isHiddenItem = (id: string) => !!ITEM_REGISTRY.get(id)?.hidden
 

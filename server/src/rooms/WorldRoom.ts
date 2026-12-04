@@ -1171,7 +1171,7 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
       s.burning = m.burning
       s.flags = mobFlags(m)
       s.v = mobVariant(m)
-      const rider = m.cart?.rider ?? ''
+      const rider = m.cart?.rider ?? m.rider ?? ''
       if (s.rider !== rider) s.rider = rider
       if (this.lastHurt.get(m.id) !== m.hurtAt) {
         this.lastHurt.set(m.id, m.hurtAt)

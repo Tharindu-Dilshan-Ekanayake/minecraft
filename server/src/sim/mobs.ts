@@ -26,6 +26,7 @@ import { RAIL_BASE, RAIL_ENDS, RAIL_RISE, RAIL_SHAPE, isRail, railToward } from 
 import { JOB_OF, PEDDLER_TRADES, hasTraded, loadTown, newTown, restock, saveTown, type Town, type TownSave } from './townsfolk.ts'
 import { XP_ORB, splitOrbs } from './xp.ts'
 import { effectLevel, tickSeconds, type Effects } from './effects.ts'
+import { COLORS, DYE_MIXES, type Color } from './content/data/building.ts'
 
 /** what the simulation needs from the world (VoxelWorld provides it); seed: biomes for spawning */
 export type SimWorld = {
@@ -76,7 +77,9 @@ export const MobType = {
   // content phase 12
   voidstalker: 30,
   void_wyrm: 31,
-  ashen_revenant: 32
+  ashen_revenant: 32,
+  // horses
+  horse: 33
 } as const
 /** bosses: never despawn; their health shows in a bar */
 const BOSSES = new Set<number>([31, 32])
@@ -234,6 +237,24 @@ export type Mob = {
   wyrm?: { mode: 0 | 1 | 2; t: number; a: number; target: string | null }
   /** content phase 11: a cart's motion, its rider (player id) and its container key ("c..." in the chest store) */
   cart?: { vx: number; vy: number; vz: number; rider: string | null; key?: string }
+  /** sheep: its wool colour (index into COLORS; 0 = white) */
+  color?: number
+  /** the highest point of the current fall (fall damage on landing) */
+  fallFrom?: number
+  /** a wild wolf's quarry (a mob id) */
+  prey?: number
+  /** an idle animal watches a nearby player until then (sim time) */
+  lookUntil?: number
+  /** a sheep with its head down in the grass: seconds left */
+  graze?: number
+  /** fed by hand: seconds left eating it, head down, standing still */
+  munch?: number
+  /** a wild wolf's meal: the meat its kill dropped (an item entity id), and until when it tries to reach it */
+  meal?: number
+  mealUntil?: number
+  /** a horse: saddled (a tamed one can be ridden), and who rides it (a player id) */
+  saddle?: boolean
+  rider?: string
 }
 
 /** what a single item carries besides its id and count (wear, enchantments, an anvil name) */
@@ -278,7 +299,7 @@ export type MobUse = 'take' | 'wear' | 'none' | 'milk' | 'trade' | 'ride' | 'ope
  * a saved mob (kept animals, townsfolk); tw: a townsperson's trades, cu: curing seconds left. The
  * entry with t = -1 is the record of the villages townsfolk already moved into (vl).
  */
-export type SavedMob = { t: number; x: number; y: number; z: number; ry: number; h: number; a: number; o: string | null; s: boolean; sh: number; tw?: TownSave; cu?: number; vl?: string[]; ck?: string; wd?: boolean }
+export type SavedMob = { t: number; x: number; y: number; z: number; ry: number; h: number; a: number; o: string | null; s: boolean; sh: number; tw?: TownSave; cu?: number; vl?: string[]; ck?: string; wd?: boolean; wc?: number; sd?: boolean }
 
 /** state bits sent to browsers (network state `flags`) */
 export const FLAG_BABY = 1
@@ -290,8 +311,23 @@ export const FLAG_ANGRY = 32
 /** content phase 10: a patrol's captain (a banner on its back); a hollow townsperson being cured (it shakes) */
 export const FLAG_CAPTAIN = 64
 export const FLAG_CURING = 128
-/** network state `v`: a townsperson's profession + 1 (low 4 bits) and level - 1 (above); 0 = none */
-export const mobVariant = (m: Mob) => (m.town && m.town.prof >= 0 ? (m.town.prof + 1) | ((m.town.level - 1) << 4) : 0)
+/** network state `v`: a townsperson's profession + 1 (low 4 bits) and level - 1 (above); 0 = none; a sheep's wool colour (low 4 bits), grazing (VARIANT_GRAZE) */
+export const mobVariant = (m: Mob) =>
+  m.town && m.town.prof >= 0 ? (m.town.prof + 1) | ((m.town.level - 1) << 4) : (m.color ?? 0) | ((m.graze && m.graze > 0) || (m.munch && m.munch > 0) ? VARIANT_GRAZE : 0) | (m.saddle ? VARIANT_SADDLE : 0)
+/** in an animal's `v`: its head is down, grazing or eating from a hand (a horse's coat, like a sheep's wool, is the low 4 bits) */
+export const VARIANT_GRAZE = 16
+/** in a horse's `v`: it wears a saddle */
+export const VARIANT_SADDLE = 32
+/** horse coats (`color` 0-7): chestnut, bay, black, white, grey, palomino, dun, pinto */
+export const HORSE_COATS = 8
+/** how much faster than its own pace a ridden horse goes (2.6 x 2.8: about 7 blocks a second) */
+const GALLOP = 2.8
+/** how long an animal fed by hand eats, head down */
+const MUNCH_SECONDS = 1.3
+/** a sheep's wool item */
+export const woolOf = (m: Mob) => `${COLORS[m.color ?? 0] ?? 'white'}_wool`
+/** raw meat that comes out cooked when the animal dies burning (Java: Fire Aspect, lava) */
+const COOKED: Record<string, string> = { beef: 'cooked_beef', porkchop: 'cooked_porkchop', mutton: 'cooked_mutton', raw_chicken: 'cooked_chicken', venison: 'cooked_venison' }
 export const mobFlags = (m: Mob) =>
   (m.age < 0 ? FLAG_BABY : 0) |
   (m.owner ? FLAG_TAMED : 0) |
@@ -329,6 +365,8 @@ export type SimEvents = {
   onSpell?(kind: string, x: number, y: number, z: number): void
   /** content phase 11: a player got onto a cart (mobId) or off it (null) */
   onRide?(playerId: string, mobId: number | null): void
+  /** a sheep ate the grass at (x, y, z): the block becomes `to` (dirt under a grass block; air for a tuft) */
+  onGraze?(x: number, y: number, z: number, to: number): void
   /** content phase 12: the Void Wyrm fell (the exit gate rises) */
   onWyrmDead?(x: number, y: number, z: number): void
   /** a cart with a chest or funnel broke: its container (key) spills */
@@ -537,11 +575,17 @@ export class MobSim {
     }
     const len = Math.hypot(dirX, dirZ) || 1
     const def = MOB_DEFS[mob.type]
-    if (knock > 0 && def.ai !== 'cart' && !BOSSES.has(mob.type)) this.moveTo(mob, mob.x + (dirX / len) * knock, mob.z + (dirZ / len) * knock, true)
+    if (knock > 0 && def.ai !== 'cart' && !BOSSES.has(mob.type)) {
+      this.moveTo(mob, mob.x + (dirX / len) * knock, mob.z + (dirZ / len) * knock, true)
+      // a hit lifts it off its feet a little (Java), not for flyers
+      if (def.ai !== 'flyer' && mob.y <= this.world.groundY(Math.floor(mob.x), Math.floor(mob.z), mob.y + 0.5) + 1.01) mob.vy = Math.max(mob.vy, 5.5)
+    }
     // a voidstalker hit blinks away (and comes back for whoever hit it)
     if (mob.type === MobType.voidstalker && mob.health - amount > 0 && this.random() < 0.7) this.blink(mob)
-    if (!mob.owner) mob.target = by
+    if (by && !mob.owner) mob.target = by
     if (def.ai === 'passive' || def.ai === 'townsfolk') mob.fleeTimer = 4
+    if (mob.graze) mob.graze = 0
+    if (mob.munch) mob.munch = 0
     if (def.ai === 'spider') mob.angry = 30
     // a neutral one hit: it and its kind close by turn on the attacker
     if (def.neutral && by) {
@@ -577,6 +621,42 @@ export class MobSim {
     if (dx * dx + dz * dz + dy * dy > 5 * 5) return null
     const key = player.key ?? player.id
     // carts: get on (or off) a plain one; open one with a chest or a funnel
+    // horses: off again; a tamed one's owner saddles it, feeds it, rides it (a wild one: apples tame it, by chance)
+    if (mob.type === MobType.horse) {
+      if (mob.rider === player.id) {
+        mob.rider = undefined
+        this.events.onRide?.(player.id, null)
+        return 'none'
+      }
+      if (mob.owner) {
+        if (mob.owner !== key) return null
+        if (held && def.breed.has(held)) {
+          if (mob.health < def.health) {
+            mob.health = Math.min(def.health, mob.health + 4)
+            mob.munch = MUNCH_SECONDS
+            return 'take'
+          }
+          if (!this.feed(mob)) return null
+          mob.munch = MUNCH_SECONDS
+          return 'take'
+        }
+        if (mob.age < 0) return null
+        if (held === 'saddle' && !mob.saddle) {
+          mob.saddle = true
+          return 'take'
+        }
+        if (!mob.saddle || mob.rider) return null
+        for (const o of this.mobs.values()) {
+          if (o.cart?.rider === player.id) o.cart.rider = null
+          if (o.rider === player.id) o.rider = undefined
+        }
+        mob.rider = player.id
+        mob.graze = 0
+        mob.fleeTimer = 0
+        this.events.onRide?.(player.id, mob.id)
+        return 'ride'
+      }
+    }
     if (def.ai === 'cart' && mob.cart) {
       if (mob.type !== MobType.cart) return 'open'
       if (mob.cart.rider === player.id) {
@@ -608,20 +688,33 @@ export class MobSim {
     }
     // a bucket milks a grown cow
     if (held === 'bucket' && mob.type === MobType.cow && mob.age >= 0) return 'milk'
+    // a dye colours a sheep's wool (it keeps it: shorn wool and its lambs follow it)
+    if (mob.type === MobType.sheep && held?.endsWith('_dye')) {
+      const c = COLORS.indexOf(held.slice(0, -4) as Color)
+      if (c < 0 || c === (mob.color ?? 0)) return null
+      mob.color = c
+      mob.keep = mob.keep || this.keptCount() < KEEP_LIMIT
+      return 'take'
+    }
     if (held === 'shears' && def.shear && mob.sheared <= 0 && mob.age >= 0) {
       mob.sheared = def.shear.regrow * (0.8 + this.random() * 0.4)
       const n = def.shear.min + Math.floor(this.random() * (def.shear.max - def.shear.min + 1))
-      this.spawnItems(mob.x, mob.y + def.height * 0.7, mob.z, [{ id: def.shear.item, count: n }], 0.3)
+      this.spawnItems(mob.x, mob.y + def.height * 0.7, mob.z, [{ id: mob.type === MobType.sheep ? woolOf(mob) : def.shear.item, count: n }], 0.3)
+      if (mob.graze) mob.graze = 0
       return 'wear'
     }
     if (mob.owner) {
       if (mob.owner !== key) return null
       if (held && def.breed.has(held)) {
+        // it eats from the hand: its head goes down for a moment
         if (mob.health < TAMED_HEALTH) {
           mob.health = Math.min(TAMED_HEALTH, mob.health + 4)
+          mob.graze = 1.4
           return 'take'
         }
-        return this.feed(mob) ? 'take' : null
+        if (!this.feed(mob)) return null
+        mob.graze = 1.4
+        return 'take'
       }
       mob.sitting = !mob.sitting
       mob.target = null
@@ -632,14 +725,22 @@ export class MobSim {
       if (this.random() < def.tame.chance) {
         mob.owner = key
         mob.keep = true
-        mob.sitting = true
-        mob.health = TAMED_HEALTH
+        // a tamed wolf sits and toughens; a horse just trusts its owner
+        if (mob.type !== MobType.horse) {
+          mob.sitting = true
+          mob.health = TAMED_HEALTH
+        }
         mob.target = null
         mob.hearts = 3
       }
       return 'take'
     }
-    if (held && def.breed.has(held) && def.ai !== 'wolf') return this.feed(mob) ? 'take' : null
+    // an animal fed by hand eats it: head down a moment (a chicken pecks it)
+    if (held && def.breed.has(held) && def.ai !== 'wolf') {
+      if (!this.feed(mob)) return null
+      if (def.ai === 'passive') mob.munch = MUNCH_SECONDS
+      return 'take'
+    }
     return null
   }
 
@@ -798,6 +899,8 @@ export class MobSim {
       m.keep = true
     } else if (def.ai === 'townsfolk') m.town = newTown()
     else if (type === MobType.hollow) m.town = newTown(Math.floor(this.random() * 13))
+    else if (type === MobType.sheep) m.color = this.naturalWool()
+    else if (type === MobType.horse) m.color = Math.floor(this.random() * HORSE_COATS)
     this.mobs.set(m.id, m)
     return m
   }
@@ -811,6 +914,8 @@ export class MobSim {
         if (m.town) s.tw = saveTown(m.town)
         if (m.curing) s.cu = m.curing
         if (m.cart?.key) s.ck = m.cart.key
+        if (m.color) s.wc = m.color
+        if (m.saddle) s.sd = true
         out.push(s)
       }
     if (this.populated.size || this.wyrmDefeated) out.push({ t: -1, x: 0, y: 0, z: 0, ry: 0, h: 0, a: 0, o: null, s: false, sh: 0, vl: [...this.populated], ...(this.wyrmDefeated ? { wd: true } : {}) })
@@ -835,12 +940,47 @@ export class MobSim {
       m.sitting = !!d.s && !!m.owner
       m.age = Math.max(-BABY_SECONDS, Math.min(0, Number(d.a) || 0))
       m.sheared = Math.max(0, Number(d.sh) || 0)
-      const max = m.owner ? TAMED_HEALTH : def.health
+      const max = m.owner && m.type !== MobType.horse ? TAMED_HEALTH : def.health
       m.health = Math.max(1, Math.min(max, Number(d.h) || max))
       if (m.town && d.tw) m.town = loadTown(d.tw)
       if (m.type === MobType.hollow && Number(d.cu) > 0) m.curing = Math.min(90, Number(d.cu))
       if (m.cart && typeof d.ck === 'string' && /^c[0-9a-z]{1,16}$/.test(d.ck)) m.cart.key = d.ck
+      if (m.type === MobType.sheep) m.color = Number.isInteger(d.wc) && d.wc! >= 0 && d.wc! < COLORS.length ? d.wc : 0
+      if (m.type === MobType.horse) {
+        m.color = Number.isInteger(d.wc) && d.wc! >= 0 && d.wc! < HORSE_COATS ? d.wc : 0
+        m.saddle = d.sd === true
+      }
     }
+  }
+
+  /** a wild sheep's wool (Java's odds): mostly white, some greys, black and brown, a rare pink one */
+  private naturalWool() {
+    const r = this.random()
+    return r < 0.05 ? 3 : r < 0.1 ? 2 : r < 0.15 ? 1 : r < 0.18 ? 4 : r < 0.18164 ? 15 : 0
+  }
+
+  /** a lamb's wool: its parents' colours mixed as dyes mix, else one parent's */
+  private lambWool(a: number, b: number) {
+    const ca = COLORS[a], cb = COLORS[b]
+    for (const [x, y, z] of DYE_MIXES) if ((x === ca && y === cb) || (x === cb && y === ca)) return COLORS.indexOf(z)
+    return this.random() < 0.5 ? a : b
+  }
+
+  /**
+   * A thrown egg broke at (x, y, z): one time in eight a chick hatches (one time in 32 of those,
+   * four). Returns how many.
+   */
+  hatch(x: number, y: number, z: number) {
+    if (this.random() >= 1 / 8) return 0
+    const n = this.random() < 1 / 32 ? 4 : 1
+    const bx = Math.floor(x), bz = Math.floor(z)
+    const gy = this.world.groundY(bx, bz, Math.floor(y) + 1) + 1
+    for (let k = 0; k < n; k++) {
+      const c = this.spawnMob(MobType.chicken, x + (this.random() - 0.5) * 0.4, gy, z + (this.random() - 0.5) * 0.4)
+      c.age = -BABY_SECONDS
+      c.keep = this.keptCount() < KEEP_LIMIT
+    }
+    return n
   }
 
   private dropOldestItem() {
@@ -1044,6 +1184,7 @@ export class MobSim {
     if (mob.burning && def.fireproof) mob.burning = false
     if (mob.burning) {
       mob.burnTimer += dt
+      if (def.ai === 'passive') mob.fleeTimer = Math.max(mob.fleeTimer, 1)
       if (mob.burnTimer >= 1) {
         mob.burnTimer = 0
         mob.health -= 1
@@ -1090,18 +1231,33 @@ export class MobSim {
     // gravity onto the block below (chickens flutter down)
     const below = this.world.groundY(Math.floor(mob.x), Math.floor(mob.z), mob.y + 0.5) + 1
     if (mob.y > below + 0.01 || mob.vy > 0) {
+      mob.fallFrom = Math.max(mob.fallFrom ?? mob.y, mob.y)
       mob.vy -= GRAVITY * dt
       if (mob.type === MobType.chicken && mob.vy < -3) mob.vy = -3
       mob.y = Math.max(below, mob.y + mob.vy * dt)
       if (mob.y <= below) {
         mob.vy = 0
         mob.hopX = mob.hopZ = 0
+        if (this.landed(mob, def)) return
       }
     } else {
       mob.y = below
       mob.vy = 0
+      mob.fallFrom = undefined
     }
     if (mob.y < -20) this.mobs.delete(mob.id)
+  }
+
+  /**
+   * Down from a fall: a drop of more than three blocks hurts (a point per block after the third;
+   * Java). Chickens flutter and jelly cubes bounce: no harm. True when the fall killed it.
+   */
+  private landed(mob: Mob, def: MobDef) {
+    const d = (mob.fallFrom ?? mob.y) - mob.y
+    mob.fallFrom = undefined
+    if (d <= 3.5 || mob.type === MobType.chicken || def.ai === 'gloop' || def.ai === 'flyer') return false
+    this.hurtMob(mob, Math.floor(d - 3), '', 0, 0, 0)
+    return !this.mobs.has(mob.id)
   }
 
   /** monsters: find a player, then each ai its own way. Returns false when the mob is gone (burst). */
@@ -1256,10 +1412,46 @@ export class MobSim {
 
   /** animals: flee when hit, find a partner when in love, follow their food, deer shy away, else wander */
   private passive(mob: Mob, def: MobDef, dt: number, players: SimPlayer[]) {
-    if (mob.fleeTimer > 0 && mob.target) {
-      const t = players.find(p => p.id === mob.target)
+    if (mob.rider !== undefined && this.horseRide(mob, players)) return
+    if (mob.fleeTimer > 0) {
+      const t = mob.target ? players.find(p => p.id === mob.target) : undefined
       if (t) {
         this.toward(mob, 2 * mob.x - t.x, 2 * mob.z - t.z, 1.6)
+        return
+      }
+      // panic with nothing to run from (fire, a fall, a wolf's bite): dashing this way and that
+      if ((mob.moveTimer -= dt) <= 0 || (!mob.dx && !mob.dz)) {
+        const a = this.random() * Math.PI * 2
+        mob.dx = Math.cos(a)
+        mob.dz = Math.sin(a)
+        mob.moveTimer = 0.6 + this.random() * 0.8
+      }
+      this.toward(mob, mob.x + mob.dx, mob.z + mob.dz, 1.6)
+      return
+    }
+    // eating what it was fed: it stands with its head down
+    if (mob.munch && mob.munch > 0) {
+      mob.munch -= dt
+      return
+    }
+    // a sheep grazes now and then (a shorn one more, a lamb most): the grass goes, the wool comes back;
+    // a cow (or a pig, rooting; a chicken, pecking; a deer; a horse) puts its head down to the grass too, but only
+    // to look the part (the pasture is left as it is); a shy deer looks up and bolts when a player comes close
+    const deer = mob.type === MobType.deer
+    const grazer = mob.type === MobType.cow || mob.type === MobType.pig || mob.type === MobType.chicken || deer || mob.type === MobType.horse
+    if (deer && mob.graze && mob.graze > 0 && this.nearest(mob, players, 6)) mob.graze = 0
+    if (mob.type === MobType.sheep || grazer) {
+      if (mob.graze && mob.graze > 0) {
+        if ((mob.graze -= dt) <= 0) {
+          if (mob.type === MobType.sheep) this.eatGrass(mob)
+          else mob.graze = 0
+        }
+        return
+      }
+      const chance = mob.type === MobType.chicken ? 1 / 15 : grazer ? 1 / 30 : mob.age < 0 ? 1 / 20 : mob.sheared > 0 ? 1 / 12 : 1 / 90
+      if (mob.love <= 0 && this.random() < chance * dt && this.grassAt(mob) && !(deer && this.nearest(mob, players, 8))) {
+        mob.graze = mob.type === MobType.chicken ? 1.5 + this.random() * 1.5 : grazer ? 2.5 + this.random() * 2 : 2
+        mob.dx = mob.dz = 0
         return
       }
     }
@@ -1296,10 +1488,57 @@ export class MobSim {
     this.wander(mob, dt)
     this.mx = mob.dx
     this.mz = mob.dz
+    // standing about it watches a player close by for a few seconds
+    if (!mob.dx && !mob.dz) {
+      if ((mob.lookUntil ?? 0) > this.time) {
+        const p = this.nearest(mob, players, 8)
+        if (p) mob.ry = Math.atan2(p.x - mob.x, p.z - mob.z)
+      } else if (this.random() < dt * 0.25 && this.nearest(mob, players, 6)) mob.lookUntil = this.time + 2 + this.random() * 3
+    }
+  }
+
+  /**
+   * A ridden horse goes the way its rider pushes (forward: where they look) at a gallop, steps up a
+   * block, and stands still otherwise; a rider who is gone or dead gets off. false: nobody rides it.
+   */
+  private horseRide(mob: Mob, players: SimPlayer[]) {
+    const r = players.find(p => p.id === mob.rider)
+    if (!r || r.dead) {
+      if (mob.rider) this.events.onRide?.(mob.rider, null)
+      mob.rider = undefined
+      return false
+    }
+    mob.graze = 0
+    mob.fleeTimer = 0
+    mob.target = null
+    if (r.push) this.toward(mob, mob.x + r.push[0], mob.z + r.push[1], GALLOP)
+    return true
+  }
+
+  /** the grass a sheep would eat: a tuft where it stands, else the grass block under it */
+  private grassAt(mob: Mob) {
+    const x = Math.floor(mob.x), y = Math.floor(mob.y + 0.01), z = Math.floor(mob.z)
+    if (this.world.getBlock(x, y, z) === B.short_grass) return [x, y, z, B.air] as const
+    if (this.world.getBlock(x, y - 1, z) === B.grass_block) return [x, y - 1, z, B.dirt] as const
+    return null
+  }
+
+  private eatGrass(mob: Mob) {
+    mob.graze = 0
+    const g = this.grassAt(mob)
+    if (!g) return
+    this.events.onGraze?.(g[0], g[1], g[2], g[3])
+    mob.sheared = 0
+    if (mob.age < 0) mob.age = Math.min(0, mob.age + 60)
   }
 
   /** wolves: a tamed one follows / defends its owner (or sits); a wild one bites back with its pack */
   private wolf(mob: Mob, def: MobDef, dt: number, players: SimPlayer[]) {
+    // eating (head down): meat from its owner's hand, or its own kill
+    if (mob.graze && mob.graze > 0) {
+      if ((mob.graze -= dt) <= 0) this.wolfAte(mob, def)
+      return
+    }
     if (mob.owner) {
       if (mob.sitting) return
       const owner = players.find(p => (p.key ?? p.id) === mob.owner)
@@ -1346,7 +1585,81 @@ export class MobSim {
         return
       }
     }
+    if (this.wolfMeal(mob)) return
+    if (mob.age >= 0 && this.wolfHunt(mob, def, dt)) return
     this.passive(mob, def, dt, players)
+  }
+
+  /** a wild wolf goes to the meat its kill dropped and puts its head down to eat it (gone: it gives up) */
+  private wolfMeal(mob: Mob) {
+    if (mob.meal === undefined) return false
+    const it = this.items.get(mob.meal)
+    if (!it || this.time > (mob.mealUntil ?? 0)) {
+      mob.meal = mob.mealUntil = undefined
+      return false
+    }
+    const d = Math.hypot(it.x - mob.x, it.z - mob.z)
+    mob.ry = Math.atan2(it.x - mob.x, it.z - mob.z)
+    if (d > 0.8) this.toward(mob, it.x, it.z, 0.8)
+    else mob.graze = 3
+    return true
+  }
+
+  /** done eating: the meal is gone (one piece) and the wolf is whole again */
+  private wolfAte(mob: Mob, def: MobDef) {
+    mob.graze = 0
+    if (mob.meal === undefined) return
+    const it = this.items.get(mob.meal)
+    if (it && Math.hypot(it.x - mob.x, it.z - mob.z) < 1.5) {
+      if (--it.count <= 0) this.items.delete(it.id)
+      mob.health = def.health
+    }
+    mob.meal = mob.mealUntil = undefined
+  }
+
+  /**
+   * A grown wild wolf goes hunting now and then: a sheep or a deer close by (not a kept one) is
+   * chased and bitten until it falls (it drops what it drops). True while hunting.
+   */
+  private wolfHunt(mob: Mob, def: MobDef, dt: number) {
+    let prey = mob.prey !== undefined ? this.mobs.get(mob.prey) : undefined
+    if (prey && (prey.keep || dist2(prey, mob) > 24 * 24)) prey = undefined
+    if (!prey) {
+      mob.prey = undefined
+      if (this.random() >= dt / 40) return false
+      let bestD = 14 * 14
+      for (const m of this.mobs.values()) {
+        if ((m.type !== MobType.sheep && m.type !== MobType.deer) || m.keep) continue
+        const d = dist2(m, mob)
+        if (d < bestD) {
+          bestD = d
+          prey = m
+        }
+      }
+      if (!prey) return false
+      mob.prey = prey.id
+    }
+    const d = Math.sqrt(dist2(prey, mob))
+    mob.ry = Math.atan2(prey.x - mob.x, prey.z - mob.z)
+    if (d > 1 + MOB_DEFS[prey.type].width / 2) this.toward(mob, prey.x, prey.z, 1.15)
+    else if (mob.attackCd <= 0) {
+      mob.attackCd = 1
+      this.hurtMob(prey, def.attack, '', prey.x - mob.x, prey.z - mob.z, 0.4)
+      if (!this.mobs.has(prey.id)) {
+        mob.prey = undefined
+        // its meal: the meat the kill dropped
+        let best = 2.5
+        for (const it of this.items.values()) {
+          const di = Math.hypot(it.x - prey.x, it.z - prey.z)
+          if (di < best && def.breed.has(it.item)) {
+            best = di
+            mob.meal = it.id
+            mob.mealUntil = this.time + 15
+          }
+        }
+      }
+    }
+    return true
   }
 
   /** the nearest grown-up of the same kind also in love (8 blocks) */
@@ -1388,6 +1701,9 @@ export class MobSim {
     baby.keep = true
     baby.owner = a.owner
     baby.hearts = 2
+    if (a.type === MobType.sheep) baby.color = this.lambWool(a.color ?? 0, b.color ?? 0)
+    // a foal takes one parent's coat (now and then a coat of its own)
+    if (a.type === MobType.horse) baby.color = this.random() < 0.1 ? Math.floor(this.random() * HORSE_COATS) : this.random() < 0.5 ? (a.color ?? 0) : (b.color ?? 0)
     this.spawnOrbs(baby.x, baby.y + 0.3, baby.z, 1 + Math.floor(this.random() * 7))
   }
 
@@ -1504,6 +1820,7 @@ export class MobSim {
       this.wyrmDefeated = true
       this.events.onWyrmDead?.(mob.x, mob.y, mob.z)
     }
+    if (mob.rider) this.events.onRide?.(mob.rider, null)
     if (mob.cart) {
       if (mob.cart.rider) this.events.onRide?.(mob.cart.rider, null)
       if (mob.cart.key) this.events.onCartGone?.(mob.cart.key, mob.x, mob.y, mob.z)
@@ -1521,12 +1838,21 @@ export class MobSim {
     if (mob.captain && mob.lastBy && this.time - mob.lastByAt < 6) this.events.onEffect?.(mob.lastBy, 'bad_omen', BALANCE.raids.omenSeconds, -1)
     // babies drop nothing; a big gloop falls apart into small ones
     if (mob.age >= 0) {
-      const loot = rollLoot(MOB_DATA[mob.type]?.loot, this.random)
+      let loot = rollLoot(MOB_DATA[mob.type]?.loot, this.random)
+      // a sheep drops one wool of its colour, none once shorn
+      if (mob.type === MobType.sheep) {
+        loot = loot.filter(s => !s.id.endsWith('_wool'))
+        if (mob.sheared <= 0) loot.push({ id: woolOf(mob), count: 1 })
+      }
+      if (mob.saddle) loot.push({ id: 'saddle', count: 1 })
       // Plunder: up to its level more of each drop
       if (mob.plunder > 0) for (const s of loot) s.count += Math.floor(this.random() * (mob.plunder + 1))
+      // it died burning: its meat comes out cooked
+      if (mob.burning || this.time < mob.fireUntil) for (const s of loot) s.id = COOKED[s.id] ?? s.id
       this.spawnItems(mob.x, mob.y + 0.5, mob.z, loot, 0.3)
-      // experience when a player (or their wolf) brought it down
-      if (mob.lastBy && this.time - mob.lastByAt < 6) this.spawnOrbs(mob.x, mob.y + 0.5, mob.z, MOB_DATA[mob.type]?.xp ?? (def.hostile ? 5 : 2))
+      // experience when a player (or their wolf) brought it down: animals 1-3 (Java)
+      const animal = !def.hostile && (def.ai === 'passive' || def.ai === 'wolf')
+      if (mob.lastBy && this.time - mob.lastByAt < 6) this.spawnOrbs(mob.x, mob.y + 0.5, mob.z, animal ? 1 + Math.floor(this.random() * 3) : (MOB_DATA[mob.type]?.xp ?? (def.hostile ? 5 : 2)))
     }
     if (def.splits)
       for (let k = 0; k < def.splits.count; k++) {
@@ -1763,9 +2089,9 @@ export class MobSim {
     return false
   }
 
-  /** the cart a player rides (null: none) */
+  /** the cart (or horse) a player rides (null: none) */
   ridden(playerId: string) {
-    for (const m of this.mobs.values()) if (m.cart?.rider === playerId) return m
+    for (const m of this.mobs.values()) if (m.cart?.rider === playerId || m.rider === playerId) return m
     return null
   }
 

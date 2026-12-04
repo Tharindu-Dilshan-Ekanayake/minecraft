@@ -224,7 +224,14 @@ All original or everyday names, every texture painted in code.
   to draw (the view zooms in), let go to shoot. Power grows with the draw (full after 1 s, 6 to 9
   damage); arrows fly in an arc and drop where they land, to be picked up again. The server traces
   every shot. The off hand's arrows are used first.
-- **Off hand**: any item (a shield, a torch, arrows); it shows at the lower left.
+- **Off hand**: any item (a shield, a torch, arrows); it shows at the lower left. **X** (or the
+  ⇄ touch button, top right) swaps it with the held item. Right-click with a hand that has no use
+  there (a pickaxe, a sword, nothing) places the off-hand block: mine with a pickaxe and drop torches
+  as you go.
+- **Light in the hand**: a torch, lantern, glowstone or other glowing block held in either hand
+  lights the ground and walls around its holder (about 80% of the placed block's light, a little
+  flicker), moving with them; other players' too (the 3 nearest). Per pixel in the terrain shader:
+  no extra draw calls. LOW: only your own.
 - **Food**: eating takes 1.6 s (bites and a munch; you walk slowly). New dishes: mushroom stew,
   beetroot soup, vegetable stew and fruit salad (in a bowl, which you get back), pumpkin pie and
   blueberry muffins (sugar comes from reeds).
@@ -925,6 +932,17 @@ applies at once; Done (or Esc) goes back a page. Kept on the device (`mc-options
   sits on the far plane and is drawn after the land, like a skybox). Under water, in lava, in the
   Cinderlands, the Drift and Darkness the flat colour stays.
 - **Smooth motion.** Things that used to jump now move over a few frames:
+  - **Walking.** The player, the camera, mobs and other players move by each frame's own timestamp
+    (requestAnimationFrame's), not by the clock when the frame's code happens to run (that started a
+    varying few ms into each frame, more on a slow computer): walking a straight line, the distance
+    per shown frame was 10.5 % uneven at full speed and 37 % with the processor slowed 4 times (a
+    judder, worst on LOW computers); now 0.1 % and 0.0 %.
+  - **The minimap** slides with the player every frame (the painted ground is a little larger than
+    the view and moved by a CSS transform; the arrow turns the same way) instead of being redrawn 4
+    times a second on LOW a whole block at a time; the ground is repainted only on stepping into
+    another block. Map tiles of chunks arriving are built 1 ms a frame (up to 24 at once before).
+  - **New creatures.** Their models (a sheep's 16 coats: 18 ms) are all built on entering a world if
+    the title did not build them already, never when one first walks into view.
   - **Stairs and slabs.** Stepping up lifts the body half a block at once; the eye follows over about
     a tenth of a second (`stepOffset` in `client/src/control/index.ts`), so a staircase is one even
     climb. Biggest camera move in one frame on a half-step staircase: 0.15 blocks (was 0.5).
@@ -940,6 +958,53 @@ applies at once; Done (or Esc) goes back a page. Kept on the device (`mc-options
     `server/src/sim/mobs.ts`). Ten animals in a fenced pen for 60 s: all 10 still inside (was 2).
   - **Other players' head tilt** is eased like their position, and a newly chosen item rises into the
     hand quickly and settles gently instead of stopping dead.
+- **Animals, closer to Java** (`server/src/sim/mobs.ts`, `session.ts`; checked one by one in a browser test):
+  - **Sheep come in colours**: wild ones mostly white, about 5 % each light grey, grey and black, 3 %
+    brown, a rare pink one. A dye on a sheep colours it (one dye used); shears give wool of its colour,
+    a woolly sheep killed drops one of its colour and a shorn one none. A lamb's wool mixes its parents'
+    as dyes mix (red + white = pink), else takes one parent's. The colour is saved (`wc`) and sent in the
+    mob's `v`. Drawn from one 512 x 64 skin atlas (16 cells, 8 x 2): still one draw call for every sheep.
+  - **Sheep graze**: now and then (a shorn one more often, a lamb most) a sheep stands with its head
+    in the grass, the grass block turns to dirt (or a tuft goes) and its wool is back; a lamb grows a
+    minute. Shorn sheep on grass for 30 s: 5 of 6 had their wool back.
+    While it eats, the sheep bows its head to the ground and chews (2 s): a spare bit of `v` says
+    "grazing", and the vertex shader turns the head and wool cap about the neck, eased in and out.
+    Same draw call, nothing allocated per frame.
+    Cows put their heads down to the grass too (now and then, 2.5-4.5 s), but only to look the part:
+    the grass stays (6 cows for 40 s: 5 grazed, no block changed).
+    Pigs root in the grass the same way (6 pigs for 40 s: 4 did, no block changed); a pig's head is low, so
+    it hardly drops (each model sets its own `neckDrop`), and the snout stops just above the grass.
+    Chickens peck: for 1.5-3 s quick dips to the grass and half way back up, each bird to its own beat
+    (6 for 40 s: 5 pecked, no block changed); the head tucks back a little (`neckFwd`) to stay on the chest.
+    Deer graze too, warily: never with a player within 8 blocks, and one who comes within 6 makes it look
+    up and bolt. Its mouth is too close to the shoulder to reach the grass by turning alone, so neck, head,
+    antlers and ears bow further (`headBow` 1.5) and the neck's foot slides down the chest (6 deer for 40 s:
+    4 grazed, no block changed).
+    Wolves eat meat, not grass: a wild wolf that kills a sheep or deer goes to the meat it dropped (if
+    nobody takes it first; it gives up after 15 s), eats it head down for 3 s and is whole again; a tamed
+    wolf fed meat eats from the hand (head down a moment; a sitting one stays sitting).
+    Every farm animal fed by hand (pig, cow, sheep, chicken, deer, horse) eats it the same way: it stands
+    head down for 1.3 s (a chicken pecks), then goes on (in love: to its partner); a hit stops it. A fed
+    sheep eats the wheat, not the grass (the block stays, its wool doesn't grow back from it).
+  - **Horses** (new, `type 33`): herds of 2-5 on plains and meadows in eight coats (chestnut, bay, black,
+    white, dapple grey, palomino, dun with its dark stripe, pinto); they graze with the neck right down
+    (`headBow` 1.5). Apples tame one (1 in 3; a tamed horse doesn't sit, it trusts its owner); wheat,
+    sugar or a gilded apple feed and breed them (a foal takes a parent's coat, now and then its own).
+    A **saddle** (new: 5 leather + an iron ingot, or found in camp chests) goes on a tamed horse; then its
+    owner rides it: forward gallops the way you look (about 7 blocks a second), it steps up blocks, sneak
+    gets off; a hurt ridden horse does not bolt; strangers can't ride it. Killed it drops leather and
+    its saddle. Saved with coat and saddle (`wc`, `sd`). Drawn from one 256 x 128 coat atlas (4 x 2); a
+    saddled horse is a second model: two draw calls at most for every horse. Its call is a whinny.
+  - **Killing**: an animal that dies burning (Ember, fire) drops cooked meat; animals give 1-3
+    experience (was 2); a hit lifts it off its feet a little; a full sword swing (not a critical one)
+    sweeps, a point to each creature right beside the one hit (not tamed ones, townsfolk, carts).
+  - **Falls hurt**: a point per block after the third (a cow dropped 10 blocks: 10 -> 3); chickens
+    flutter and jelly cubes bounce unhurt. Knocked off a cliff by a player, the experience is theirs.
+  - **Panic**: a hurt animal with nothing to run from (fire, a fall, a wolf) dashes this way and that.
+  - **Wild wolves hunt** sheep and deer close by now and then (never a kept one) and the prey drops
+    what it drops.
+  - **Eggs can be thrown** (and launched): one in eight hatches a chick, one in 32 of those four.
+  - **Idle animals watch** a player close by for a few seconds.
 
 ## Art and sound
 

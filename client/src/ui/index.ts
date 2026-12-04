@@ -798,6 +798,8 @@ export default class UI {
   /** put the player into the loaded world (terrain already started) */
   private enterWorld(pos: Spawn, spawn: Spawn) {
     this.spawn = spawn
+    // the creature models not built on the title yet: now, not when each first walks into view
+    this.world.renderer.buildAll()
     this.control.respawn(pos.x, pos.y, pos.z)
     this.control.active = true
     this.control.paused = false

@@ -10,9 +10,10 @@ import ItemBillboards from './itemBillboards'
 import * as THREE from 'three'
 import { buildMobModel, MOB_MODELS, modelKey } from './models'
 import { getItem } from '../items'
-import { FLAG_BABY, FLAG_CURING, FLAG_LOVE, FLAG_SITTING, MOB_DEFS, mobFlags, mobVariant, type Mob } from '../../../server/src/sim/mobs.ts'
+import { FLAG_BABY, FLAG_CURING, FLAG_LOVE, FLAG_SITTING, MOB_DEFS, VARIANT_GRAZE, mobFlags, mobVariant, type Mob } from '../../../server/src/sim/mobs.ts'
 import { XP_ORB } from '../../../server/src/sim/xp.ts'
 import { Track, type Pose } from '../network/interp'
+import { frameNow } from '../utils'
 
 /** a glowing ball picture (fireballs, flying potions): white hot in the middle */
 const makeGlowTexture = (inner: string, mid: string, outer: string) => {
@@ -118,6 +119,8 @@ type Smoothed = {
   k: number
   /** when it died (ms; 0: alive) */
   dieAt: number
+  /** a grazing sheep's head: 0 up .. 1 down (eased) */
+  head: number
 }
 
 /** a dropped item or experience orb, drawn evenly between its snapshots; after it is gone, maybe flying to the player */
@@ -205,8 +208,8 @@ export default class MobRenderer {
       const scene = this.scene
       const { geometry, material } = buildMobModel(key)
       // stride phase and amplitude per instance (the walk in the vertex shader)
-      // (and the skin column: townsfolk professions)
-      const walk = new THREE.InstancedBufferAttribute(new Float32Array(MAX_PER_TYPE * 3), 3)
+      // (and the skin cell: townsfolk professions, sheep's wool; and a grazing sheep's bowed head)
+      const walk = new THREE.InstancedBufferAttribute(new Float32Array(MAX_PER_TYPE * 4), 4)
       walk.setUsage(THREE.DynamicDrawUsage)
       geometry.setAttribute('aWalk', walk)
       const mesh = new THREE.InstancedMesh(geometry, material, MAX_PER_TYPE)
@@ -230,6 +233,15 @@ export default class MobRenderer {
    * Build the models not seen yet, one per idle moment while `may()` allows (menus, not play: one
    * model takes longer than a frame on a slow phone), so a new creature first shows without a stall.
    */
+  /**
+   * Build every model not built yet, now (entering a world: a moment that waits anyway). Usually the
+   * title's idle moments built them all already; a player who starts at once would otherwise meet
+   * each new creature with a stall mid-walk (a sheep's 16 coats took 18 ms, all of them 150 ms).
+   */
+  buildAll() {
+    for (const k of Object.keys(MOB_MODELS)) if (!this.meshes[k]) this.model(k)
+  }
+
   warmModels(may: (idle?: IdleDeadline) => boolean = () => true) {
     const keys = Object.keys(MOB_MODELS).filter(k => !this.meshes[k])
     const idle = (cb: (d?: IdleDeadline) => void) => ('requestIdleCallback' in window ? requestIdleCallback(cb, { timeout: 3000 }) : setTimeout(cb, 100))
@@ -324,7 +336,7 @@ export default class MobRenderer {
 
   update(mobs: Source<MobSnapshot> | null, items: Source<ItemSnapshot> | null, delta: number) {
     this.frame++
-    this.now = performance.now()
+    this.now = frameNow()
     this.dt = Math.max(1e-3, delta)
     this.turnA = 1 - Math.exp(-this.dt * 12)
     for (const t in this.counts) this.counts[t] = 0
@@ -408,7 +420,7 @@ export default class MobRenderer {
     const own = 'age' in m
     const flags = own ? mobFlags(m as unknown as Mob) : m.flags ?? 0
     const variant = own ? mobVariant(m as unknown as Mob) : m.v ?? 0
-    const mk = modelKey(type, flags)
+    const mk = modelKey(type, flags, variant)
     const mesh = this.model(mk)
     if (!mesh) return
     const i = this.counts[mk]
@@ -418,7 +430,7 @@ export default class MobRenderer {
     if (!s) {
       s = {
         track: new Track(this.now, m.x, m.y, m.z, m.ry), x: m.x, y: m.y, z: m.z, ry: m.ry, seen: 0, type, phase: 0, speed: 0, vy: 0,
-        soundT: 3 + Math.random() * 10, heartT: 0, hurt: false, fusing: false, hurtAt: 0, burning: false, mk, col: 0, k: 1, dieAt: 0
+        soundT: 3 + Math.random() * 10, heartT: 0, hurt: false, fusing: false, hurtAt: 0, burning: false, mk, col: 0, k: 1, dieAt: 0, head: 0
       }
       this.smoothed.set(id, s)
     }
@@ -456,12 +468,32 @@ export default class MobRenderer {
     dummy.updateMatrix()
     mesh.setMatrixAt(i, dummy.matrix)
     const walk = this.walks[mk].array as Float32Array
-    walk[i * 3] = s.phase
-    walk[i * 3 + 1] = flags & FLAG_SITTING ? 0 : Math.min(1, s.speed / 2.5)
-    const cols = MOB_MODELS[mk].variants
-    walk[i * 3 + 2] = cols ? (variant & 15) / cols : 0
+    walk[i * 4] = s.phase
+    walk[i * 4 + 1] = flags & FLAG_SITTING ? 0 : Math.min(1, s.speed / 2.5)
+    // a grazing sheep, cow, pig, deer or horse (or a wolf at its meat) bows its head (eased down and up) and chews (a little nod while it is down);
+    // a chicken pecks instead: quick dips to the grass and half way back up, each bird to its own beat
+    const grazing = (type === 5 || type === 3 || type === 4 || type === 6 || type === 7 || type === 8 || type === 33) && variant & VARIANT_GRAZE ? 1 : 0
+    if (type === 6) {
+      const peck = grazing && Math.sin(this.now * 0.014 + (s.x + s.z) * 7) > -0.3 ? 1 : grazing * 0.35
+      s.head += (peck - s.head) * Math.min(1, dt * 20)
+      if (s.head < 0.002) s.head = 0
+      walk[i * 4 + 3] = s.head * 1.1
+    } else {
+      s.head += (grazing - s.head) * Math.min(1, dt * 7)
+      if (s.head < 0.002) s.head = 0
+      walk[i * 4 + 3] = s.head * ((MOB_MODELS[mk].headBow ?? 1.1) + grazing * 0.12 * Math.sin(this.now * 0.02))
+    }
+    // the skin cell: its column as a fraction, its row as tenths above (models.ts addWalk)
+    const model = MOB_MODELS[mk]
+    const cols = model.variants
+    if (cols) {
+      const rows = model.variantRows ?? 1
+      const perRow = cols / rows
+      const c = (variant & 15) % cols
+      walk[i * 4 + 2] = (c % perRow) / perRow + 10 * (Math.floor(c / perRow) / rows)
+    } else walk[i * 4 + 2] = 0
     s.mk = mk
-    s.col = walk[i * 3 + 2]
+    s.col = walk[i * 4 + 2]
     s.k = k
     s.burning = !!m.burning
     const hurt = this.hurtRecent(m)
@@ -583,9 +615,10 @@ export default class MobRenderer {
     dummy.updateMatrix()
     mesh.setMatrixAt(i, dummy.matrix)
     const walk = this.walks[s.mk].array as Float32Array
-    walk[i * 3] = s.phase
-    walk[i * 3 + 1] = 0
-    walk[i * 3 + 2] = s.col
+    walk[i * 4] = s.phase
+    walk[i * 4 + 1] = 0
+    walk[i * 4 + 2] = s.col
+    walk[i * 4 + 3] = 0
     mesh.setColorAt(i, red)
     // not a target any more
     this.ids[s.mk][i] = ''

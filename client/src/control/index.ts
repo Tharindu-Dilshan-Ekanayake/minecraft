@@ -240,6 +240,8 @@ export default class Control {
   onGuard: ((on: boolean) => void) | null = null
   /** right-click with armour: put it on */
   onWear: (() => void) | null = null
+  /** the held item and the off-hand one change places */
+  onSwapHands: (() => void) | null = null
   /** right-click on the mob under the crosshair (feed, tame, shear, sit): true when it was used */
   onUseMob: ((raycaster: THREE.Raycaster, maxDistance: number) => boolean) | null = null
   /** a bucket used at a cell (scoop up / pour); true when something happened */
@@ -294,7 +296,18 @@ export default class Control {
         this.sprintHeld = true
         this.keys.sprint = true
         break
+      case 'swapHands':
+        this.swapHands()
+        break
     }
+  }
+
+  /** X / the touch button: the held item goes to the off hand and the off-hand one into the hand */
+  swapHands() {
+    if (!this.active || this.survival.dead || this.using) return
+    if (!this.inventory.held && !this.inventory.offhand) return
+    this.onSwapHands?.()
+    this.audio.playEffect('equip')
   }
 
   /** an action ends */
@@ -784,9 +797,16 @@ export default class Control {
       return
     }
     if (!t.valid) return
-    if (!def || !stack || !placingBlock) return
+    // a hand with no use here (a pickaxe, a sword, nothing): the off-hand block is placed instead (a torch)
+    let place = placingBlock ? def : null
+    if (!place) {
+      const off = getItem(this.inventory.offhand?.id)
+      if (off && ITEM_TO_BLOCK.has(off.id)) place = off
+    }
+    if (!place) return
+    const pdef = place
 
-    let id = ITEM_TO_BLOCK.get(def.id)!
+    let id = ITEM_TO_BLOCK.get(pdef.id)!
     let x = t.x + t.nx
     let y = t.y + t.ny
     let z = t.z + t.nz
@@ -796,18 +816,18 @@ export default class Control {
     let hung = false
     // circuit parts: on the face clicked / facing the player (sim/circuits.ts circuitPlace)
     this.camera.getWorldDirection(look)
-    const circuit = circuitPlace(def.id, t.nx, t.ny, t.nz, look.x, look.y, look.z)
+    const circuit = circuitPlace(pdef.id, t.nx, t.ny, t.nz, look.x, look.y, look.z)
     if (circuit !== null) {
       if (circuit < 0) return
       id = circuit
       hung = true
-    } else if (def.id === 'ladder' || def.id === 'torch') {
+    } else if (pdef.id === 'ladder' || pdef.id === 'torch') {
       if (t.ny === 0) {
         const f = DIRS.findIndex(([dx, dz]) => dx === -t.nx && dz === -t.nz)
-        id = (def.id === 'ladder' ? B.ladder_n : B.wall_torch_n) + f
+        id = (pdef.id === 'ladder' ? B.ladder_n : B.wall_torch_n) + f
         hung = true
-      } else if (def.id === 'ladder' || t.ny < 0) return
-    } else if (def.id === 'lantern' && t.ny < 0) {
+      } else if (pdef.id === 'ladder' || t.ny < 0) return
+    } else if (pdef.id === 'lantern' && t.ny < 0) {
       id = B.hanging_lantern
       hung = true
     }
@@ -827,16 +847,16 @@ export default class Control {
           x = t.x
           y = t.y
           z = t.z
-          id = shapeVariant(def.id, kind, 0, SHAPE_TOP[t.id] === 0)
+          id = shapeVariant(pdef.id, kind, 0, SHAPE_TOP[t.id] === 0)
           merging = true
         } else {
           const there = this.terrain.getBlock(x, y, z)
           if (sameSlab(there)) {
-            id = shapeVariant(def.id, kind, 0, SHAPE_TOP[there] === 0)
+            id = shapeVariant(pdef.id, kind, 0, SHAPE_TOP[there] === 0)
             merging = true
-          } else id = shapeVariant(def.id, kind, 0, top)
+          } else id = shapeVariant(pdef.id, kind, 0, top)
         }
-      } else id = shapeVariant(def.id, kind, facing, top)
+      } else id = shapeVariant(pdef.id, kind, facing, top)
       if (id < 0) return
       // a door needs the cell above too
       if (PARTNER_DY[id] > 0 && (!REPLACEABLE[this.terrain.getBlock(x, y + 1, z)] || this.blockOverlapsPlayer(x, y + 1, z))) return
@@ -1223,12 +1243,15 @@ export default class Control {
     }
   }
 
-  update = () => {
-    const now = performance.now()
+  /** frameTime: the frame's own timestamp (requestAnimationFrame's): steady from frame to frame */
+  update = (frameTime?: number) => {
+    const now = frameTime ?? performance.now()
     // the whole frame's time (a long stall, a hidden tab: at most a quarter second); physics runs it in
     // steps of at most 1/20 s, so a slow frame (a busy village, a weak phone) moves the player as far
-    // as fast frames do: no slow motion where the frame rate drops
-    const dt = Math.min((now - this.lastTime) / 1000, 0.25)
+    // as fast frames do: no slow motion where the frame rate drops. Measured between the frames' own
+    // timestamps, not when this code happens to run: the code starts a varying few ms into each frame
+    // (chunks arriving first), and that variation made the steps uneven - a judder at a steady walk
+    const dt = Math.max(0, Math.min((now - this.lastTime) / 1000, 0.25))
     const steps = Math.max(1, Math.ceil(dt / MAX_STEP))
     this.lastTime = now
     if (!this.active || this.paused) return
