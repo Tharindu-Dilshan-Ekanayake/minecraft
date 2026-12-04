@@ -7,6 +7,7 @@
  * No allocation in the per-frame path.
  */
 import ItemBillboards from './itemBillboards'
+import DroppedBlocks, { isCubeItem } from './droppedBlocks'
 import * as THREE from 'three'
 import { buildMobModel, MOB_MODELS, modelKey } from './models'
 import { getItem } from '../items'
@@ -188,6 +189,7 @@ export default class MobRenderer {
     this.scene = scene
     this.camera = camera
     this.itemDraw = new ItemBillboards(scene, makeOrbTexture())
+    this.blockDraw = new DroppedBlocks(scene)
     for (let i = 0; i < ARROWS; i++) {
       const a = new THREE.Mesh(arrowGeometry, arrowMaterial)
       a.visible = false
@@ -288,6 +290,10 @@ export default class MobRenderer {
   camera: THREE.Camera
   // dropped items and experience orbs: two instanced meshes (itemBillboards.ts)
   private itemDraw!: ItemBillboards
+  // dropped blocks as little spinning cubes, and every dropped item's shadow (droppedBlocks.ts)
+  private blockDraw!: DroppedBlocks
+  /** open sky over a place (world/index.ts sets it: the terrain's height cache); lights dropped blocks */
+  openSky: (x: number, y: number, z: number) => boolean = () => true
   // content phase 9: fireballs and splash potions in flight
   private flights: Flight[] = []
   private flightPool: THREE.Sprite[] = []
@@ -377,11 +383,13 @@ export default class MobRenderer {
     }
 
     this.itemDraw.begin(this.camera, this.now)
+    this.blockDraw.begin()
     items?.forEach(this.updateItem)
     if (this.itemTracks.size > 0) {
       for (const [id, it] of this.itemTracks) if (it.seen !== this.frame && !this.itemGone(it)) this.itemTracks.delete(id)
     }
     this.itemDraw.end()
+    this.blockDraw.end()
 
     for (let i = this.flights.length - 1; i >= 0; i--) {
       const f = this.flights[i]
@@ -547,7 +555,16 @@ export default class MobRenderer {
     }
     const def = getItem(item)
     if (!def) return
-    this.itemDraw.addItem(item, def.icon, x, y + 0.25 + Math.sin(this.now / 400 + x) * 0.06, z, 0.35 * size)
+    const bob = Math.sin(this.now / 400 + x) * 0.06
+    // on the ground (not flying to a player): a soft shadow under it
+    if (size === 1) this.blockDraw.addShadow(x, y, z, 0.46, 0.55 - bob)
+    if (isCubeItem(def.block, item)) {
+      // a block: a little cube of it, turning slowly (each its own way), lit by the sky or a dimmer cover
+      const sky = this.openSky(x, y + 0.2, z)
+      this.blockDraw.add(def.block!, x, y + 0.2 + bob, z, 0.25 * size, this.now / 1000 + x * 1.7 + z * 0.9, count, sky ? 1 : 0.15, sky ? 0 : 0.55)
+      return
+    }
+    this.itemDraw.addItem(item, def.icon, x, y + 0.25 + bob, z, 0.35 * size)
   }
 
   /**
@@ -655,6 +672,7 @@ export default class MobRenderer {
       this.counts[t] = 0
     }
     this.itemDraw.clear()
+    this.blockDraw.clear()
     for (const a of this.arrows) {
       a.t = 1
       a.mesh.visible = false
@@ -665,6 +683,6 @@ export default class MobRenderer {
   get drawCalls() {
     let n = 0
     for (const t in this.meshes) if (this.counts[t] > 0) n += Array.isArray(this.meshes[t].material) ? 2 : 1
-    return n + this.itemDraw.drawCalls
+    return n + this.itemDraw.drawCalls + this.blockDraw.drawCalls
   }
 }

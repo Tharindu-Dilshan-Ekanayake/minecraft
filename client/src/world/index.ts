@@ -57,6 +57,7 @@ export default class GameWorld {
     this.control = control
     this.network = network
     this.renderer = new MobRenderer(scene, camera)
+    this.renderer.openSky = (x, y, z) => terrain.world.topY(Math.floor(x), Math.floor(z)) < y
     // items picked up (multiplayer: the server says so) pop
     network.onPickup = item => this.pickupSound(item)
     // content phase 9: status effects at work on the local player
