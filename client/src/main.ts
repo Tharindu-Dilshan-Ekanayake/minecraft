@@ -145,6 +145,8 @@ const beams = new Beams(scene, terrain)
 world.onHitMob = (x, y, z, crit) => crit && particles.sparks(x, y, z)
 // creatures: hearts when in love, their sounds near the player
 world.renderer.onHearts = (x, y, z) => particles.hearts(x, y, z)
+// a killed mob, after it tipped over: a little white puff (none on LOW)
+world.renderer.onPoof = (x, y, z) => particles.motes(x, y, z, '#ececec', 12, false)
 // content phase 9: splash potions and fireballs burst (drops of colour, a sound near the player)
 world.renderer.onBurst = (x, y, z, color, big, potion) => {
   particles.splash(x, y, z, color, big)

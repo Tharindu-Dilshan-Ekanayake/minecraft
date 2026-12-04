@@ -12,6 +12,7 @@ import { buildMobModel, MOB_MODELS, modelKey } from './models'
 import { getItem } from '../items'
 import { FLAG_BABY, FLAG_CURING, FLAG_LOVE, FLAG_SITTING, MOB_DEFS, mobFlags, mobVariant, type Mob } from '../../../server/src/sim/mobs.ts'
 import { XP_ORB } from '../../../server/src/sim/xp.ts'
+import { Track, type Pose } from '../network/interp'
 
 /** a glowing ball picture (fireballs, flying potions): white hot in the middle */
 const makeGlowTexture = (inner: string, mid: string, outer: string) => {
@@ -67,13 +68,33 @@ export type ItemSnapshot = { x: number; y: number; z: number; item: string; coun
 type Source<T> = { forEach(cb: (v: T, key: string | number) => void): void }
 
 const MAX_PER_TYPE = 24
+/** a mob that dies tips over on its side (TIP_TIME s), lies there, then goes up in a puff at DIE_TIME */
+const TIP_TIME = 0.4
+const DIE_TIME = 0.8
+/**
+ * A mob gone from the snapshots counts as killed when it was hurt this recently (ms; the local player's
+ * own blows count at once) or was burning. Not a boomer that blew up, a cured or departing townsperson,
+ * one out of range or despawned: those simply go.
+ */
+const DIED_HURT_MS = 1500
+/** an item gone within this distance of the eye may have been picked up: it waits for the word (ms) */
+const PICK_NEAR2 = 3.2 * 3.2
+const PICK_WAIT_MS = 300
+/** an item picked up flies into the player (s) */
+const PICK_FLY = 0.15
+/** pickups remembered (the word can come before the item is gone) */
+const PICKS = 8
 const dummy = new THREE.Object3D()
+/** where a mob is drawn this frame (reused) */
+const drawn: Pose = { x: 0, y: 0, z: 0, ry: 0 }
 const white = new THREE.Color(1, 1, 1)
 const red = new THREE.Color(1, 0.3, 0.3)
 const flash = new THREE.Color(2, 2, 2)
 const fire = new THREE.Color(1.6, 0.8, 0.3)
 
 type Smoothed = {
+  /** the snapshots it moved through: drawn a little in the past, evenly between two (network/interp.ts) */
+  track: Track
   x: number
   y: number
   z: number
@@ -89,6 +110,29 @@ type Smoothed = {
   heartT: number
   hurt: boolean
   fusing: boolean
+  /** the last time it was seen hurt (ms), burning; its model, skin column and size (to draw it dying) */
+  hurtAt: number
+  burning: boolean
+  mk: string
+  col: number
+  k: number
+  /** when it died (ms; 0: alive) */
+  dieAt: number
+}
+
+/** a dropped item or experience orb, drawn evenly between its snapshots; after it is gone, maybe flying to the player */
+type ItemTrack = {
+  track: Track
+  item: string
+  count: number
+  x: number
+  y: number
+  z: number
+  seen: number
+  /** gone from the snapshots (ms; 0: still there): waiting to hear whether it was picked up */
+  goneAt: number
+  /** picked up: flying into the player since (ms; 0: not) from where it was */
+  flyAt: number
 }
 
 
@@ -214,8 +258,16 @@ export default class MobRenderer {
   onSound: ((type: number, kind: MobSound, x: number, y: number, z: number) => void) | null = null
   private dt = 0
   smoothed = new Map<string, Smoothed>()
+  /** dropped items by id */
+  private itemTracks = new Map<string, ItemTrack>()
+  /** the last pickups (ring): the item and when (ms) */
+  private picks = Array.from({ length: PICKS }, () => ({ item: '', at: 0 }))
+  private pickHead = 0
+  /** how much of the way to its heading a mob turns this frame */
+  private turnA = 0
+  /** a mob died at (x, y, z): a puff */
+  onPoof: ((x: number, y: number, z: number) => void) | null = null
   frame = 0
-  alpha = 0
   now = 0
   /** tells whether a mob was hit within the last 0.3 s (differs per source) */
   hurtRecent: (m: MobSnapshot) => boolean = () => false
@@ -273,14 +325,33 @@ export default class MobRenderer {
   update(mobs: Source<MobSnapshot> | null, items: Source<ItemSnapshot> | null, delta: number) {
     this.frame++
     this.now = performance.now()
-    this.alpha = 1 - Math.exp(-delta * 14)
     this.dt = Math.max(1e-3, delta)
+    this.turnA = 1 - Math.exp(-this.dt * 12)
     for (const t in this.counts) this.counts[t] = 0
 
     mobs?.forEach(this.updateMob)
 
     if (this.smoothed.size > 0) {
-      for (const [id, s] of this.smoothed) if (s.seen !== this.frame) this.smoothed.delete(id)
+      for (const [id, s] of this.smoothed) {
+        if (s.seen === this.frame) continue
+        if (!s.dieAt) {
+          // gone: killed (it tips over) or anything else (it simply goes)
+          if (s.fusing || !(s.burning || this.now - s.hurtAt < DIED_HURT_MS)) {
+            this.smoothed.delete(id)
+            continue
+          }
+          s.dieAt = this.now
+          // the blow that killed it often comes with its removal: its cry was not heard yet
+          if (!s.hurt) this.onSound?.(s.type, 'hurt', s.x, s.y, s.z)
+        }
+        const t = (this.now - s.dieAt) / 1000
+        if (t >= DIE_TIME) {
+          this.onPoof?.(s.x, s.y + (MOB_DEFS[s.type as keyof typeof MOB_DEFS]?.height ?? 1) * s.k * 0.4, s.z)
+          this.smoothed.delete(id)
+          continue
+        }
+        this.drawDying(s, t)
+      }
     }
     for (const t in this.meshes) {
       const mesh = this.meshes[t]
@@ -295,6 +366,9 @@ export default class MobRenderer {
 
     this.itemDraw.begin(this.camera, this.now)
     items?.forEach(this.updateItem)
+    if (this.itemTracks.size > 0) {
+      for (const [id, it] of this.itemTracks) if (it.seen !== this.frame && !this.itemGone(it)) this.itemTracks.delete(id)
+    }
     this.itemDraw.end()
 
     for (let i = this.flights.length - 1; i >= 0; i--) {
@@ -342,20 +416,27 @@ export default class MobRenderer {
 
     let s = this.smoothed.get(id)
     if (!s) {
-      s = { x: m.x, y: m.y, z: m.z, ry: m.ry, seen: 0, type, phase: 0, speed: 0, vy: 0, soundT: 3 + Math.random() * 10, heartT: 0, hurt: false, fusing: false }
+      s = {
+        track: new Track(this.now, m.x, m.y, m.z, m.ry), x: m.x, y: m.y, z: m.z, ry: m.ry, seen: 0, type, phase: 0, speed: 0, vy: 0,
+        soundT: 3 + Math.random() * 10, heartT: 0, hurt: false, fusing: false, hurtAt: 0, burning: false, mk, col: 0, k: 1, dieAt: 0
+      }
       this.smoothed.set(id, s)
     }
     s.seen = this.frame
-    const a = this.alpha
+    s.dieAt = 0
     const px = s.x
     const py = s.y
     const pz = s.z
-    s.x += (m.x - s.x) * a
-    s.y += (m.y - s.y) * a
-    s.z += (m.z - s.z) * a
-    let d = m.ry - s.ry
-    d = Math.atan2(Math.sin(d), Math.cos(d))
-    s.ry += d * a
+    // the simulation moves mobs 10 times a second: drawn evenly between its steps, not chasing the newest
+    if (s.track.changed(m.x, m.y, m.z, m.ry)) s.track.push(this.now, m.x, m.y, m.z, m.ry)
+    s.track.sample(this.now, drawn)
+    s.x = drawn.x
+    s.y = drawn.y
+    s.z = drawn.z
+    // the simulation turns a mob at once (a new heading, a target): it swings round over a few frames
+    let turn = drawn.ry - s.ry
+    turn = Math.atan2(Math.sin(turn), Math.cos(turn))
+    s.ry += turn * this.turnA
     // walking: the stride follows the distance covered
     const dt = this.dt
     const moved = Math.hypot(s.x - px, s.z - pz)
@@ -379,7 +460,12 @@ export default class MobRenderer {
     walk[i * 3 + 1] = flags & FLAG_SITTING ? 0 : Math.min(1, s.speed / 2.5)
     const cols = MOB_MODELS[mk].variants
     walk[i * 3 + 2] = cols ? (variant & 15) / cols : 0
+    s.mk = mk
+    s.col = walk[i * 3 + 2]
+    s.k = k
+    s.burning = !!m.burning
     const hurt = this.hurtRecent(m)
+    if (hurt) s.hurtAt = this.now
     const blink = Math.floor(this.now / 120) % 2 === 0
     mesh.setColorAt(i, hurt ? red : m.burning && blink ? fire : m.fuse > 0 && blink ? flash : white)
     this.ids[mk][i] = id
@@ -400,15 +486,110 @@ export default class MobRenderer {
     }
   }
 
-  private updateItem = (it: ItemSnapshot) => {
-    // bob like Java's dropped items (orbs bob quicker, a little higher; an orb's size follows its points)
-    if (it.item === XP_ORB) {
-      this.itemDraw.addOrb(it.x, it.y + 0.3 + Math.sin(this.now / 180 + it.x * 3) * 0.05, it.z, 0.16 + Math.min(0.2, Math.log2(it.count + 1) * 0.04))
+  private updateItem = (it: ItemSnapshot, key: string | number) => {
+    const id = String(key)
+    let s = this.itemTracks.get(id)
+    if (!s) {
+      s = { track: new Track(this.now, it.x, it.y, it.z, 0), item: it.item, count: it.count, x: it.x, y: it.y, z: it.z, seen: 0, goneAt: 0, flyAt: 0 }
+      this.itemTracks.set(id, s)
+    }
+    s.seen = this.frame
+    s.goneAt = 0
+    s.flyAt = 0
+    s.item = it.item
+    s.count = it.count
+    // the simulation moves items 10 times a second (falling, sliding, an orb drawn to a player): drawn evenly between
+    if (s.track.changed(it.x, it.y, it.z, 0)) s.track.push(this.now, it.x, it.y, it.z, 0)
+    s.track.sample(this.now, drawn)
+    s.x = drawn.x
+    s.y = drawn.y
+    s.z = drawn.z
+    this.drawItem(s.item, s.count, s.x, s.y, s.z, 1)
+  }
+
+  /** bob like Java's dropped items (orbs bob quicker, a little higher; an orb's size follows its points) */
+  private drawItem(item: string, count: number, x: number, y: number, z: number, size: number) {
+    if (item === XP_ORB) {
+      this.itemDraw.addOrb(x, y + 0.3 + Math.sin(this.now / 180 + x * 3) * 0.05, z, (0.16 + Math.min(0.2, Math.log2(count + 1) * 0.04)) * size)
       return
     }
-    const def = getItem(it.item)
+    const def = getItem(item)
     if (!def) return
-    this.itemDraw.addItem(it.item, def.icon, it.x, it.y + 0.25 + Math.sin(this.now / 400 + it.x) * 0.06, it.z, 0.35)
+    this.itemDraw.addItem(item, def.icon, x, y + 0.25 + Math.sin(this.now / 400 + x) * 0.06, z, 0.35 * size)
+  }
+
+  /**
+   * An item no longer in the snapshots: picked up near the player (it flies in), else just gone. The
+   * word of a pickup can come a little before or after the item goes. Returns whether to keep it.
+   */
+  private itemGone(s: ItemTrack) {
+    const cam = this.camera.position
+    if (!s.goneAt) {
+      if ((s.x - cam.x) ** 2 + (s.y - cam.y) ** 2 + (s.z - cam.z) ** 2 > PICK_NEAR2) return false
+      s.goneAt = this.now
+      if (this.takePick(s.item)) s.flyAt = this.now
+    }
+    if (!s.flyAt) {
+      if (this.now - s.goneAt > PICK_WAIT_MS) return false
+      // waiting for the word: it stays where it was
+      this.drawItem(s.item, s.count, s.x, s.y, s.z, 1)
+      return true
+    }
+    const t = (this.now - s.flyAt) / 1000 / PICK_FLY
+    if (t >= 1) return false
+    // into the player, quicker towards the end; from where it was (s.x...) to just below the eye
+    const e = t * t
+    this.drawItem(s.item, s.count, s.x + (cam.x - s.x) * e, s.y + (cam.y - 0.9 - s.y) * e, s.z + (cam.z - s.z) * e, 1 - t * 0.4)
+    return true
+  }
+
+  /** the local player picked up `item` (the server or the simulation says so) */
+  pickedUp(item: string) {
+    // an item of that kind already gone near the player and waiting: it flies in now
+    for (const s of this.itemTracks.values()) {
+      if (s.goneAt && !s.flyAt && s.item === item) {
+        s.flyAt = this.now || performance.now()
+        return
+      }
+    }
+    const p = this.picks[this.pickHead]
+    p.item = item
+    p.at = performance.now()
+    this.pickHead = (this.pickHead + 1) % PICKS
+  }
+
+  /** a pickup of `item` heard in the last moment (used up) */
+  private takePick(item: string) {
+    for (const p of this.picks) {
+      if (p.item === item && this.now - p.at < PICK_WAIT_MS) {
+        p.item = ''
+        return true
+      }
+    }
+    return false
+  }
+
+  /** a killed mob: red, tipping over onto its side (like Java), then a puff (see update) */
+  private drawDying(s: Smoothed, t: number) {
+    const mesh = this.meshes[s.mk]
+    if (!mesh) return
+    const i = this.counts[s.mk]
+    if (i >= MAX_PER_TYPE) return
+    dummy.position.set(s.x, s.y, s.z)
+    dummy.rotation.set(0, s.ry, Math.sqrt(Math.min(1, t / TIP_TIME)) * Math.PI * 0.5)
+    // it shrinks away in the last moment, as the puff comes
+    const k = s.k * Math.min(1, (DIE_TIME - t) / 0.12)
+    dummy.scale.set(k, k, k)
+    dummy.updateMatrix()
+    mesh.setMatrixAt(i, dummy.matrix)
+    const walk = this.walks[s.mk].array as Float32Array
+    walk[i * 3] = s.phase
+    walk[i * 3 + 1] = 0
+    walk[i * 3 + 2] = s.col
+    mesh.setColorAt(i, red)
+    // not a target any more
+    this.ids[s.mk][i] = ''
+    this.counts[s.mk] = i + 1
   }
 
   /** Mob id under a ray (within `maxDistance`), or null. */
@@ -417,7 +598,7 @@ export default class MobRenderer {
     const hit = hits[0]
     if (!hit || hit.distance > maxDistance || hit.instanceId === undefined) return null
     const key = hit.object.userData.key as string
-    return this.ids[key]?.[hit.instanceId] ?? null
+    return this.ids[key]?.[hit.instanceId] || null
   }
 
   /** an arrow flies from -> to; t = flight seconds (a player's arrow: it arcs under gravity) */
@@ -435,6 +616,7 @@ export default class MobRenderer {
 
   clear() {
     this.smoothed.clear()
+    this.itemTracks.clear()
     for (const t in this.meshes) {
       this.meshes[t].count = 0
       this.counts[t] = 0

@@ -24,6 +24,13 @@ if (contentProblems.length) {
 }
 console.log(`[content] ${contentSummary()}: all references check out`)
 
+// a promise nobody waited on failed (a save, a token check): log it and keep every world running. Node
+// would otherwise turn it into an uncaught exception, and Colyseus shuts the whole server down on those.
+let rejections = 0
+process.on('unhandledRejection', reason => {
+  if (++rejections <= 50) console.error('[server] unhandled rejection (server keeps running):', (reason as Error)?.stack ?? reason)
+})
+
 const port = Number(process.env.PORT) || 2567
 
 // Boxity keeps polling this; it must stay fast and never touch rooms.

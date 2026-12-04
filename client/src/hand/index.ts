@@ -137,6 +137,8 @@ export default class FirstPersonHand {
   // animation state
   private swing = 1
   private equip = 1
+  /** how far down the hand still is after an item change (0..1, eased) */
+  private equipDip = 0
   private walk = 0
   private bob = 0
   /** Options: Hand Bobbing */
@@ -606,6 +608,8 @@ export default class FirstPersonHand {
     if (s.mining && this.swing >= 1) this.swing = 0
     if (this.swing < 1) this.swing = Math.min(1, this.swing + dt / SWING_TIME)
     if (this.equip < 1) this.equip = Math.min(1, this.equip + dt / EQUIP_TIME)
+    // the new item rises fast and settles gently (a straight line stopped dead at the top)
+    this.equipDip = (1 - this.equip) * (1 - this.equip)
     // walking bob (Options: Hand Bobbing), a little sway behind the view
     const moving = this.bobbing && s.onGround ? Math.min(1, s.speed / 4.3) : 0
     this.bob += (moving - this.bob) * Math.min(1, dt * 8)
@@ -629,7 +633,7 @@ export default class FirstPersonHand {
     // the whole hand: walking bob, the dip when the item changes, the strike's path
     this.root.position.set(
       -sp * SWING_IN + Math.sin(this.walk) * 0.025 * this.bob,
-      s2 * 0.06 - Math.abs(Math.cos(this.walk)) * 0.035 * this.bob - (1 - this.equip) * 0.4,
+      s2 * 0.06 - Math.abs(Math.cos(this.walk)) * 0.035 * this.bob - this.equipDip * 0.4,
       -s1 * 0.1
     )
     // about the shoulder: the arm reaches up and in towards the crosshair, and sways behind the view
@@ -645,7 +649,7 @@ export default class FirstPersonHand {
     // blocking with the off hand's shield (the hand holds something else)
     const offShield = this.useKind === 'shield' && !!this.offMesh && ITEM_REGISTRY.get(s.heldId ?? '')?.use !== 'shield'
     // the off hand: its own walking bob (not the main hand's swing or pose), dips with the main hand's change
-    this.offRoot.position.set(-Math.sin(this.walk) * 0.02 * this.bob, -Math.abs(Math.cos(this.walk)) * 0.03 * this.bob - (1 - this.equip) * 0.08, 0)
+    this.offRoot.position.set(-Math.sin(this.walk) * 0.02 * this.bob, -Math.abs(Math.cos(this.walk)) * 0.03 * this.bob - this.equipDip * 0.08, 0)
     this.offHolder.position.x = this.offX
     this.offHolder.position.y = this.offY
     if (u > 0.002) {

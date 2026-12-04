@@ -1,7 +1,14 @@
 /**
  * Day / night: sky and fog colour, terrain daylight, entity lights, sun,
- * moon, stars and clouds. Five draw calls at most (sun, moon, stars, clouds);
+ * moon, stars and clouds. Six draw calls at most (sky dome, sun, moon, stars, clouds);
  * clouds are skipped on the LOW preset. No allocation per frame.
+ *
+ * The sky dome: a low sphere round the camera (24 x 12, about 550 triangles) drawn first, with a
+ * gradient from the horizon to the top of the sky, and at sunrise and sunset a warm glow on the
+ * sun's side: orange near the sun, peach and pink along the horizon, a deep violet blue above. The
+ * fog takes the horizon's colour, so the land fades into it. A few multiplies per pixel, one draw,
+ * and only for the pixels where the sky shows: it sits on the far plane and is drawn after the land
+ * (like a skybox), so the depth test skips everything already covered.
  */
 import * as THREE from 'three'
 import { terrainUniforms } from '../voxel/material'
@@ -10,8 +17,6 @@ import { perlin } from '../../../server/src/sim/noise.ts'
 import { quality } from '../bloxity/quality'
 
 const DAY_SKY = new THREE.Color(0x76b6f2)
-const NIGHT_SKY = new THREE.Color(0x04060e)
-const SUNSET_SKY = new THREE.Color(0xe8894e)
 const WATER_FOG = new THREE.Color(0x173a8a)
 const LAVA_FOG = new THREE.Color(0xb8400c)
 const DAY_LIGHT = new THREE.Color(1, 0.985, 0.95)
@@ -28,7 +33,60 @@ const DRIFT_SKY = new THREE.Color(0x140a26)
 const DRIFT_AMBIENT = new THREE.Color(0.16, 0.12, 0.22)
 const DRIFT_LIGHT = new THREE.Color(0.86, 0.84, 1)
 const NIGHT_LIGHT = new THREE.Color(0.72, 0.8, 1)
-const DUSK_LIGHT = new THREE.Color(1, 0.82, 0.66)
+const DUSK_LIGHT = new THREE.Color(1, 0.8, 0.64)
+// the dome: top of the sky and horizon by day, by night and at sunset; the glow round a low sun
+const DAY_ZENITH = new THREE.Color(0x4f8fe2)
+const DAY_HORIZON = new THREE.Color(0x9ccdf6)
+const NIGHT_ZENITH = new THREE.Color(0x020409)
+const NIGHT_HORIZON = new THREE.Color(0x0a1222)
+const DUSK_ZENITH = new THREE.Color(0x34407e)
+const DUSK_HORIZON = new THREE.Color(0xe39a86)
+/** after the sun has gone: the horizon turns violet blue (the glow stays only on the sun's side) */
+const TWILIGHT_HORIZON = new THREE.Color(0x4a3f78)
+const TWILIGHT_ZENITH = new THREE.Color(0x1a1f48)
+/** scratch (no allocation per frame) */
+const duskHorizon = new THREE.Color()
+const duskZenith = new THREE.Color()
+const DUSK_GLOW = new THREE.Color(0xff7b34)
+const DUSK_CORE = new THREE.Color(0xffd27c)
+const DUSK_CLOUD = new THREE.Color(0xffa48a)
+const DUSK_SUN = new THREE.Color(1, 0.62, 0.36)
+const WHITE = new THREE.Color(1, 1, 1)
+
+const domeVertex = /* glsl */ `
+varying vec3 vDir;
+void main() {
+  vDir = position;
+  // on the far plane (depth 1): drawn after the land, only where no land is (the depth test skips the rest)
+  gl_Position = (projectionMatrix * modelViewMatrix * vec4(position, 1.0)).xyww;
+}`
+const domeFragment = /* glsl */ `
+uniform vec3 uZenith;
+uniform vec3 uHorizon;
+uniform vec3 uBelow;
+uniform vec3 uGlow;
+uniform vec3 uCore;
+uniform vec3 uSunDir;
+uniform float uGlowAmt;
+varying vec3 vDir;
+void main() {
+  vec3 d = normalize(vDir);
+  // horizon to the top: most of the change low down
+  vec3 col = mix(uHorizon, uZenith, sqrt(clamp(d.y, 0.0, 1.0)));
+  // a low sun: a wide warm glow along the horizon on its side, a bright core round it
+  float s = max(dot(d, uSunDir), 0.0);
+  float band = 1.0 - smoothstep(0.0, 0.5, abs(d.y));
+  float s2 = s * s;
+  float s8 = s2 * s2;
+  s8 *= s8;
+  float wide = s2 * s * (0.3 + 0.7 * band);
+  float core = s8 * s8 * s8;
+  col = mix(col, uGlow, clamp(wide * uGlowAmt, 0.0, 1.0));
+  col = mix(col, uCore, clamp(core * uGlowAmt, 0.0, 1.0));
+  // below the horizon: the fog's colour (what the land fades into)
+  col = mix(col, uBelow, smoothstep(0.0, -0.06, d.y));
+  gl_FragColor = vec4(col, 1.0);
+}`
 
 const CLOUD_CELL = 12
 const CLOUD_RANGE = 20 // cells each way
@@ -72,11 +130,29 @@ export default class Sky {
 
     const sunMat = new THREE.MeshBasicMaterial({ map: squareTexture('#fffbe0', '#ffe27a', false), transparent: true, fog: false, depthWrite: false })
     const moonMat = new THREE.MeshBasicMaterial({ map: squareTexture('#e6ebf5', '#b9c2d6', true), transparent: true, fog: false, depthWrite: false })
+    this.sunMaterial = sunMat
     this.sun = new THREE.Mesh(new THREE.PlaneGeometry(70, 70), sunMat)
     this.moon = new THREE.Mesh(new THREE.PlaneGeometry(50, 50), moonMat)
     this.sun.renderOrder = -2
     this.moon.renderOrder = -2
     scene.add(this.sun, this.moon)
+
+    // the sky dome: opaque, on the far plane, drawn after the other opaque things (the land) and before
+    // the transparent ones (sun, moon, stars, clouds, water), which still show in front of it
+    this.domeUniforms = {
+      uZenith: { value: new THREE.Color().copy(DAY_ZENITH) },
+      uHorizon: { value: new THREE.Color().copy(DAY_HORIZON) },
+      uBelow: { value: new THREE.Color().copy(DAY_HORIZON) },
+      uGlow: { value: new THREE.Color().copy(DUSK_GLOW) },
+      uCore: { value: new THREE.Color().copy(DUSK_CORE) },
+      uSunDir: { value: new THREE.Vector3(1, 0, 0) },
+      uGlowAmt: { value: 0 }
+    }
+    const domeMat = new THREE.ShaderMaterial({ uniforms: this.domeUniforms, vertexShader: domeVertex, fragmentShader: domeFragment, side: THREE.BackSide, depthWrite: false, depthTest: true, fog: false })
+    this.dome = new THREE.Mesh(new THREE.SphereGeometry(300, 24, 12), domeMat)
+    this.dome.renderOrder = 1000
+    this.dome.frustumCulled = false
+    scene.add(this.dome)
 
     // stars: fixed points on a sphere that turns with the sky
     const n = 450
@@ -123,7 +199,18 @@ export default class Sky {
   background: THREE.Color
   fog: THREE.Fog
   sun: THREE.Mesh
+  sunMaterial: THREE.MeshBasicMaterial
   moon: THREE.Mesh
+  dome: THREE.Mesh
+  domeUniforms: {
+    uZenith: { value: THREE.Color }
+    uHorizon: { value: THREE.Color }
+    uBelow: { value: THREE.Color }
+    uGlow: { value: THREE.Color }
+    uCore: { value: THREE.Color }
+    uSunDir: { value: THREE.Vector3 }
+    uGlowAmt: { value: number }
+  }
   stars: THREE.Points
   starMaterial: THREE.PointsMaterial
   clouds: THREE.InstancedMesh
@@ -143,10 +230,25 @@ export default class Sky {
     const h = sunHeight(time)
     // warm tint when the sun is near the horizon
     const dusk = mood.drift || mood.cinder ? 0 : Math.max(0, 1 - Math.abs(h) * 4) * (d > 0.02 && d < 0.98 ? 1 : 0.5)
+    // the glow round the sun: from a little before it touches the horizon to a while after it has gone
+    const glow = mood.drift || mood.cinder ? 0 : Math.max(0, 1 - Math.abs(h + 0.04) * 3.2)
 
-    // sky colour
-    this.background.copy(NIGHT_SKY).lerp(DAY_SKY, d)
-    if (dusk > 0) this.background.lerp(SUNSET_SKY, dusk * 0.55)
+    // sky colour: the dome's top and horizon; the background (and the fog) take the horizon,
+    // a little warmer at sunset (the glow side)
+    const u = this.domeUniforms
+    u.uZenith.value.copy(NIGHT_ZENITH).lerp(DAY_ZENITH, d)
+    u.uHorizon.value.copy(NIGHT_HORIZON).lerp(DAY_HORIZON, d)
+    if (dusk > 0) {
+      // peach and violet while the sun is up; violet blue once it has gone (daylight under a half)
+      const up = Math.min(1, Math.max(0, (d - 0.15) / 0.35))
+      duskHorizon.copy(TWILIGHT_HORIZON).lerp(DUSK_HORIZON, up)
+      duskZenith.copy(TWILIGHT_ZENITH).lerp(DUSK_ZENITH, up)
+      u.uZenith.value.lerp(duskZenith, dusk * 0.6)
+      u.uHorizon.value.lerp(duskHorizon, dusk * 0.75)
+    }
+    u.uGlowAmt.value = glow * glow * (3 - 2 * glow)
+    this.background.copy(u.uHorizon.value)
+    if (dusk > 0) this.background.lerp(DUSK_GLOW, dusk * 0.18)
 
     // terrain light
     terrainUniforms.uSky.value = 0.26 + 0.74 * d
@@ -201,6 +303,12 @@ export default class Sky {
       this.fog.near = 1
       this.fog.far = 9
     }
+    // the dome only in open air (under water, in lava, in the Cinderlands, the Drift and Darkness the flat colour)
+    this.dome.visible = eye === 'air' && !mood.cinder && !mood.drift && !mood.dark
+    if (this.dome.visible) {
+      u.uBelow.value.copy(this.fog.color)
+      this.dome.position.copy(this.camera.position)
+    }
 
     // sun, moon, stars follow the camera
     const cam = this.camera.position
@@ -210,6 +318,10 @@ export default class Sky {
     this.moon.position.set(cam.x - dx * 320, cam.y - dy * 320, cam.z)
     this.sun.lookAt(cam)
     this.moon.lookAt(cam)
+    this.domeUniforms.uSunDir.value.set(dx, dy, 0)
+    // a low sun is orange
+    this.sunMaterial.color.copy(WHITE)
+    if (dusk > 0) this.sunMaterial.color.lerp(DUSK_SUN, dusk * 0.9)
     this.sun.visible = eye === 'air' && dy > -0.2 && !mood.cinder && !mood.drift
     this.moon.visible = eye === 'air' && dy < 0.2 && !mood.cinder && !mood.drift
     const starAlpha = mood.drift ? 1 : Math.max(0, 1 - d * 1.4)
@@ -223,7 +335,8 @@ export default class Sky {
     this.clouds.visible = showClouds
     if (showClouds) {
       this.cloudMaterial.color.setScalar(0.1 + 0.9 * d)
-      if (dusk > 0) this.cloudMaterial.color.lerp(SUNSET_SKY, dusk * 0.35)
+      // lit pink and orange from below by a low sun
+      if (dusk > 0) this.cloudMaterial.color.lerp(DUSK_CLOUD, dusk * 0.7)
       this.layoutClouds(time)
       const side = cam.y < CLOUD_Y ? THREE.BackSide : THREE.FrontSide
       if (this.cloudMaterial.side !== side) {

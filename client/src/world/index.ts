@@ -158,6 +158,8 @@ export default class GameWorld {
       this.attack(id, crit)
       const m = this.renderer.smoothed.get(id)
       if (m) {
+        // if this blow kills it, it falls over (the snapshot with the hit often never comes)
+        m.hurtAt = performance.now()
         this.onHitMob?.(m.x, m.y, m.z, crit)
         if (assist) control.faceToward(m.x, m.y + (MOB_DEFS[m.type as keyof typeof MOB_DEFS]?.height ?? 1.6) * 0.6, m.z)
       }
@@ -473,6 +475,8 @@ export default class GameWorld {
 
   /** an item picked up pops; experience chimes (a little higher or lower each time) */
   private pickupSound(item: string) {
+    // the item flies into the player
+    this.renderer.pickedUp(item)
     if (item === XP_ORB) this.control.audio.playEffect('xp', (Math.random() - 0.5) * 700)
     else this.control.audio.playEffect('pop')
   }
@@ -680,7 +684,7 @@ export default class GameWorld {
     let bestCos = 0.906
     for (const [id, m] of this.renderer.smoothed) {
       const def = MOB_DEFS[m.type as keyof typeof MOB_DEFS]
-      if (!def?.hostile) continue
+      if (!def?.hostile || m.dieAt) continue
       const tx = m.x - o.x
       const ty = m.y + def.height * 0.5 - o.y
       const tz = m.z - o.z

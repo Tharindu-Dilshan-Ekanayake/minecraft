@@ -153,6 +153,11 @@ export default class Control {
   air = AIR_MAX
   private drownTimer = 0
   private eyeHeight = EYE_HEIGHT
+  /**
+   * Stepping up onto a slab or a stair lifts the body up to 0.6 at once; the eye follows over about a
+   * tenth of a second instead of jumping (this is how far below the body's eye it still is, eased to 0)
+   */
+  private stepOffset = 0
   private fallStart = 0
   private wasAirborne = false
   private lastTime = performance.now()
@@ -962,12 +967,13 @@ export default class Control {
     b.onGround = false
     this.fallStart = y
     this.wasAirborne = false
+    this.stepOffset = 0
     this.syncCamera()
   }
 
   private syncCamera() {
     const b = this.body
-    this.camera.position.set(b.x, b.y + this.eyeHeight, b.z)
+    this.camera.position.set(b.x, b.y + this.eyeHeight + this.stepOffset, b.z)
   }
 
   private updateBody(dt: number) {
@@ -1085,8 +1091,12 @@ export default class Control {
     }
 
     const x0 = b.x
+    const y0 = b.y
     const z0 = b.z
+    // on the ground and not jumping or climbing: any rise in this move is a step up
+    const grounded = b.onGround && b.vy <= 0
     moveBody(this.terrain, b, dt, sneaking && b.onGround)
+    if (grounded && b.y > y0 + 1e-4 && b.y - y0 <= 0.61) this.stepOffset = Math.max(-1, this.stepOffset - (b.y - y0))
     // footsteps on the block underfoot (quieter when sneaking: none)
     if (b.onGround && !flying && !this.inWater && !sneaking) {
       this.stepDist += Math.hypot(b.x - x0, b.z - z0)
@@ -1132,6 +1142,11 @@ export default class Control {
     // eye height (sneaking lowers the camera)
     const targetEye = sneaking ? SNEAK_EYE : EYE_HEIGHT
     this.eyeHeight += (targetEye - this.eyeHeight) * (1 - Math.exp(-dt * 14))
+    // the eye catches up with a step (a staircase: one smooth climb, not a jolt per stair)
+    if (this.stepOffset !== 0) {
+      this.stepOffset *= Math.exp(-dt * 16)
+      if (this.stepOffset > -1e-3) this.stepOffset = 0
+    }
     this.syncCamera()
   }
 
@@ -1235,6 +1250,7 @@ export default class Control {
       b.vx = b.vy = b.vz = 0
       b.onGround = true
       this.fallStart = b.y
+      this.stepOffset = 0
       this.syncCamera()
       this.camera.getWorldDirection(look)
       const l = Math.hypot(look.x, look.z) || 1

@@ -186,6 +186,24 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
   // ~20 state patches / second
   patchRate = 50
   maxMessagesPerSecond = 60
+  /** errors already logged this minute (onUncaughtException), so a bug repeating every tick cannot flood the log */
+  private errorLog = { at: 0, count: 0 }
+
+  /**
+   * A bug in the game tick, a timer, onLeave or onDispose: Colyseus catches it here instead of letting it
+   * reach the process (which would shut down every world on this server). The room keeps running; the
+   * error is logged (at most 20 a minute, then a count).
+   */
+  onUncaughtException(err: Error, methodName: string) {
+    // a refused create / join (world full, open elsewhere, no seat) is passed on to the player, not a bug
+    if (methodName === 'onCreate' || methodName === 'onAuth' || methodName === 'onJoin') return
+    const now = Date.now()
+    if (now - this.errorLog.at > 60_000) {
+      if (this.errorLog.count > 20) console.error(`[world] ${this.worldId}: ${this.errorLog.count - 20} more errors in the last minute`)
+      this.errorLog = { at: now, count: 0 }
+    }
+    if (++this.errorLog.count <= 20) console.error(`[world] ${this.worldId}: error in ${methodName}:`, err?.stack ?? err)
+  }
 
   state = new WorldState()
   world!: VoxelWorld
@@ -709,7 +727,8 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
     // the player changed their Boxity look (ids only, allowlisted here)
     avatar: (client: Client, msg: AvatarMessage) => {
       const p = this.state.players.get(client.sessionId)
-      if (!p || !msg) return
+      // a broken client may send anything: only an object is an avatar update
+      if (!p || !msg || typeof msg !== 'object') return
       if ('equipped' in msg) p.equipped = sanitizeEquipped(msg.equipped)
       if ('proportions' in msg) p.proportions = sanitizeProportions(msg.proportions)
     },

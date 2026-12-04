@@ -20,7 +20,7 @@ import { EFFECT_REGISTRY, ITEM_REGISTRY, LOOT_REGISTRY, MOB_DATA, rollLoot, type
 import { DAY_LENGTH, EYE_HEIGHT } from './constants.ts'
 import { BIOME_NAMES, biomeAt, villageAt } from './worldgen.ts'
 import { houseSpots } from './villages.ts'
-import { KIND_CODE, SHAPE_KIND } from './shapes.ts'
+import { KIND_CODE, SHAPE_KIND, SHAPE_OPEN } from './shapes.ts'
 import { DRIFT_X0, DRIFT_Z0, crystalSpots, isDrift } from './drift.ts'
 import { RAIL_BASE, RAIL_ENDS, RAIL_RISE, RAIL_SHAPE, isRail, railToward } from './rails.ts'
 import { JOB_OF, PEDDLER_TRADES, hasTraded, loadTown, newTown, restock, saveTown, type Town, type TownSave } from './townsfolk.ts'
@@ -1446,6 +1446,8 @@ export class MobSim {
     const feet = Math.floor(mob.y + 0.01)
     const ground = this.world.groundY(bx, bz, feet + 1) + 1
     if (ground - mob.y > 1.05) return false // wall
+    // fences, walls and closed gates stand 1.5 high (as players find them): not a step up, so pens hold
+    if (ground > mob.y + 0.05 && this.tall(this.world.getBlock(bx, ground - 1, bz))) return false
     if (!knockback && mob.y - ground > 3.5 && !mob.target && !mob.owner) return false // cliff
     if (ground > mob.y + 0.05 && this.world.isSolid(bx, ground + 1, bz)) return false // no headroom
     const standOn = Math.max(feet, ground)
@@ -1455,6 +1457,12 @@ export class MobSim {
     mob.z = nz
     if (ground > mob.y) mob.y = ground
     return true
+  }
+
+  /** a fence, a wall or a closed gate: too high to step onto */
+  private tall(id: number) {
+    const k = SHAPE_KIND[id]
+    return k === KIND_CODE.fence || k === KIND_CODE.wall || (k === KIND_CODE.gate && !SHAPE_OPEN[id])
   }
 
   /** is (x, y, z) in the way? townsfolk open doors (they walk through them) */
