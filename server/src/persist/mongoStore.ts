@@ -51,6 +51,7 @@ type WorldDoc = {
   /** when players last left (at most 10) */
   leaves?: number[]
 }
+type PresenceDoc = { _id: string; at: Date }
 type QueueDoc = { _id: string; w: string; k: string; member: boolean; since: number; seen: number; offerUntil: number }
 const queueEntryOf = (d: QueueDoc): QueueEntry => ({ worldId: d.w, key: d.k, member: d.member, since: d.since, seen: d.seen, offerUntil: d.offerUntil })
 /** w / k: world id and player key, so a player's worlds can be listed */
@@ -81,9 +82,10 @@ const entryOf = (d: Partial<PlayerDoc>): PlayerWorldEntry => ({
 export class MongoStore implements Store {
   readonly kind = 'mongo' as const
 
-  private constructor(client: MongoClient, worlds: Collection<WorldDoc>, chunks: Collection<ChunkDoc>, chests: Collection<ChestDoc>, players: Collection<PlayerDoc>, queue: Collection<QueueDoc>) {
+  private constructor(client: MongoClient, worlds: Collection<WorldDoc>, chunks: Collection<ChunkDoc>, chests: Collection<ChestDoc>, players: Collection<PlayerDoc>, queue: Collection<QueueDoc>, presence: Collection<PresenceDoc>) {
     this.client = client
     this.queue = queue
+    this.presence = presence
     this.counters = client.db(worlds.dbName).collection<CounterDoc>('mc_counters')
     this.worlds = worlds
     this.chunks = chunks
@@ -98,6 +100,7 @@ export class MongoStore implements Store {
   private chests: Collection<ChestDoc>
   private players: Collection<PlayerDoc>
   private queue: Collection<QueueDoc>
+  private presence: Collection<PresenceDoc>
 
   static async connect(uri: string, dbName?: string) {
     const client = new MongoClient(uri, { serverSelectionTimeoutMS: 8000 })
@@ -119,7 +122,10 @@ export class MongoStore implements Store {
     const queue = db.collection<QueueDoc>('mc_queue')
     await queue.createIndex({ w: 1 })
     await queue.createIndex({ k: 1 })
-    return new MongoStore(client, worlds, chunks, chests, players, queue)
+    // who is playing now: one small document per visit, dropped by Mongo itself 10 minutes after the last ping
+    const presence = db.collection<PresenceDoc>('mc_presence')
+    await presence.createIndex({ at: 1 }, { expireAfterSeconds: 600 })
+    return new MongoStore(client, worlds, chunks, chests, players, queue, presence)
   }
 
   async tryClaim(worldId: string, owner: string, leaseMs: number) {
@@ -368,6 +374,14 @@ export class MongoStore implements Store {
     ])
     for await (const r of rows) out.set(r._id, r.n)
     return out
+  }
+
+  async playPing(id: string, now: number) {
+    await this.presence.updateOne({ _id: id }, { $set: { at: new Date(now) } }, { upsert: true })
+  }
+
+  async playersSince(since: number) {
+    return this.presence.countDocuments({ at: { $gte: new Date(since) } })
   }
 
   async close() {
