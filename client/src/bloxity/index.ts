@@ -16,6 +16,13 @@ import { loadEmotes } from './avatar'
 /** Game id this game is registered under on bloxity.io (same as the hosting id). */
 export const GAME_SLUG = 'minebuild'
 /**
+ * Ads, for now OFF (set true to bring them back): no banners on any screen (every screen is declared
+ * `show: false` and the game never asks for an ad screen), and the game's own death screen (no ad
+ * countdown before Respawn). Ad breaks the Boxity portal starts by itself are not the game's to stop;
+ * the game still pauses and mutes for them.
+ */
+export const ADS_ENABLED = false
+/**
  * Boxity hosting id of the game server (<id>.host.bloxity.io). Empty means
  * "not hosted on Boxity": the client then connects to a local dev server.
  * The game socket never goes to host.bloxity.io (the matchmaker hands out
@@ -115,18 +122,27 @@ class Boxity {
       })
     )
 
-    // every screen the game has; gameplay banners stay OFF (default)
-    sdk.ads.declareScreens({
-      menu: {
-        slots: [
-          { position: 'middle-left', sizes: ['300x600', '160x600'] },
-          { position: 'middle-right', sizes: ['300x600', '160x600'] },
-          { position: 'bottom-center', sizes: ['728x90', '320x50'] }
-        ]
-      },
-      panel: {},
-      gameplay: {}
-    })
+    // every screen the game has; gameplay banners stay OFF (default). Ads off: no banners anywhere
+    if (ADS_ENABLED)
+      sdk.ads.declareScreens({
+        menu: {
+          slots: [
+            { position: 'middle-left', sizes: ['300x600', '160x600'] },
+            { position: 'middle-right', sizes: ['300x600', '160x600'] },
+            { position: 'bottom-center', sizes: ['728x90', '320x50'] }
+          ]
+        },
+        panel: {},
+        gameplay: {}
+      })
+    else {
+      sdk.ads.declareScreens({ menu: { show: false }, lobby: { show: false }, results: { show: false }, panel: { show: false }, gameplay: { show: false } })
+      try {
+        sdk.ads.hideScreen()
+      } catch {
+        /* ignore */
+      }
+    }
 
     // settings: registering a listener also shows the control in the portal menu
     for (const key of SETTING_KEYS) {
@@ -294,7 +310,7 @@ class Boxity {
 
   /** Report an opened screen; Boxity places banners around it. */
   screen(type: ScreenType) {
-    if (!this.sdk) return
+    if (!this.sdk || !ADS_ENABLED) return
     try {
       this.screenHandle = this.sdk.ads.screen(type)
     } catch (e) {
