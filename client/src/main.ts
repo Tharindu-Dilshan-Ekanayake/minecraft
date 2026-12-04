@@ -413,12 +413,14 @@ let lastFrame = performance.now()
     loadingEnded = true
     performance.mark('mb:frame')
     // the icons and creature models nobody has shown yet: built in idle moments once the title has settled
+    // in the menus (title, pause); in play only when a frame leaves plenty of idle time (a fast
+    // computer): one model or a few icons take longer than a frame on a slow phone
+    const mayWarm = (idle?: IdleDeadline) => !ui.playing || ui.menuOpen || (!!idle && !idle.didTimeout && idle.timeRemaining() >= 10)
+    // the creature models start soon: a player who taps Multiplayer within a few seconds would otherwise
+    // meet all 39 being built at once when the world opens (about 0.9 s on a slow phone)
+    setTimeout(() => world.renderer.warmModels(mayWarm), 600)
     setTimeout(() => {
-      // in the menus (title, pause); in play only when a frame leaves plenty of idle time (a fast
-      // computer): one model or a few icons take longer than a frame on a slow phone
-      const mayWarm = (idle?: IdleDeadline) => !ui.playing || ui.menuOpen || (!!idle && !idle.didTimeout && idle.timeRemaining() >= 10)
       warmIcons(mayWarm)
-      world.renderer.warmModels(mayWarm)
       preloadMultiplayer()
     }, 3000)
     boxity.loadingEnd()
