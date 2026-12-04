@@ -133,8 +133,21 @@ body.title-photo .menu.start::after {
   box-shadow: 0 0 0 2px #fff, 0 6px 0 2px rgba(0, 0, 0, 0.3), 0 0 22px rgba(140, 255, 120, 0.35);
 }
 .menu.start .button:active { transform: translateY(1px); }
-.menu.start #play { font-size: 1.35rem; padding: 13px 10px; }
+/* Multiplayer is the first and the biggest button: wider, taller, bigger letters, and green so it draws the eye */
+.menu.start #multiplayer {
+  width: min(360px, 88vw);
+  font-size: 1.7rem;
+  padding: 20px 10px;
+  background:
+    repeating-conic-gradient(rgba(255, 255, 255, 0.05) 0 25%, transparent 0 50%) 0 0 / 6px 6px,
+    linear-gradient(#5fc23f, #3e8f2a);
+  border-color: #9be87c #24581a #24581a #9be87c;
+  box-shadow: 0 0 0 2px #111, 0 4px 0 2px rgba(0, 0, 0, 0.35), 0 0 18px rgba(140, 255, 120, 0.3);
+  text-shadow: 2px 2px 0 #1d4a14;
+}
+.menu.start #multiplayer:hover { filter: brightness(1.12); }
 @media (max-height: 520px) {
+  .menu.start #multiplayer { font-size: 1.3rem; padding: 10px 8px; }
   .title-logo { margin: -18vh 0 2vh; }
   .logo { font-size: clamp(32px, 7vw, 64px); }
   .tagline { margin-top: 8px; }
@@ -2748,7 +2761,7 @@ body.mobile:not(.portrait):not(.realm-cinder):not(.realm-drift):has(.minimap:not
   }
   .menu.start .tagline { margin-top: 6px; padding: 3px 12px; font-size: 12px; }
   .menu.start .button { padding: 5px 6px; margin-bottom: 7px; font-size: 1rem; }
-  .menu.start #play { padding: 8px 10px; font-size: 1.15rem; }
+  .menu.start #multiplayer { padding: 13px 10px; font-size: 1.4rem; }
   .menu.start .menu-row .button { margin-bottom: 0; }
   .menu-foot { bottom: calc(6px + var(--safe-b)); font-size: 11px; }
   /* the name badge: smaller, in the corner, clear of the logo */
