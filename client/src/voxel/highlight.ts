@@ -1,23 +1,27 @@
 /**
  * Block selection outline + mining crack overlay (2 draw calls at most).
  * The outline and the cracks fit the block's own shape (a slab, a torch, a lantern on its stand), not
- * always the whole cell. Crack lines branch out from near the middle and grow with each stage; they
- * swell a little with each dig. When the block breaks it is simply gone (its pieces are the
- * particles'). The crack stages are drawn procedurally (no texture files).
+ * always the whole cell: the cracks lie on the faces of the block's own boxes (a stair's two steps, never
+ * the empty corner of its cell; plants and torches show none, they break at once). Crack lines branch out
+ * from near the middle, a pixel clear of the edges, and grow with each stage while the face darkens a
+ * little; each dig makes them flash darker for a moment. When the block breaks it is simply gone (its
+ * pieces are the particles'). The crack stages are drawn procedurally (no texture files).
  */
 import * as THREE from 'three'
 import { COLLIDE_TOP, RENDER, RENDER_CROP, RENDER_CROSS, RENDER_LOW, RENDER_SHAPE, RENDER_TORCH } from '../../../server/src/sim/blocks.ts'
 import { SHAPE_KIND, shapeBoxes } from '../../../server/src/sim/shapes.ts'
 
 const STAGES = 10
-/** a dig's pulse: how much the cracks swell, and how fast it settles (s) */
-const PULSE = 0.035
-const PULSE_TIME = 0.14
+/** a dig's flash: how much darker the cracks get, and how fast it settles (s) */
+const OPACITY = 0.8
+const FLASH = 0.2
+const FLASH_TIME = 0.14
 
 /**
  * the crack stages: crack lines branch out from near the middle of the face (deterministic) and grow
- * longer with each stage, more branches joining; a dark line with a faint light edge so it reads on
- * dark and light blocks alike
+ * longer with each stage, more branches joining. Dark lines (side branches a little fainter; the main ones
+ * with a faint light edge below, so they read on dark stone too) over a face that darkens with the stages. They stay a pixel inside the face: nothing reaches the block's edges
+ * (or the next stage's rows of the strip)
  */
 const crackCanvas = () => {
   const c = document.createElement('canvas')
@@ -30,9 +34,9 @@ const crackCanvas = () => {
     return s / 0x7fffffff
   }
   // each path: the pixels it walks through, and the stage it starts growing at
-  type Path = { px: [number, number][]; from: number }
+  type Path = { px: [number, number][]; from: number; branch: boolean }
   const paths: Path[] = []
-  const walk = (x: number, y: number, a: number, len: number, from: number) => {
+  const walk = (x: number, y: number, a: number, len: number, from: number, branch: boolean) => {
     const px: [number, number][] = []
     let fx = x + 0.5
     let fy = y + 0.5
@@ -42,64 +46,79 @@ const crackCanvas = () => {
       fy += Math.sin(a)
       const ix = Math.floor(fx)
       const iy = Math.floor(fy)
-      if (ix < 0 || iy < 0 || ix > 15 || iy > 15) break
+      if (ix < 1 || iy < 1 || ix > 14 || iy > 14) break
       px.push([ix, iy])
       // a branch now and then, starting a little later
-      if (k > 1 && rnd() < 0.16 && paths.length < 22) walk(ix, iy, a + (rnd() < 0.5 ? 1 : -1) * (0.6 + rnd() * 0.6), 2 + Math.floor(rnd() * 5), from + 2 + Math.floor(rnd() * 3))
+      if (k > 1 && rnd() < 0.16 && paths.length < 22) walk(ix, iy, a + (rnd() < 0.5 ? 1 : -1) * (0.6 + rnd() * 0.6), 2 + Math.floor(rnd() * 5), from + 2 + Math.floor(rnd() * 3), true)
     }
-    paths.push({ px, from })
+    paths.push({ px, from, branch })
   }
   const cx = 7 + Math.floor(rnd() * 2)
   const cy = 7 + Math.floor(rnd() * 2)
   const arms = 5
-  for (let i = 0; i < arms; i++) walk(cx, cy, (i / arms) * Math.PI * 2 + rnd() * 0.8, 6 + Math.floor(rnd() * 5), i % 2)
+  for (let i = 0; i < arms; i++) walk(cx, cy, (i / arms) * Math.PI * 2 + rnd() * 0.8, 6 + Math.floor(rnd() * 5), i % 2, false)
   for (let stage = 0; stage < STAGES; stage++) {
     const y0 = stage * 16
+    // 2: a main crack, 1: a side branch
     const on = new Uint8Array(256)
     for (const p of paths) {
       // how far along this path has cracked by this stage
       const grown = (stage - p.from + 1) / (STAGES - p.from)
       const n = Math.ceil(Math.max(0, Math.min(1, grown)) * p.px.length)
-      for (let k = 0; k < n; k++) on[p.px[k][1] * 16 + p.px[k][0]] = 1
+      for (let k = 0; k < n; k++) {
+        const i = p.px[k][1] * 16 + p.px[k][0]
+        on[i] = Math.max(on[i], p.branch ? 1 : 2)
+      }
     }
-    on[cy * 16 + cx] = 1
+    on[cy * 16 + cx] = 2
+    // the face darkens as it nears breaking (inside the same margin)
+    g.fillStyle = `rgba(0,0,0,${(0.025 * stage).toFixed(3)})`
+    g.fillRect(1, y0 + 1, 14, 14)
+    g.fillStyle = 'rgba(255,255,255,0.18)'
+    for (let i = 0; i < 256; i++) if (on[i] === 2 && i < 224 && !on[i + 16]) g.fillRect(i & 15, y0 + (i >> 4) + 1, 1, 1)
     for (let i = 0; i < 256; i++) {
       if (!on[i]) continue
-      const x = i & 15
-      const y = i >> 4
-      // the light edge below / right of the crack (where no crack is)
-      g.fillStyle = 'rgba(255,255,255,0.16)'
-      if (x < 15 && !on[i + 1]) g.fillRect(x + 1, y0 + y, 1, 1)
-      if (y < 15 && !on[i + 16]) g.fillRect(x, y0 + y + 1, 1, 1)
+      g.fillStyle = on[i] === 2 ? 'rgba(18,14,10,0.85)' : 'rgba(18,14,10,0.55)'
+      g.fillRect(i & 15, y0 + (i >> 4), 1, 1)
     }
-    g.fillStyle = 'rgba(16,13,10,0.72)'
-    for (let i = 0; i < 256; i++) if (on[i]) g.fillRect(i & 15, y0 + (i >> 4), 1, 1)
   }
   return c
 }
 
-/** the part of its cell a block shows (x0 y0 z0 x1 y1 z1, 0..1): its shape's boxes, a plant's, a torch's */
-const boundsOf = (id: number, x: number, y: number, z: number, get: (x: number, y: number, z: number) => number, out: number[]) => {
+/** the most boxes the cracks follow (a shape with more gets the first ones) */
+const MAX_BOXES = 8
+/** a box face: its two in-face directions u, v (u x v points out) and the outward normal n */
+const FACES = [
+  [0, 0, -1, 0, 1, 0, 1, 0, 0],
+  [0, 0, 1, 0, 1, 0, -1, 0, 0],
+  [1, 0, 0, 0, 0, -1, 0, 1, 0],
+  [1, 0, 0, 0, 0, 1, 0, -1, 0],
+  [1, 0, 0, 0, 1, 0, 0, 0, 1],
+  [-1, 0, 0, 0, 1, 0, 0, 0, -1]
+]
+const CORNERS = [0, 0, 1, 0, 1, 1, 0, 1]
+const scratchBoxes: number[] = []
+
+/**
+ * the boxes a block shows in its cell (x0 y0 z0 x1 y1 z1 each, 0..1) into `out`, and whether it gets
+ * cracks: a shape's own boxes, a low block's slab, a full cube; a plant's / torch's box (outline only)
+ */
+const boxesOf = (id: number, x: number, y: number, z: number, get: (x: number, y: number, z: number) => number, out: number[]) => {
   const r = RENDER[id]
   out.length = 0
   if (r === RENDER_SHAPE || SHAPE_KIND[id]) {
-    const boxes: number[] = []
-    shapeBoxes(id, x, y, z, get, false, boxes)
-    if (boxes.length) {
-      out.push(1, 1, 1, 0, 0, 0)
-      for (let k = 0; k < boxes.length; k += 6)
-        for (let a = 0; a < 3; a++) {
-          out[a] = Math.min(out[a], boxes[k + a] / 16)
-          out[a + 3] = Math.max(out[a + 3], boxes[k + a + 3] / 16)
-        }
-      return out
+    scratchBoxes.length = 0
+    shapeBoxes(id, x, y, z, get, false, scratchBoxes)
+    if (scratchBoxes.length) {
+      for (const v of scratchBoxes) out.push(v / 16)
+      return true
     }
   }
   if (r === RENDER_CROSS || r === RENDER_CROP) out.push(0.125, 0, 0.125, 0.875, 0.8, 0.875)
   else if (r === RENDER_TORCH) out.push(0.375, 0, 0.375, 0.625, 0.65, 0.625)
   else if (r === RENDER_LOW) out.push(0, 0, 0, 1, Math.max(0.0625, COLLIDE_TOP[id] || 0.5625), 1)
   else out.push(0, 0, 0, 1, 1, 1)
-  return out
+  return r !== RENDER_CROSS && r !== RENDER_CROP && r !== RENDER_TORCH
 }
 
 export default class BlockHighlight {
@@ -125,20 +144,29 @@ export default class BlockHighlight {
     tex.flipY = false
     tex.repeat.set(1, 1 / STAGES)
     this.crackTexture = tex
+    // the faces of up to MAX_BOXES boxes, written when the target changes (no new buffers)
+    const g = new THREE.BufferGeometry()
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(MAX_BOXES * 24 * 3), 3))
+    g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(MAX_BOXES * 24 * 2), 2))
+    const index = new Uint16Array(MAX_BOXES * 36)
+    for (let q = 0; q < MAX_BOXES * 6; q++) index.set([q * 4, q * 4 + 1, q * 4 + 2, q * 4, q * 4 + 2, q * 4 + 3], q * 6)
+    g.setIndex(new THREE.BufferAttribute(index, 1))
     this.crack = new THREE.Mesh(
-      new THREE.BoxGeometry(1, 1, 1),
+      g,
       new THREE.MeshBasicMaterial({
         map: tex,
         transparent: true,
-        opacity: 0.8,
+        opacity: OPACITY,
         depthWrite: false,
+        // drawn on the block's own faces, pulled towards the camera in depth only (no bigger box)
         polygonOffset: true,
-        polygonOffsetFactor: -1,
-        polygonOffsetUnits: -1
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -4
       })
     )
     this.crack.visible = false
     this.crack.matrixAutoUpdate = false
+    this.crack.frustumCulled = false
     scene.add(this.crack)
   }
 
@@ -146,7 +174,9 @@ export default class BlockHighlight {
   crack: THREE.Mesh
   crackTexture: THREE.CanvasTexture
   private key = ''
-  private bounds: number[] = [0, 0, 0, 1, 1, 1]
+  private boxes: number[] = []
+  /** the target block gets cracks (not a plant or a torch) */
+  private cracks = true
   private pulseAt = -1e9
 
   /** show the outline around block (x, y, z), or hide it (its bounds are worked out when it changes) */
@@ -161,24 +191,73 @@ export default class BlockHighlight {
     const key = `${x},${y},${z},${id}`
     if (key === this.key) return
     this.key = key
-    const b = boundsOf(id, x, y, z, this.get, this.bounds)
+    const boxes = this.boxes
+    this.cracks = boxesOf(id, x, y, z, this.get, boxes)
+    // the outline goes round all of them
+    let x0 = 1, y0 = 1, z0 = 1, x1 = 0, y1 = 0, z1 = 0
+    for (let k = 0; k < boxes.length; k += 6) {
+      x0 = Math.min(x0, boxes[k]); y0 = Math.min(y0, boxes[k + 1]); z0 = Math.min(z0, boxes[k + 2])
+      x1 = Math.max(x1, boxes[k + 3]); y1 = Math.max(y1, boxes[k + 4]); z1 = Math.max(z1, boxes[k + 5])
+    }
     const e = 0.002
-    this.outline.position.set(x + b[0] - e, y + b[1] - e, z + b[2] - e)
-    this.outline.scale.set(b[3] - b[0] + 2 * e, b[4] - b[1] + 2 * e, b[5] - b[2] + 2 * e)
+    this.outline.position.set(x + x0 - e, y + y0 - e, z + z0 - e)
+    this.outline.scale.set(x1 - x0 + 2 * e, y1 - y0 + 2 * e, z1 - z0 + 2 * e)
     this.outline.updateMatrix()
-    this.crack.position.set(x + (b[0] + b[3]) / 2, y + (b[1] + b[4]) / 2, z + (b[2] + b[5]) / 2)
-    this.crack.scale.set(b[3] - b[0] + 0.004, b[4] - b[1] + 0.004, b[5] - b[2] + 0.004)
+    this.crack.position.set(x, y, z)
     this.crack.updateMatrix()
+    if (this.cracks) this.writeCracks()
   }
 
-  /** a dig: the cracks swell a little and settle */
+  /** the cracks' faces: every face of every box, the strip's picture laid on as if on the whole cell */
+  private writeCracks() {
+    const g = this.crack.geometry
+    const pos = g.attributes.position as THREE.BufferAttribute
+    const uv = g.attributes.uv as THREE.BufferAttribute
+    const P = pos.array as Float32Array
+    const T = uv.array as Float32Array
+    const n = Math.min(MAX_BOXES, this.boxes.length / 6)
+    let p = 0
+    let t = 0
+    for (let k = 0; k < n; k++) {
+      const lo = k * 6
+      for (const f of FACES) {
+        for (let c = 0; c < 8; c += 2) {
+          const a = CORNERS[c]
+          const b = CORNERS[c + 1]
+          let tu = 0
+          let tv = 0
+          for (let ax = 0; ax < 3; ax++) {
+            const min = this.boxes[lo + ax]
+            const max = this.boxes[lo + 3 + ax]
+            let v: number
+            if (f[6 + ax]) v = f[6 + ax] > 0 ? max : min
+            else if (f[ax]) {
+              v = f[ax] > 0 ? min + (max - min) * a : max - (max - min) * a
+              tu = f[ax] > 0 ? v : 1 - v
+            } else {
+              v = f[3 + ax] > 0 ? min + (max - min) * b : max - (max - min) * b
+              tv = f[3 + ax] > 0 ? 1 - v : v
+            }
+            P[p++] = v
+          }
+          T[t++] = tu
+          T[t++] = tv
+        }
+      }
+    }
+    pos.needsUpdate = true
+    uv.needsUpdate = true
+    g.setDrawRange(0, n * 36)
+  }
+
+  /** a dig: the cracks flash darker and settle */
   pulse() {
     this.pulseAt = performance.now()
   }
 
   /** mining progress 0..1 (0 hides the cracks) */
   setProgress(p: number) {
-    if (p <= 0 || !this.outline.visible) {
+    if (p <= 0 || !this.outline.visible || !this.cracks) {
       this.crack.visible = false
       return
     }
@@ -186,9 +265,7 @@ export default class BlockHighlight {
     this.crackTexture.offset.y = stage / STAGES
     this.crack.visible = true
     const since = (performance.now() - this.pulseAt) / 1000
-    const k = since < PULSE_TIME ? 1 + PULSE * Math.sin((since / PULSE_TIME) * Math.PI) : 1
-    const b = this.bounds
-    this.crack.scale.set((b[3] - b[0] + 0.004) * k, (b[4] - b[1] + 0.004) * k, (b[5] - b[2] + 0.004) * k)
-    this.crack.updateMatrix()
+    const mat = this.crack.material as THREE.MeshBasicMaterial
+    mat.opacity = since < FLASH_TIME ? OPACITY + FLASH * Math.sin((since / FLASH_TIME) * Math.PI) : OPACITY
   }
 }
