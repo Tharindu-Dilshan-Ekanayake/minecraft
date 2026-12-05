@@ -280,6 +280,8 @@ const _wq = new THREE.Quaternion()
 const _one = new THREE.Vector3(1, 1, 1)
 const _q3 = new THREE.Quaternion()
 const _s = new THREE.Vector3()
+const _top = new THREE.Box3()
+const _s2 = new THREE.Vector3()
 const _poseEul = new THREE.Euler(0, 0, 0, 'XYZ')
 const _dx = new THREE.Vector3()
 const PART_MESH_NAMES: Record<string, string> = {
@@ -298,6 +300,85 @@ const PART_SLOT: Record<string, { dir: string; suffix: string; field: string }> 
   leg_R: { dir: 'legs', suffix: '_R', field: 'legRId' },
   torso: { dir: 'torso', suffix: '', field: 'torsoId' }
 }
+// ------------------------------------------------------------ one draw per texture
+
+/** layer 0 off: an original part the merged mesh draws instead (its own `visible` stays the owner's) */
+const MERGED_AWAY = 1 << 30
+
+type Part = THREE.SkinnedMesh & { material: THREE.Material }
+
+/** parts drawn alike: the same kind of material with the same texture and settings (each part has its own copy) */
+const looksKey = (m: THREE.Material) => {
+  const map = (m as THREE.MeshLambertMaterial).map
+  return m.type + ':' + (map ? map.id : 0) + ':' + m.alphaTest + ':' + m.side + ':' + m.transparent + ':' + ((m as THREE.MeshLambertMaterial).color?.getHex() ?? 0)
+}
+
+/** the parts' shapes (rest pose) in one geometry: position, normal, uv, skin indices and weights */
+const mergeParts = (parts: Part[]) => {
+  let verts = 0
+  let idx = 0
+  for (const p of parts) {
+    const g = p.geometry
+    verts += g.getAttribute('position').count
+    idx += g.index ? g.index.count : g.getAttribute('position').count
+  }
+  const pos = new Float32Array(verts * 3)
+  const nor = new Float32Array(verts * 3)
+  const uv = new Float32Array(verts * 2)
+  const si = new Uint16Array(verts * 4)
+  const sw = new Float32Array(verts * 4)
+  const index = verts > 65535 ? new Uint32Array(idx) : new Uint16Array(idx)
+  let v0 = 0
+  let i0 = 0
+  for (const p of parts) {
+    const g = p.geometry
+    const P = g.getAttribute('position')
+    const N = g.getAttribute('normal')
+    const U = g.getAttribute('uv')
+    const SI = g.getAttribute('skinIndex')
+    const SW = g.getAttribute('skinWeight')
+    for (let i = 0; i < P.count; i++) {
+      const v = v0 + i
+      pos[v * 3] = P.getX(i)
+      pos[v * 3 + 1] = P.getY(i)
+      pos[v * 3 + 2] = P.getZ(i)
+      nor[v * 3] = N.getX(i)
+      nor[v * 3 + 1] = N.getY(i)
+      nor[v * 3 + 2] = N.getZ(i)
+      uv[v * 2] = U.getX(i)
+      uv[v * 2 + 1] = U.getY(i)
+      si[v * 4] = SI.getX(i)
+      si[v * 4 + 1] = SI.getY(i)
+      si[v * 4 + 2] = SI.getZ(i)
+      si[v * 4 + 3] = SI.getW(i)
+      sw[v * 4] = SW.getX(i)
+      sw[v * 4 + 1] = SW.getY(i)
+      sw[v * 4 + 2] = SW.getZ(i)
+      sw[v * 4 + 3] = SW.getW(i)
+    }
+    if (g.index) for (let k = 0; k < g.index.count; k++) index[i0 + k] = g.index.getX(k) + v0
+    else for (let k = 0; k < P.count; k++) index[i0 + k] = v0 + k
+    i0 += g.index ? g.index.count : P.count
+    v0 += P.count
+  }
+  const out = new THREE.BufferGeometry()
+  out.setAttribute('position', new THREE.BufferAttribute(pos, 3))
+  out.setAttribute('normal', new THREE.BufferAttribute(nor, 3))
+  out.setAttribute('uv', new THREE.BufferAttribute(uv, 2))
+  out.setAttribute('skinIndex', new THREE.BufferAttribute(si, 4))
+  out.setAttribute('skinWeight', new THREE.BufferAttribute(sw, 4))
+  out.setIndex(new THREE.BufferAttribute(index, 1))
+  return out
+}
+
+/** a part that can join a merge: one material, the attributes a merge copies, no morphs */
+const mergeable = (o: THREE.Object3D): o is Part => {
+  const m = o as THREE.SkinnedMesh
+  if (!m.isSkinnedMesh || Array.isArray(m.material) || !m.visible) return false
+  const g = m.geometry
+  return !!(g.getAttribute('position') && g.getAttribute('normal') && g.getAttribute('uv') && g.getAttribute('skinIndex') && g.getAttribute('skinWeight')) && !g.morphAttributes.position
+}
+
 const ABOVE_SPINE = new Set([
   'Spine2', 'ArmL_Offset', 'ArmL1', 'ArmL2', 'ArmR_Offset', 'ArmR1', 'ArmR2', 'Neck_Offset', 'Neck1'
 ])
@@ -336,6 +417,16 @@ export class RemoteAvatar {
   private character: LegionCharacter | null = null
   /** set while an emote is playing so the owner can stop it on movement */
   emoteId = ''
+  /** how far above the feet the top of the avatar is (head, hair, hat; blocks), 0 until measured */
+  headTop = 0
+  private topAt = -1e9
+  /** the head bone's scale at rest, relative to the rig (a bigger head now = a taller top) */
+  private neckRest = 1
+  /** the body parts drawn as one mesh per texture (an avatar is 6+ parts: 6+ draw calls otherwise) */
+  private merged: THREE.SkinnedMesh[] = []
+  private mergedFrom: Part[] = []
+  private mergeKey = ''
+  private mergeAt = 0
 
   // ---- animation (walk, swing, sneak, look, items in the hands)
   /** each posed bone's parent turn at rest (model space), and its inverse */
@@ -359,6 +450,30 @@ export class RemoteAvatar {
     root.add(this.holder)
   }
 
+  /**
+   * The top of the avatar above its feet, measured about once a second (avatars differ: tall bodies,
+   * big heads, spiky hair, hats, custom characters), so a name tag can sit above it. The meshes' rest
+   * shapes give the box; a head made bigger through its bone (headScale) is allowed for on top.
+   */
+  measureTop(now: number) {
+    if (!this.model || now - this.topAt < 1000) return this.headTop
+    this.topAt = now
+    _top.setFromObject(this.holder)
+    if (_top.isEmpty() || !Number.isFinite(_top.max.y)) return this.headTop
+    const feet = this.root.getWorldPosition(_p).y
+    let top = _top.max.y - feet
+    // a head made bigger through its bone (any dressing path): the mesh box is its rest size
+    const neck = this.bones.get('Neck1')
+    const hs = neck ? neck.getWorldScale(_s).y / this.holder.getWorldScale(_s2).y / this.neckRest : 1
+    if (neck && hs > 1.02) {
+      const n = neck.getWorldPosition(_p).y - feet
+      if (top > n) top = n + (top - n) * hs
+    }
+    // a sane range (a broken model must not throw the tag across the sky)
+    this.headTop = Math.max(1, Math.min(4, top))
+    return this.headTop
+  }
+
   /** Apply a (possibly new) look. Safe to call often; no-op when unchanged. */
   setLook(equipped: LegionEquipped, proportions: Partial<LegionProportions>) {
     const next: Look = { equipped: { ...equipped }, proportions: { ...proportions } }
@@ -368,6 +483,8 @@ export class RemoteAvatar {
       JSON.stringify(this.look.proportions) === JSON.stringify(next.proportions)
     this.look = next
     if (same) return
+    // a new look: measure the top again soon (once the parts are on)
+    this.topAt = -1e9
     void this.apply(next, ++this.revision)
   }
 
@@ -821,6 +938,10 @@ export class RemoteAvatar {
   /** Called every frame by RemotePlayers. `moving` stops a running emote. */
   update(now: number, moving: boolean) {
     if (!this.model) return
+    if (now - this.mergeAt > 500) {
+      this.mergeAt = now
+      this.remerge()
+    }
     if (this.emote) {
       if (moving && this.emote.clip) {
         this.emote.stop()
@@ -919,6 +1040,8 @@ export class RemoteAvatar {
       bone.add(g)
       return g
     }
+    const neck = this.bones.get('Neck1')
+    this.neckRest = neck ? neck.getWorldScale(_s).y / this.holder.getWorldScale(_s2).y || 1 : 1
     this.fistR = fist('ArmR1')
     this.fistL = fist('ArmL1')
   }
@@ -1050,7 +1173,65 @@ export class RemoteAvatar {
 
   // ------------------------------------------------------------ teardown
 
+  /**
+   * Draw the body parts that share a texture, a skeleton and a place as ONE skinned mesh (the parts
+   * stay, out of the camera's layer, for whoever dresses them: the Boxity SDK or the manual path).
+   * Checked twice a second; rebuilt only when a part, its shape, material or visibility changed.
+   */
+  private remerge() {
+    const model = this.model
+    if (!model) return
+    const parts: Part[] = []
+    model.traverse(o => {
+      if (mergeable(o) && !this.merged.includes(o)) parts.push(o)
+    })
+    let key = ''
+    for (const p of parts) key += p.id + ':' + p.geometry.id + ':' + looksKey(p.material) + ':' + p.skeleton.uuid + ':' + (p.parent?.id ?? 0) + ';'
+    if (key === this.mergeKey) return
+    this.mergeKey = key
+    this.unmerge()
+    // groups: same look, skeleton, parent, bind matrix and place
+    const groups = new Map<string, Part[]>()
+    for (const p of parts) {
+      const k = looksKey(p.material) + '|' + p.skeleton.uuid + '|' + (p.parent?.id ?? 0) + '|' + p.bindMatrix.elements.map(e => e.toFixed(4)).join(',') + '|' + p.matrix.elements.map(e => e.toFixed(4)).join(',')
+      const g = groups.get(k)
+      if (g) g.push(p)
+      else groups.set(k, [p])
+    }
+    for (const g of groups.values()) {
+      const first = g[0]
+      const parent = first.parent
+      if (g.length < 2 || !parent) continue
+      const mesh = new THREE.SkinnedMesh(mergeParts(g), first.material)
+      mesh.name = 'merged-parts'
+      mesh.frustumCulled = false
+      mesh.position.copy(first.position)
+      mesh.quaternion.copy(first.quaternion)
+      mesh.scale.copy(first.scale)
+      mesh.bindMode = first.bindMode
+      parent.add(mesh)
+      mesh.bind(first.skeleton, first.bindMatrix)
+      for (const p of g) {
+        p.layers.mask = MERGED_AWAY
+        this.mergedFrom.push(p)
+      }
+      this.merged.push(mesh)
+    }
+  }
+
+  private unmerge() {
+    for (const m of this.merged) {
+      m.parent?.remove(m)
+      m.geometry.dispose()
+    }
+    for (const p of this.mergedFrom) p.layers.set(0)
+    this.merged = []
+    this.mergedFrom = []
+  }
+
   private teardownRig() {
+    this.unmerge()
+    this.mergeKey = ''
     this.handle?.dispose()
     this.handle = null
     this.clearManual()

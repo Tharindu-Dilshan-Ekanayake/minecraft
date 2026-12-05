@@ -6,7 +6,7 @@ import { ACT_SNEAK, EYE_HEIGHT as SHARED_EYE, SNEAK_EYE_HEIGHT } from '../../../
 import NameTags from './nameTags'
 import { addHeldLight, heldGlow } from '../voxel/heldLight'
 import { Track, type Pose } from './interp'
-import { frameNow } from '../utils'
+import { frameNow, isMobile } from '../utils'
 
 // Rendering for other players.
 //  - Everybody: 2 instanced meshes (body + head) = 2 draw calls, always.
@@ -24,8 +24,17 @@ const SNEAK_DROP = SHARED_EYE - SNEAK_EYE_HEIGHT
 const LOD_INTERVAL = 1000
 /** name tags: within this distance (blocks; they fade out before it, nameTags.ts) */
 const NAME_FAR = 48
-/** dressed players further than this (blocks) keep their last pose (walking legs are too small to see) */
+/** dressed players further than this (blocks) are posed every 4th frame only (small on screen) */
 const ANIMATE_FAR = 40
+/**
+ * Real avatars for everyone inside the view distance, as many as the frame can carry: the count goes
+ * up one a second while the drawn frame is well under the draw-call and triangle budgets (and the
+ * frame rate holds), down one when it is near them. Never more than HARD_MAX, never fewer than the
+ * preset's own number while there is room.
+ */
+const HARD_MAX = { LOW: 10, MEDIUM: 16, HIGH: 24 } as const
+const CALL_BUDGET = isMobile ? 80 : 150
+const TRI_BUDGET = { LOW: 100_000, MEDIUM: 300_000, HIGH: 300_000 } as const
 /** the tag floats this far above the eye (over the head) */
 const NAME_UP = 0.48
 
@@ -130,6 +139,17 @@ export default class RemotePlayers {
   lastLod = 0
   // sorted scratch list for LOD selection (reused)
   private byDistance: Tracked[] = []
+  /** dressed avatars allowed now (the governor moves it; -1: not started) */
+  private dressCap = -1
+  /** the busiest frame drawn since the last choice: draw calls, triangles */
+  private peakCalls = 0
+  private peakTris = 0
+
+  /** after each frame is drawn (main): what it cost, for the avatar governor */
+  drawn(calls: number, tris: number) {
+    if (calls > this.peakCalls) this.peakCalls = calls
+    if (tris > this.peakTris) this.peakTris = tris
+  }
 
   /**
    * Smoothly move every remote player toward its latest server position.
@@ -247,14 +267,15 @@ export default class RemotePlayers {
         else s.avatar.stopEmote()
       }
       s.avatar.update(this.now, s.moving)
-      if (s.root.visible && s.dist < ANIMATE_FAR * ANIMATE_FAR) {
+      const far = s.dist >= ANIMATE_FAR * ANIMATE_FAR
+      if (s.root.visible && (!far || (this.frame + this.index) % 4 === 0)) {
         // the head's tilt arrives 10 times a second like the position: eased, not jumping between them
         pose.pitch += ((p.rx ?? 0) - pose.pitch) * a
         pose.act = p.act ?? 0
         pose.swing = p.swing ?? 0
         pose.held = p.held ?? ''
         pose.off = p.off ?? ''
-        s.avatar.animate(this.delta, this.now, pose)
+        s.avatar.animate(far ? this.delta * 4 : this.delta, this.now, pose)
       }
     }
 
@@ -288,14 +309,34 @@ export default class RemotePlayers {
       } else if (s.cell < 0) s.cell = this.tags.take(name)
       else this.tags.rename(s.cell, name)
     }
-    if (s.cell >= 0 && s.dist < NAME_FAR * NAME_FAR) this.tags.add(s.cell, s.x, s.y + NAME_UP, s.z)
+    if (s.cell < 0 || s.dist >= NAME_FAR * NAME_FAR) return
+    // above the avatar's own head (tall, big-headed or hatted avatars reach above the usual height)
+    let y = s.y + NAME_UP
+    const top = s.avatar?.root.visible ? s.avatar.measureTop(this.now) : 0
+    if (top > 0) y = Math.max(y, s.root.position.y + top + 0.22)
+    this.tags.add(s.cell, s.x, y, s.z)
   }
 
-  /** Nearest N players within the preset's distance get a dressed avatar. */
+  /** The nearest players inside the view distance get a real avatar, as many as the budgets allow. */
   private chooseDressed() {
     const preset = quality.get()
-    const dressed = quality.dressedNow(this.now)
-    const maxDist = preset.avatarDistance * preset.avatarDistance
+    const base = quality.dressedNow(this.now)
+    const hard = HARD_MAX[preset.name]
+    if (this.dressCap < 0) this.dressCap = base
+    let wearing = 0
+    for (const s of this.tracked.values()) if (s.avatar) wearing++
+    const calls = this.peakCalls
+    const tris = this.peakTris
+    this.peakCalls = this.peakTris = 0
+    const triBudget = TRI_BUDGET[preset.name]
+    if (base === 0) this.dressCap = 0 // a slow phone: boxes for now (quality.dressedNow)
+    else if (calls > CALL_BUDGET * 0.92 || tris > triBudget * 0.92 || quality.fps < 45) this.dressCap = Math.max(Math.min(base, 2), this.dressCap - 1)
+    else if (calls < CALL_BUDGET - 14 && tris < triBudget * 0.8 && quality.fps >= 55 && wearing >= this.dressCap) this.dressCap = Math.min(hard, this.dressCap + 1)
+    else if (this.dressCap === 0) this.dressCap = Math.min(base, 2)
+    const dressed = this.dressCap
+    // as far as the world is drawn (the chunks in view), not a shorter avatar range
+    const range = Math.max(preset.avatarDistance, preset.renderDistance * 16)
+    const maxDist = range * range
     // building a rig is the costly part: at most one new avatar per second
     let built = 0
     const list = this.byDistance

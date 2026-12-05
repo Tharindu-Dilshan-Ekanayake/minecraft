@@ -385,6 +385,7 @@ let lastFrame = performance.now()
   // on the title (no world, no live title world) there is nothing to draw behind the photo
   const idleTitle = !ui.playing && !terrain.active && !titleWorld?.active
   if (!idleTitle) renderer.render(scene, camera)
+  if (ui.playing) network.remotePlayers.drawn(renderer.info.render.calls, renderer.info.render.triangles)
   guardTriangles(delta)
 
   const b = control.body

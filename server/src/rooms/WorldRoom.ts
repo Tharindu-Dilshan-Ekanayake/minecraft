@@ -8,7 +8,7 @@ import {
 import { sanitizeEquipped, sanitizeProportions } from '../bloxity/equipped.ts'
 import { VoxelWorld, chunkKey, chunkOf, packChunkSet } from '../sim/voxel.ts'
 import { GameSession } from '../sim/session.ts'
-import { GEN_LATEST, findSpawn } from '../sim/worldgen.ts'
+import { GEN_LATEST, findWorldSpawn } from '../sim/worldgen.ts'
 import Inventory, { applyInvOp, type InvOp } from '../sim/inventory.ts'
 import { ACT_MASK, CHUNK, EYE_HEIGHT, HEIGHT } from '../sim/constants.ts'
 import { mobFlags, mobVariant, type SimPlayer } from '../sim/mobs.ts'
@@ -834,7 +834,7 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
       this.dirtyChunks.add(chunkKey(Math.floor(x / CHUNK), Math.floor(z / CHUNK)))
       this.worldDirty = true
     }
-    this.spawn = findSpawn(seed, 0, 0, gen)
+    this.spawn = findWorldSpawn(seed, gen)
 
     this.session = new GameSession(
       this.world,
