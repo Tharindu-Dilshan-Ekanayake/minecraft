@@ -281,6 +281,7 @@ const _one = new THREE.Vector3(1, 1, 1)
 const _q3 = new THREE.Quaternion()
 const _s = new THREE.Vector3()
 const _top = new THREE.Box3()
+const _s2 = new THREE.Vector3()
 const _poseEul = new THREE.Euler(0, 0, 0, 'XYZ')
 const _dx = new THREE.Vector3()
 const PART_MESH_NAMES: Record<string, string> = {
@@ -419,6 +420,8 @@ export class RemoteAvatar {
   /** how far above the feet the top of the avatar is (head, hair, hat; blocks), 0 until measured */
   headTop = 0
   private topAt = -1e9
+  /** the head bone's scale at rest, relative to the rig (a bigger head now = a taller top) */
+  private neckRest = 1
   /** the body parts drawn as one mesh per texture (an avatar is 6+ parts: 6+ draw calls otherwise) */
   private merged: THREE.SkinnedMesh[] = []
   private mergedFrom: Part[] = []
@@ -459,9 +462,10 @@ export class RemoteAvatar {
     if (_top.isEmpty() || !Number.isFinite(_top.max.y)) return this.headTop
     const feet = this.root.getWorldPosition(_p).y
     let top = _top.max.y - feet
-    const hs = this.character ? 1 : this.props.headScale ?? 1
+    // a head made bigger through its bone (any dressing path): the mesh box is its rest size
     const neck = this.bones.get('Neck1')
-    if (neck && hs > 1) {
+    const hs = neck ? neck.getWorldScale(_s).y / this.holder.getWorldScale(_s2).y / this.neckRest : 1
+    if (neck && hs > 1.02) {
       const n = neck.getWorldPosition(_p).y - feet
       if (top > n) top = n + (top - n) * hs
     }
@@ -1036,6 +1040,8 @@ export class RemoteAvatar {
       bone.add(g)
       return g
     }
+    const neck = this.bones.get('Neck1')
+    this.neckRest = neck ? neck.getWorldScale(_s).y / this.holder.getWorldScale(_s2).y || 1 : 1
     this.fistR = fist('ArmR1')
     this.fistL = fist('ArmL1')
   }
