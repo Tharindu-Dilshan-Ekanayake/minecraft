@@ -694,6 +694,9 @@ export default class UI {
   current: WorldMeta | null = null
   /** a small picture of the current view for the world list (set by main) */
   snapshot: (() => string) | null = null
+  /** every shader the world may draw made now, while entering (set by main): not mid-play, when the
+   *  first creature / dropped block / spark shows (a phone stalled a frame or more on each) */
+  warmShaders: (() => void) | null = null
   /** seconds played since the last save */
   private unsavedPlay = 0
   private lastUpdate = performance.now()
@@ -800,6 +803,8 @@ export default class UI {
     this.spawn = spawn
     // the creature models not built on the title yet: now, not when each first walks into view
     this.world.renderer.buildAll()
+    this.warmShaders?.()
+    this.inventoryScreen.warm()
     this.control.respawn(pos.x, pos.y, pos.z)
     this.control.active = true
     this.control.paused = false

@@ -22,10 +22,12 @@ uniform float uSky;
 uniform vec3 uSkyColor;
 uniform vec3 uAmbient;
 vec3 lightCurve(float sky, float block) {
-  vec3 l = max(vec3(sky * uSky) * uSkyColor, vec3(block) * vec3(1.0, 0.93, 0.82));
+  // at most full light: a lightning flash pushes uSky past 1, and the curve (and the grade after it)
+  // turn colours neon and then dark past that
+  vec3 l = min(max(vec3(sky * uSky) * uSkyColor, vec3(block) * vec3(1.0, 0.93, 0.82)), vec3(1.0));
   vec3 curve = mix(l / (4.0 - 3.0 * l), l, 0.55);
-  // uAmbient: the least light anywhere (the Cinderlands' glow, Night Sight)
-  return max(curve, max(vec3(0.05), uAmbient));
+  // uAmbient: the least light anywhere (the Cinderlands' glow, Night Sight); a cave is dark, not black
+  return max(curve, max(vec3(0.07), uAmbient));
 }
 `
 
@@ -82,7 +84,7 @@ varying vec3 vWorld;
 // colour grade (a few multiplies, no extra pass): saturation up, a soft S-curve, sunlit warmth
 vec3 grade(vec3 c) {
   float l = dot(c, vec3(0.299, 0.587, 0.114));
-  c = max(mix(vec3(l), c, 1.18), 0.0);
+  c = clamp(mix(vec3(l), c, 1.18), 0.0, 1.0);
   c = mix(c, c * c * (3.0 - 2.0 * c), 0.22);
   return c * mix(vec3(1.0), vec3(1.04, 1.0, 0.95), clamp(l * 1.6 - 0.4, 0.0, 1.0));
 }
@@ -123,7 +125,8 @@ export const terrainUniforms: { [k: string]: THREE.IUniform } = {
   uSkyColor: { value: new THREE.Color(1, 1, 1) },
   uAmbient: { value: new THREE.Color(0, 0, 0) },
   uPlantFar: { value: 64 },
-  uHeld: { value: Array.from({ length: MAX_HELD }, () => new THREE.Vector4()) },
+  // a flat array, not Vector4s: three would copy those into a new flat array at every upload
+  uHeld: { value: new Float32Array(MAX_HELD * 4) },
   uHeldN: { value: 0 }
 }
 
@@ -166,4 +169,24 @@ export const setWaterView = (underwater: boolean) => {
   if (waterMaterial.side === side) return
   waterMaterial.side = side
   waterMaterial.needsUpdate = true
+}
+
+/** water seen from below: kept (never disposed) so its shader, compiled at entry, stays cached for the
+ *  first dive (three frees a program when the last material using it goes) */
+const waterBelow = waterMaterial.clone()
+waterBelow.side = THREE.BackSide
+
+/**
+ * Compile the terrain's shaders while a world is entered: renderer.compile only sees what is in the
+ * scene, and the land's meshes arrive with the first chunks, after it; each shader was then a stall in
+ * the first seconds of play (and on the first dive).
+ */
+export const warmTerrain = (renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera) => {
+  const g = new THREE.BufferGeometry()
+  const warm = new THREE.Group()
+  for (const m of [opaqueMaterial, cutoutMaterial, waterMaterial, waterBelow]) warm.add(new THREE.Mesh(g, m))
+  scene.add(warm)
+  renderer.compile(scene, camera)
+  scene.remove(warm)
+  g.dispose()
 }

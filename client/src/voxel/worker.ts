@@ -1,16 +1,18 @@
 /**
- * Terrain worker: generates chunk data (shared world generator) and builds
- * chunk meshes (mesher.ts) off the main thread.
+ * Terrain worker: generates chunk data (shared world generator), builds chunk meshes (mesher.ts) and
+ * joins them into render regions (regions.ts) off the main thread.
  *
  * Main -> worker: init {seed, gen, version, cut, grass, lod}, centre {cx, cz},
  *   want {chunks: [{cx, cz, mesh, edits}]}, drop {keys}, edit {x, y, z, id}, grass {show}, flowers {on}, lod {chunks}
- * Worker -> main: data {cx, cz, data}, mesh {cx, cz, opaque, water, minY, maxY}
+ * Worker -> main: data {cx, cz, data}, mesh {cx, cz, vis} (a chunk's mesh is ready: its cave-culling
+ *   table), region / patch (regions.ts)
  */
 import { generateChunk } from '../../../server/src/sim/worldgen.ts'
 import { CHUNK_VOLUME, chunkKey, blockIndex } from '../../../server/src/sim/voxel.ts'
 import { CHUNK } from '../../../server/src/sim/constants.ts'
-import { meshChunk, setCutoutTiles, setHideGrass, shapeOf, type MeshArrays } from './mesher'
+import { meshChunk, setCutoutTiles, setHideGrass, shapeOf } from './mesher'
 import { sectionVisibility } from './sections'
+import { RegionBuilder } from './regions'
 
 type Want = { cx: number; cz: number; mesh: boolean }
 type Msg =
@@ -34,8 +36,8 @@ const meshed = new Set<number>()
 const dirty = new Set<number>()
 /**
  * A chunk remeshed this recently (ms) waits before it is remeshed again for an edit: circuits change
- * blocks every step (0.1 s: wires, then lamps, torches...), and each remesh costs the game thread a
- * region merge and upload. The first edit still shows at once; the rest of a burst comes in one.
+ * blocks every step (0.1 s: wires, then lamps, torches...), and each remesh costs a region merge here
+ * and an upload on the game thread. The first edit still shows at once; the rest of a burst comes in one.
  */
 const REMESH_GAP_MS = 150
 const lastMeshed = new Map<number, number>()
@@ -79,6 +81,8 @@ const recheckFar = () => {
 
 const post = (msg: unknown, transfer: Transferable[] = []) =>
   (self as unknown as { postMessage(m: unknown, t: Transferable[]): void }).postMessage(msg, transfer)
+const regions = new RegionBuilder(post)
+let regionTimer: ReturnType<typeof setTimeout> | 0 = 0
 
 self.onmessage = (e: MessageEvent<Msg>) => {
   const m = e.data
@@ -98,6 +102,7 @@ self.onmessage = (e: MessageEvent<Msg>) => {
     dirty.clear()
     lastMeshed.clear()
     pendingEdits.clear()
+    regions.clear()
   } else if (m.type === 'centre') {
     centreX = m.cx
     centreZ = m.cz
@@ -108,7 +113,10 @@ self.onmessage = (e: MessageEvent<Msg>) => {
       const prev = wanted.get(key)
       wanted.set(key, { cx: c.cx, cz: c.cz, mesh: c.mesh })
       if (!prev && c.edits.length) pendingEdits.set(key, c.edits)
-      if (!c.mesh) meshed.delete(key)
+      if (!c.mesh) {
+        meshed.delete(key)
+        regions.remove(key)
+      }
     }
   } else if (m.type === 'drop') {
     for (const key of m.keys) {
@@ -120,6 +128,7 @@ self.onmessage = (e: MessageEvent<Msg>) => {
       pendingEdits.delete(key)
       farChunks.delete(key)
       flowerChunks.delete(key)
+      regions.remove(key)
     }
   } else if (m.type === 'edit') {
     applyEdit(m.x, m.y, m.z, m.id)
@@ -187,9 +196,6 @@ const generate = (key: number, w: Want) => {
   post({ type: 'data', gen, cx: w.cx, cz: w.cz, data: copy }, [copy.buffer])
 }
 
-const transferOf = (m: MeshArrays | null): Transferable[] =>
-  m ? [m.position.buffer, m.uv.buffer, m.rep.buffer, m.kind.buffer, m.color.buffer, m.light.buffer, m.index.buffer, m.cutIndex.buffer] : []
-
 const mesh = (key: number, w: Want) => {
   const isFar = wantsFar(key, w)
   const flowers = !isFar && wants3d(key, w)
@@ -204,13 +210,12 @@ const mesh = (key: number, w: Want) => {
   meshed.add(key)
   dirty.delete(key)
   lastMeshed.set(key, performance.now())
+  // kept here: its region is merged from it (at the end of this time slice)
+  regions.set(w.cx, w.cz, { opaque: r.opaque, water: r.water, minY: r.minY, maxY: r.maxY })
   // cave culling: which faces of each section connect (from the chunk's blocks, edits included)
   const d = data.get(key)
   const vis = d ? sectionVisibility(d) : undefined
-  post(
-    { type: 'mesh', gen, cx: w.cx, cz: w.cz, opaque: r.opaque, water: r.water, minY: r.minY, maxY: r.maxY, vis },
-    [...transferOf(r.opaque), ...transferOf(r.water), ...(vis ? [vis.buffer] : [])]
-  )
+  post({ type: 'mesh', gen, cx: w.cx, cz: w.cz, vis }, vis ? [vis.buffer] : [])
 }
 
 /** one unit of work, closest chunks first: remesh edits > generate > mesh */
@@ -279,5 +284,17 @@ const work = () => {
   let more = true
   // time slice so new messages (edits, moves) are handled quickly
   while (more && performance.now() - t0 < 12) more = step()
+  flushRegions()
   if (more) schedule()
+}
+
+/** the changed regions out to the game thread; the ones updated a moment ago when their time comes */
+const flushRegions = () => {
+  const now = performance.now()
+  const wake = regions.flush(gen, now)
+  if (wake < Infinity && !regionTimer)
+    regionTimer = setTimeout(() => {
+      regionTimer = 0
+      flushRegions()
+    }, wake - now + 1)
 }

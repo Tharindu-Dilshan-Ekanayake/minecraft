@@ -15,6 +15,7 @@ import { FLAG_BABY, FLAG_CURING, FLAG_LOVE, FLAG_SITTING, MOB_DEFS, VARIANT_GRAZ
 import { XP_ORB } from '../../../server/src/sim/xp.ts'
 import { Track, type Pose } from '../network/interp'
 import { frameNow } from '../utils'
+import { quality } from '../bloxity/quality'
 
 /** a glowing ball picture (fireballs, flying potions): white hot in the middle */
 const makeGlowTexture = (inner: string, mid: string, outer: string) => {
@@ -89,6 +90,18 @@ const PICKS = 8
 const dummy = new THREE.Object3D()
 /** where a mob is drawn this frame (reused) */
 const drawn: Pose = { x: 0, y: 0, z: 0, ry: 0 }
+/** text ids of number keys (the single player sim's): made once each, not every frame for every mob */
+const idTexts = new Map<number, string>()
+const idText = (key: string | number) => {
+  if (typeof key === 'string') return key
+  let s = idTexts.get(key)
+  if (s === undefined) {
+    if (idTexts.size > 8192) idTexts.clear()
+    s = String(key)
+    idTexts.set(key, s)
+  }
+  return s
+}
 const white = new THREE.Color(1, 1, 1)
 const red = new THREE.Color(1, 0.3, 0.3)
 const flash = new THREE.Color(2, 2, 2)
@@ -283,6 +296,8 @@ export default class MobRenderer {
   onPoof: ((x: number, y: number, z: number) => void) | null = null
   frame = 0
   now = 0
+  /** squared distance (blocks) past which mobs are not drawn this frame: the view's fog hides them */
+  private farSq = 0
   /** tells whether a mob was hit within the last 0.3 s (differs per source) */
   hurtRecent: (m: MobSnapshot) => boolean = () => false
 
@@ -345,32 +360,15 @@ export default class MobRenderer {
     this.now = frameNow()
     this.dt = Math.max(1e-3, delta)
     this.turnA = 1 - Math.exp(-this.dt * 12)
+    // (the farthest view the preset allows: the Options may set it past the preset's own)
+    const far = quality.get().maxDistance * 16 + 8
+    this.farSq = far * far
     for (const t in this.counts) this.counts[t] = 0
 
     mobs?.forEach(this.updateMob)
 
-    if (this.smoothed.size > 0) {
-      for (const [id, s] of this.smoothed) {
-        if (s.seen === this.frame) continue
-        if (!s.dieAt) {
-          // gone: killed (it tips over) or anything else (it simply goes)
-          if (s.fusing || !(s.burning || this.now - s.hurtAt < DIED_HURT_MS)) {
-            this.smoothed.delete(id)
-            continue
-          }
-          s.dieAt = this.now
-          // the blow that killed it often comes with its removal: its cry was not heard yet
-          if (!s.hurt) this.onSound?.(s.type, 'hurt', s.x, s.y, s.z)
-        }
-        const t = (this.now - s.dieAt) / 1000
-        if (t >= DIE_TIME) {
-          this.onPoof?.(s.x, s.y + (MOB_DEFS[s.type as keyof typeof MOB_DEFS]?.height ?? 1) * s.k * 0.4, s.z)
-          this.smoothed.delete(id)
-          continue
-        }
-        this.drawDying(s, t)
-      }
-    }
+    // (forEach, not for...of: that makes a little [id, value] array per mob, every frame)
+    if (this.smoothed.size > 0) this.smoothed.forEach(this.sweepMob)
     for (const t in this.meshes) {
       const mesh = this.meshes[t]
       mesh.count = this.counts[t]
@@ -386,7 +384,7 @@ export default class MobRenderer {
     this.blockDraw.begin()
     items?.forEach(this.updateItem)
     if (this.itemTracks.size > 0) {
-      for (const [id, it] of this.itemTracks) if (it.seen !== this.frame && !this.itemGone(it)) this.itemTracks.delete(id)
+      this.itemTracks.forEach(this.sweepItem)
     }
     this.itemDraw.end()
     this.blockDraw.end()
@@ -421,8 +419,42 @@ export default class MobRenderer {
     }
   }
 
+  /** a mob not in this frame's list: it tips over and puffs away (killed), or simply goes */
+  private sweepMob = (s: Smoothed, id: string) => {
+    if (s.seen === this.frame) return
+    if (!s.dieAt) {
+      // gone: killed (it tips over) or anything else (it simply goes)
+      if (s.fusing || !(s.burning || this.now - s.hurtAt < DIED_HURT_MS)) {
+        this.smoothed.delete(id)
+        return
+      }
+      s.dieAt = this.now
+      // the blow that killed it often comes with its removal: its cry was not heard yet
+      if (!s.hurt) this.onSound?.(s.type, 'hurt', s.x, s.y, s.z)
+    }
+    const t = (this.now - s.dieAt) / 1000
+    if (t >= DIE_TIME) {
+      this.onPoof?.(s.x, s.y + (MOB_DEFS[s.type as keyof typeof MOB_DEFS]?.height ?? 1) * s.k * 0.4, s.z)
+      this.smoothed.delete(id)
+      return
+    }
+    this.drawDying(s, t)
+  }
+
+  private sweepItem = (it: ItemTrack, id: string) => {
+    if (it.seen !== this.frame && !this.itemGone(it)) this.itemTracks.delete(id)
+  }
+
   private updateMob = (m: MobSnapshot, key: string | number) => {
-    const id = String(key)
+    const id = idText(key)
+    // past the view (in the fog): not drawn, not animated, nothing heard; its track starts afresh
+    // when it comes near (forgotten here, it is not taken for gone: no dying, no puff)
+    const cx = m.x - this.camera.position.x
+    const cz = m.z - this.camera.position.z
+    if (cx * cx + cz * cz > this.farSq) {
+      if (this.smoothed.size) this.smoothed.delete(id)
+      return
+    }
     const type = m.type
     // single player draws the sim's own mobs: their flags and skin come from their state
     const own = 'age' in m
@@ -527,7 +559,7 @@ export default class MobRenderer {
   }
 
   private updateItem = (it: ItemSnapshot, key: string | number) => {
-    const id = String(key)
+    const id = idText(key)
     let s = this.itemTracks.get(id)
     if (!s) {
       s = { track: new Track(this.now, it.x, it.y, it.z, 0), item: it.item, count: it.count, x: it.x, y: it.y, z: it.z, seen: 0, goneAt: 0, flyAt: 0 }

@@ -98,7 +98,10 @@ export default class Minimap {
   private paintedX = NaN
   private paintedZ = NaN
   private paintedVersion = -1
-  private coordText = ''
+  /** the block the coordinates show (the text is made only when it changes) */
+  private coordX = NaN
+  private coordY = NaN
+  private coordZ = NaN
   /** what the CSS was last set to, in whole px and half degrees (set again only when it changes: a block
    *  is about a pixel, so walking touches it a few times a second, not every frame) */
   private shownX = NaN
@@ -177,9 +180,12 @@ export default class Minimap {
       this.shownTurn = turn
       this.arrow.style.transform = `rotate(${turn / 2}deg)`
     }
-    const text = `${bx}, ${Math.floor(b.y)}, ${bz}`
-    if (text !== this.coordText) {
-      this.coordText = text
+    const by = Math.floor(b.y)
+    if (bx !== this.coordX || by !== this.coordY || bz !== this.coordZ) {
+      this.coordX = bx
+      this.coordY = by
+      this.coordZ = bz
+      const text = `${bx}, ${by}, ${bz}`
       this.coordNode.data = text
     }
   }

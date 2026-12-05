@@ -70,6 +70,7 @@ export default class NameTags {
     this.mesh = new THREE.InstancedMesh(geo, mat, MAX_TAGS)
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
     this.mesh.count = 0
+    this.mesh.visible = false
     this.mesh.frustumCulled = false
     this.mesh.matrixAutoUpdate = false
     this.mesh.renderOrder = 10
@@ -133,6 +134,8 @@ export default class NameTags {
   /** the frame's tags are in */
   end() {
     this.mesh.count = this.n
+    // (hidden while empty: three still sets up an instanced mesh's buffers for a draw of none)
+    this.mesh.visible = this.n > 0
     if (!this.n) return
     this.mesh.instanceMatrix.needsUpdate = true
     this.uv.needsUpdate = true

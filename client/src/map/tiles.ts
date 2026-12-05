@@ -8,6 +8,9 @@
  *   (biome tints applied), so the map always matches the world.
  * - Shading like a paper map: brighter where the ground rises to the north,
  *   darker where it falls; water darkens with depth.
+ * - Unexplored land: a preview worked out from the seed (preview.worker.ts), a
+ *   little dimmed, asked for by the world map for the area it shows (rough
+ *   4 x 4 tiles first, then full ones when zoomed in). Explored tiles win.
  */
 import { BLOCK_DEFS, BLOCK_LIMIT, B, FACE_TILES, LIQUID, TINT, TINT_WATER } from '../../../server/src/sim/blocks.ts'
 import { CHUNK, SEA_LEVEL } from '../../../server/src/sim/constants.ts'
@@ -15,9 +18,17 @@ import { chunkKey } from '../../../server/src/sim/voxel.ts'
 import { atlasCanvas, atlasReady, TINTS } from '../voxel/atlas'
 import { ATLAS_TILES } from '../voxel/mesher'
 import type VoxelTerrain from '../voxel'
+import PreviewWorker from './preview.worker?worker'
+import type { PreviewDone, PreviewInit, PreviewJob } from './preview.worker'
 
 /** explored chunks kept (1 KB each) */
 const MAX_TILES = 4096
+/** preview tiles kept: full (1 KB) and rough (64 bytes) */
+const MAX_FINE = 8192
+const MAX_COARSE = 40000
+/** chunks per preview job (a job is ~50 ms of the worker's time either way) */
+const FINE_JOB = 48
+const COARSE_JOB = 1024
 const WATER_TINT: [number, number, number] = [63, 118, 228]
 
 /** RGBA packed little-endian (what a Uint32Array view of ImageData expects) */
@@ -49,12 +60,123 @@ export default class MapTiles {
   private dirty = new Set<number>()
   private colors = new Uint32Array(BLOCK_LIMIT)
   private ready = false
+  /** unexplored land worked out from the seed: chunk key -> 256 colours (fine) or 16 (coarse, 4 x 4) */
+  private fine = new Map<number, Uint32Array>()
+  private coarse = new Map<number, Uint32Array>()
+  private worker: Worker | null = null
+  /** the world the previews are of (seed : generation version) */
+  private previewWorld = ''
+  /** jobs answered for an older world or view are dropped */
+  private jobId = 0
+  private busy = false
+  /** chunks still to preview, nearest the view's centre first: key * 2 + (1 fine, 0 coarse) */
+  private queue: number[] = []
+  private queueAt = 0
+  private viewKey = ''
 
   /** forget everything (another world) */
   clear() {
     this.tiles.clear()
     this.dirty.clear()
+    this.clearPreview()
     this.version++
+  }
+
+  private clearPreview() {
+    this.fine.clear()
+    this.coarse.clear()
+    this.queue.length = 0
+    this.queueAt = 0
+    this.viewKey = ''
+    this.jobId++
+    this.busy = false
+  }
+
+  /**
+   * The world map shows blocks [x0, x1) x [z0, z1): preview the unexplored chunks there, nearest the
+   * centre first (rough tiles for all of them, then full ones if `fine`). Cheap to call every redraw.
+   */
+  wantPreview(x0: number, z0: number, x1: number, z1: number, fine: boolean) {
+    if (!this.ready) return
+    const world = `${this.terrain.seed}:${this.terrain.genVersion}`
+    if (world !== this.previewWorld) {
+      this.previewWorld = world
+      this.clearPreview()
+      if (!this.worker) {
+        this.worker = new PreviewWorker()
+        this.worker.onmessage = this.onPreview
+      }
+      const init: PreviewInit = { type: 'init', seed: this.terrain.seed, version: this.terrain.genVersion, colors: this.colors }
+      this.worker.postMessage(init)
+    }
+    const cx0 = Math.floor(x0 / CHUNK)
+    const cz0 = Math.floor(z0 / CHUNK)
+    const cx1 = Math.floor((x1 - 1) / CHUNK)
+    const cz1 = Math.floor((z1 - 1) / CHUNK)
+    const view = `${cx0},${cz0},${cx1},${cz1},${fine}`
+    if (view !== this.viewKey) {
+      this.viewKey = view
+      const mx = (cx0 + cx1) / 2
+      const mz = (cz0 + cz1) / 2
+      const coarse: number[] = []
+      const full: number[] = []
+      for (let cz = cz0; cz <= cz1; cz++)
+        for (let cx = cx0; cx <= cx1; cx++) {
+          const key = chunkKey(cx, cz)
+          if (this.tiles.has(key)) continue
+          if (!this.coarse.has(key) && !this.fine.has(key)) coarse.push(key)
+          if (fine && !this.fine.has(key)) full.push(key)
+        }
+      const dist = (key: number) => {
+        const dx = Math.floor(key / 65536) - 32768 - mx
+        const dz = (key % 65536) - 32768 - mz
+        return dx * dx + dz * dz
+      }
+      coarse.sort((a, b) => dist(a) - dist(b))
+      full.sort((a, b) => dist(a) - dist(b))
+      this.queue = coarse.map(k => k * 2).concat(full.map(k => k * 2 + 1))
+      this.queueAt = 0
+    }
+    this.pump()
+  }
+
+  /** send the next job (one at a time) */
+  private pump() {
+    if (this.busy || !this.worker) return
+    const list: number[] = []
+    let kind = -1
+    while (this.queueAt < this.queue.length) {
+      const item = this.queue[this.queueAt]
+      const fine = item & 1
+      if (kind >= 0 && fine !== kind) break
+      if (list.length / 2 >= (fine ? FINE_JOB : COARSE_JOB)) break
+      this.queueAt++
+      const key = (item - fine) / 2
+      if (this.tiles.has(key) || this.fine.has(key) || (!fine && this.coarse.has(key))) continue
+      kind = fine
+      list.push(Math.floor(key / 65536) - 32768, (key % 65536) - 32768)
+    }
+    if (!list.length) return
+    this.busy = true
+    const job: PreviewJob = { type: 'job', id: this.jobId, fine: kind === 1, list: Int32Array.from(list) }
+    this.worker.postMessage(job, [job.list.buffer])
+  }
+
+  private onPreview = (e: MessageEvent<PreviewDone>) => {
+    const m = e.data
+    if (m.id !== this.jobId) return
+    this.busy = false
+    const size = m.fine ? CHUNK * CHUNK : 16
+    const store = m.fine ? this.fine : this.coarse
+    const max = m.fine ? MAX_FINE : MAX_COARSE
+    for (let i = 0; i < m.list.length / 2; i++) {
+      const key = chunkKey(m.list[i * 2], m.list[i * 2 + 1])
+      if (store.size >= max) store.delete(store.keys().next().value!)
+      store.set(key, m.data.subarray(i * size, (i + 1) * size))
+      if (m.fine) this.coarse.delete(key)
+    }
+    this.version++
+    this.pump()
   }
 
   /**
@@ -77,31 +199,40 @@ export default class MapTiles {
   }
 
   /**
-   * Paint the area [x0, x0 + w) x [z0, z0 + h) at one pixel per block into
-   * `out` (row-major, packed RGBA), chunk by chunk; unknown ground = `empty`.
+   * Paint `w` x `h` pixels into `out` (row-major, packed RGBA), pixel (i, j) showing block
+   * (x0 + i * step, z0 + j * step): one pixel per block, or every 2nd / 4th block zoomed out; chunk by
+   * chunk, explored tiles first, else the preview; unknown ground = `empty`.
    */
-  paint(out: Uint32Array, w: number, h: number, x0: number, z0: number, empty: number) {
+  paint(out: Uint32Array, w: number, h: number, x0: number, z0: number, empty: number, step = 1) {
     out.fill(empty)
     const cx0 = Math.floor(x0 / CHUNK)
-    const cx1 = Math.floor((x0 + w - 1) / CHUNK)
+    const cx1 = Math.floor((x0 + w * step - 1) / CHUNK)
     const cz0 = Math.floor(z0 / CHUNK)
-    const cz1 = Math.floor((z0 + h - 1) / CHUNK)
+    const cz1 = Math.floor((z0 + h * step - 1) / CHUNK)
     for (let cz = cz0; cz <= cz1; cz++)
       for (let cx = cx0; cx <= cx1; cx++) {
-        const tile = this.tiles.get(chunkKey(cx, cz))
-        if (!tile) continue
+        const key = chunkKey(cx, cz)
+        const tile = this.tiles.get(key) ?? this.fine.get(key)
+        const rough = tile ? undefined : this.coarse.get(key)
+        if (!tile && !rough) continue
         const bx = cx * CHUNK
         const bz = cz * CHUNK
-        const xa = Math.max(bx, x0)
-        const xb = Math.min(bx + CHUNK, x0 + w)
-        const za = Math.max(bz, z0)
-        const zb = Math.min(bz + CHUNK, z0 + h)
-        for (let z = za; z < zb; z++) {
-          const row = (z - z0) * w - x0
-          const trow = (z - bz) * CHUNK - bx
-          for (let x = xa; x < xb; x++) {
-            const c = tile[trow + x]
-            if (c) out[row + x] = c
+        const i0 = Math.max(0, Math.ceil((bx - x0) / step))
+        const i1 = Math.min(w, Math.ceil((bx + CHUNK - x0) / step))
+        const j0 = Math.max(0, Math.ceil((bz - z0) / step))
+        const j1 = Math.min(h, Math.ceil((bz + CHUNK - z0) / step))
+        for (let j = j0; j < j1; j++) {
+          const lz = z0 + j * step - bz
+          const row = j * w
+          if (tile) {
+            const trow = lz * CHUNK + x0 - bx
+            for (let i = i0; i < i1; i++) {
+              const c = tile[trow + i * step]
+              if (c) out[row + i] = c
+            }
+          } else {
+            const crow = (lz >> 2) * 4
+            for (let i = i0; i < i1; i++) out[row + i] = rough![crow + ((x0 + i * step - bx) >> 2)]
           }
         }
       }

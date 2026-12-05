@@ -30,15 +30,34 @@ const EPS = 1e-3
 /** Java: players walk up anything this high without jumping */
 const STEP = 0.6
 
-/** world-space collision boxes near the body: x0 y0 z0 x1 y1 z1 each (reused) */
-const boxes: number[] = []
+/**
+ * world-space collision boxes near the body: x0 y0 z0 x1 y1 z1 each, the first `nb` numbers (a typed
+ * array kept for good: emptying a plain array with length = 0 dropped its storage, and the next push
+ * made a new one, at every collision check of every frame)
+ */
+let boxes = new Float64Array(6 * 256)
+let nb = 0
+const addBox = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) => {
+  if (nb + 6 > boxes.length) {
+    const grown = new Float64Array(boxes.length * 2)
+    grown.set(boxes)
+    boxes = grown
+  }
+  boxes[nb] = x0
+  boxes[nb + 1] = y0
+  boxes[nb + 2] = z0
+  boxes[nb + 3] = x1
+  boxes[nb + 4] = y1
+  boxes[nb + 5] = z1
+  nb += 6
+}
 const cellBoxes: number[] = []
 let source: BlockSource | null = null
 const getFromSource = (x: number, y: number, z: number) => source!.getBlock(x, y, z)
 
 /** collect the collision boxes of every solid cell touching the region (fences reach 0.5 above their cell) */
 const collect = (w: BlockSource, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) => {
-  boxes.length = 0
+  nb = 0
   source = w
   const cx0 = Math.floor(x0)
   const cx1 = Math.floor(x1)
@@ -55,8 +74,8 @@ const collect = (w: BlockSource, x0: number, y0: number, z0: number, x1: number,
           cellBoxes.length = 0
           shapeBoxes(id, bx, by, bz, getFromSource, true, cellBoxes)
           for (let k = 0; k < cellBoxes.length; k += 6)
-            boxes.push(bx + cellBoxes[k] / 16, by + cellBoxes[k + 1] / 16, bz + cellBoxes[k + 2] / 16, bx + cellBoxes[k + 3] / 16, by + cellBoxes[k + 4] / 16, bz + cellBoxes[k + 5] / 16)
-        } else if (by >= cy0 + 1) boxes.push(bx, by, bz, bx + 1, by + COLLIDE_TOP[id], bz + 1)
+            addBox(bx + cellBoxes[k] / 16, by + cellBoxes[k + 1] / 16, bz + cellBoxes[k + 2] / 16, bx + cellBoxes[k + 3] / 16, by + cellBoxes[k + 4] / 16, bz + cellBoxes[k + 5] / 16)
+        } else if (by >= cy0 + 1) addBox(bx, by, bz, bx + 1, by + COLLIDE_TOP[id], bz + 1)
       }
 }
 
@@ -67,7 +86,7 @@ const collect = (w: BlockSource, x0: number, y0: number, z0: number, x1: number,
 export const boxBlocked = (w: BlockSource, x: number, y: number, z: number, inset = 0) => {
   collect(w, x - HW, y, z - HW, x + HW, y + H, z + HW)
   const e = EPS + inset
-  for (let k = 0; k < boxes.length; k += 6) {
+  for (let k = 0; k < nb; k += 6) {
     if (boxes[k] >= x + HW - e || boxes[k + 3] <= x - HW + e) continue
     if (boxes[k + 2] >= z + HW - e || boxes[k + 5] <= z - HW + e) continue
     if (boxes[k + 1] >= y + H - e || boxes[k + 4] <= y + e) continue
@@ -79,7 +98,7 @@ export const boxBlocked = (w: BlockSource, x: number, y: number, z: number, inse
 /** something to stand on directly under the box? (sneak edge check) */
 export const hasSupport = (w: BlockSource, x: number, y: number, z: number) => {
   collect(w, x - HW, y - 0.1, z - HW, x + HW, y, z + HW)
-  for (let k = 0; k < boxes.length; k += 6) {
+  for (let k = 0; k < nb; k += 6) {
     if (boxes[k] >= x + HW - EPS || boxes[k + 3] <= x - HW + EPS) continue
     if (boxes[k + 2] >= z + HW - EPS || boxes[k + 5] <= z - HW + EPS) continue
     if (boxes[k + 4] >= y - 0.06 && boxes[k + 1] < y - EPS) return true
@@ -91,7 +110,7 @@ const moveY = (w: BlockSource, b: Body, dy: number) => {
   if (dy === 0) return
   collect(w, b.x - HW, Math.min(b.y, b.y + dy), b.z - HW, b.x + HW, Math.max(b.y + H, b.y + H + dy), b.z + HW)
   let d = dy
-  for (let k = 0; k < boxes.length; k += 6) {
+  for (let k = 0; k < nb; k += 6) {
     if (boxes[k] >= b.x + HW - EPS || boxes[k + 3] <= b.x - HW + EPS) continue
     if (boxes[k + 2] >= b.z + HW - EPS || boxes[k + 5] <= b.z - HW + EPS) continue
     if (d < 0 && boxes[k + 4] <= b.y + EPS) d = Math.max(d, boxes[k + 4] - b.y)
@@ -119,7 +138,7 @@ const moveFlat = (w: BlockSource, b: Body, delta: number, axis: 0 | 2, canStep: 
   else collect(w, b.x - HW, b.y, Math.min(b.z, b.z + delta) - HW, b.x + HW, b.y + H, Math.max(b.z, b.z + delta) + HW)
   let d = delta
   let top = -Infinity
-  for (let k = 0; k < boxes.length; k += 6) {
+  for (let k = 0; k < nb; k += 6) {
     if (boxes[k + qlo] >= qx + HW - EPS || boxes[k + qlo + 3] <= qx - HW + EPS) continue
     if (boxes[k + 1] >= b.y + H - EPS || boxes[k + 4] <= b.y + EPS) continue
     // how far the body may go before touching this box (boxes behind it do not matter)
