@@ -51,6 +51,7 @@ export default class Minimap {
       this.layer.append(c)
     }
     this.view.append(this.layer, this.arrow, this.north)
+    this.coords.append(this.coordNode)
     this.root.append(this.view, this.coords)
     document.body.appendChild(this.root)
     this.baseCtx = this.base.getContext('2d')!
@@ -77,6 +78,9 @@ export default class Minimap {
   private arrow = document.createElement('div')
   private north = document.createElement('div')
   coords = document.createElement('div')
+  /** its one text node, changed in place: replacing it (textContent) makes the browser check the styles
+   *  of the whole page again (the body:has(...) rules), a dozen times a second while running */
+  private coordNode = document.createTextNode('')
   /** the painted ground */
   private base = document.createElement('canvas')
   private baseCtx: CanvasRenderingContext2D
@@ -95,7 +99,8 @@ export default class Minimap {
   private paintedZ = NaN
   private paintedVersion = -1
   private coordText = ''
-  /** what the CSS was last set to, in 1/20 px and half degrees (set again only when it changes) */
+  /** what the CSS was last set to, in whole px and half degrees (set again only when it changes: a block
+   *  is about a pixel, so walking touches it a few times a second, not every frame) */
   private shownX = NaN
   private shownZ = NaN
   private shownTurn = NaN
@@ -158,12 +163,12 @@ export default class Minimap {
     }
     // slide both by where the player is inside the block: the player stays at the view's centre
     // (standing still: nothing is touched)
-    const sx = Math.round(-(MARGIN + b.x - bx) * scale * 20)
-    const sz = Math.round(-(MARGIN + b.z - bz) * scale * 20)
+    const sx = Math.round(-(MARGIN + b.x - bx) * scale)
+    const sz = Math.round(-(MARGIN + b.z - bz) * scale)
     if (sx !== this.shownX || sz !== this.shownZ) {
       this.shownX = sx
       this.shownZ = sz
-      this.layer.style.transform = `translate3d(${sx / 20}px,${sz / 20}px,0)`
+      this.layer.style.transform = `translate3d(${sx}px,${sz}px,0)`
     }
     // the arrow points where the camera looks (north = up), in half degree steps
     this.control.camera.getWorldDirection(dir)
@@ -175,7 +180,7 @@ export default class Minimap {
     const text = `${bx}, ${Math.floor(b.y)}, ${bz}`
     if (text !== this.coordText) {
       this.coordText = text
-      this.coords.textContent = text
+      this.coordNode.data = text
     }
   }
 
