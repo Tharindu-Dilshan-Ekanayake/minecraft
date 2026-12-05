@@ -1010,6 +1010,66 @@ export const findSpawn = (seed: number, x0 = 0, z0 = 0, gen = 1) => {
   return { x: x0 + 0.5, y: terrainHeight(seed, x0, z0) + 1, z: z0 + 0.5 }
 }
 
+/** biomes a world's spawn may be in: green land, not desert, snow, marsh or bare stone */
+const GREEN = new Set<number>([BIOME.plains, BIOME.meadow, BIOME.forest, BIOME.autumn_forest, BIOME.redwood_grove])
+const greenAt = (seed: number, x: number, z: number, gen: number) => GREEN.has(biomeAt(seed, x, z, gen))
+
+/** green woods thick with trees: where a world's players would rather start */
+const WOODLAND = new Set<number>([BIOME.forest, BIOME.redwood_grove])
+
+/** trunks within `r` blocks of (x, z), and whether one stands within 2 (no spawning in a trunk) */
+const treesAround = (seed: number, x: number, z: number, r: number) => {
+  let n = 0
+  let close = false
+  for (let cx = Math.floor((x - r) / CHUNK); cx <= Math.floor((x + r) / CHUNK); cx++)
+    for (let cz = Math.floor((z - r) / CHUNK); cz <= Math.floor((z + r) / CHUNK); cz++)
+      for (const list of [chunkTrees(seed, cx, cz), chunkExtraTrees(seed, cx, cz)])
+        for (const t of list) {
+          const d = Math.max(Math.abs(t.x - x), Math.abs(t.z - z))
+          if (d <= 2) close = true
+          if (d <= r) n++
+        }
+  return { n, close }
+}
+
+/** a dry, open, green spot at (x, z) or null; `woods`: in thick green woodland with trees all round */
+const spawnSpot = (seed: number, x: number, z: number, gen: number, woods: boolean) => {
+  const b = biomeAt(seed, x, z, gen)
+  if (woods ? !WOODLAND.has(b) : !GREEN.has(b)) return null
+  const h = terrainHeight(seed, x, z)
+  if (h <= SEA_LEVEL + 1 || h > SEA_LEVEL + 24) return null
+  // open, level ground: not a pit or a ledge (the land within 3 blocks within 1 of this height)
+  for (let dx = -3; dx <= 3; dx += 1) for (let dz = -3; dz <= 3; dz += 1) if (Math.abs(terrainHeight(seed, x + dx, z + dz) - h) > 1) return null
+  if (!greenAt(seed, x + 12, z, gen) || !greenAt(seed, x - 12, z, gen) || !greenAt(seed, x, z + 12, gen) || !greenAt(seed, x, z - 12, gen)) return null
+  if (isCarved(seed, x, h, z, h) || isCarved(seed, x, h - 1, z, h)) return null
+  if (gen >= 2 && nearStructure(seed, x, z, 1)) return null
+  if (woods) {
+    const t = treesAround(seed, x, z, 10)
+    if (t.close || t.n < 6) return null
+  }
+  return { x: x + 0.5, y: h + 1, z: z + 0.5 }
+}
+
+/**
+ * Where a world's players start (and respawn without a bed): the nearest spot to (0, 0) in green
+ * woods thick with trees (forest or redwood grove, at least 6 trunks within 10 blocks, none in the
+ * way), so a new player's first view is a lush green wood, never sand or snow. No such wood within
+ * 640 blocks: the nearest green land (plains, meadow, forest) with green all round; then the nearest
+ * dry land as before. Worked out from the seed each time, the same on the server and in the browser.
+ */
+export const findWorldSpawn = (seed: number, gen = 1) => {
+  for (const [woods, far] of [[true, 640], [false, 768]] as const)
+    for (let r = 0; r <= far; r += 8) {
+      const steps = r === 0 ? 1 : Math.ceil((2 * Math.PI * r) / 8)
+      for (let s = 0; s < steps; s++) {
+        const a = (s / steps) * Math.PI * 2
+        const spot = spawnSpot(seed, Math.round(Math.cos(a) * r), Math.round(Math.sin(a) * r), gen, woods)
+        if (spot) return spot
+      }
+    }
+  return findSpawn(seed, 0, 0, gen)
+}
+
 // ------------------------------------------------------------ generation version 3: villages
 
 const villageCache = new Map<string, Village | null>()

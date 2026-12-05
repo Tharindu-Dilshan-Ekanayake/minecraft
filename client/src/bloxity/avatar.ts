@@ -280,6 +280,7 @@ const _wq = new THREE.Quaternion()
 const _one = new THREE.Vector3(1, 1, 1)
 const _q3 = new THREE.Quaternion()
 const _s = new THREE.Vector3()
+const _top = new THREE.Box3()
 const _poseEul = new THREE.Euler(0, 0, 0, 'XYZ')
 const _dx = new THREE.Vector3()
 const PART_MESH_NAMES: Record<string, string> = {
@@ -336,6 +337,9 @@ export class RemoteAvatar {
   private character: LegionCharacter | null = null
   /** set while an emote is playing so the owner can stop it on movement */
   emoteId = ''
+  /** how far above the feet the top of the avatar is (head, hair, hat; blocks), 0 until measured */
+  headTop = 0
+  private topAt = -1e9
 
   // ---- animation (walk, swing, sneak, look, items in the hands)
   /** each posed bone's parent turn at rest (model space), and its inverse */
@@ -359,6 +363,29 @@ export class RemoteAvatar {
     root.add(this.holder)
   }
 
+  /**
+   * The top of the avatar above its feet, measured about once a second (avatars differ: tall bodies,
+   * big heads, spiky hair, hats, custom characters), so a name tag can sit above it. The meshes' rest
+   * shapes give the box; a head made bigger through its bone (headScale) is allowed for on top.
+   */
+  measureTop(now: number) {
+    if (!this.model || now - this.topAt < 1000) return this.headTop
+    this.topAt = now
+    _top.setFromObject(this.holder)
+    if (_top.isEmpty() || !Number.isFinite(_top.max.y)) return this.headTop
+    const feet = this.root.getWorldPosition(_p).y
+    let top = _top.max.y - feet
+    const hs = this.character ? 1 : this.props.headScale ?? 1
+    const neck = this.bones.get('Neck1')
+    if (neck && hs > 1) {
+      const n = neck.getWorldPosition(_p).y - feet
+      if (top > n) top = n + (top - n) * hs
+    }
+    // a sane range (a broken model must not throw the tag across the sky)
+    this.headTop = Math.max(1, Math.min(4, top))
+    return this.headTop
+  }
+
   /** Apply a (possibly new) look. Safe to call often; no-op when unchanged. */
   setLook(equipped: LegionEquipped, proportions: Partial<LegionProportions>) {
     const next: Look = { equipped: { ...equipped }, proportions: { ...proportions } }
@@ -368,6 +395,8 @@ export class RemoteAvatar {
       JSON.stringify(this.look.proportions) === JSON.stringify(next.proportions)
     this.look = next
     if (same) return
+    // a new look: measure the top again soon (once the parts are on)
+    this.topAt = -1e9
     void this.apply(next, ++this.revision)
   }
 

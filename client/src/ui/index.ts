@@ -45,7 +45,7 @@ import VoxelTerrain from '../voxel'
 import GameWorld from '../world'
 import { boxity, type SettingKey } from '../bloxity'
 import { DEFAULT_GRAPHICS, presetOf, quality, qualityFromSetting } from '../bloxity/quality'
-import { GEN_LATEST, findSpawn } from '../../../server/src/sim/worldgen.ts'
+import { GEN_LATEST, findWorldSpawn } from '../../../server/src/sim/worldgen.ts'
 import type { InvOp } from '../inventory'
 import { B, SOLID, bedPartner, isBedHead } from '../../../server/src/sim/blocks.ts'
 
@@ -844,7 +844,7 @@ export default class UI {
       const w = snap.welcome
       this.waypoints.set(w?.waypoints ?? [])
       this.bed = w?.bed ?? null
-      const spawn = w?.spawn ?? findSpawn(snap.seed, 0, 0, snap.gen)
+      const spawn = w?.spawn ?? findWorldSpawn(snap.seed, snap.gen)
       this.enterWorld(w?.pos ?? spawn, spawn)
       if (w?.survival) this.control.survival.load(w.survival)
       if (w && !w.persistent) console.log('[multiplayer] playing as a guest: progress on this server is not saved')
@@ -1034,7 +1034,7 @@ export default class UI {
     this.bed = null
     this.world.startLocal()
     this.control.inventory.clear()
-    const spawn = findSpawn(seed, 0, 0, GEN_LATEST)
+    const spawn = findWorldSpawn(seed, GEN_LATEST)
     this.enterWorld(spawn, spawn)
     void this.saveGame()
     // a second save once the view has loaded gives the world list a proper picture
@@ -1062,7 +1062,7 @@ export default class UI {
     this.world.startLocal({ time: d.time, furnaces: d.furnaces, chests: d.chests, mobs: d.mobs })
     this.control.inventory.clear()
     this.control.inventory.load(d.inventory)
-    this.enterWorld(d.pos ?? findSpawn(d.seed, 0, 0, gen), d.spawn ?? findSpawn(d.seed, 0, 0, gen))
+    this.enterWorld(d.pos ?? findWorldSpawn(d.seed, gen), d.spawn ?? findWorldSpawn(d.seed, gen))
     this.control.survival.load(d.survival)
     this.flash(this.loadModal)
     return true

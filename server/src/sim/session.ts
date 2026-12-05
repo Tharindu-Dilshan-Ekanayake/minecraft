@@ -90,7 +90,7 @@ import { BEACON_BASE, BEACON_EFFECTS, BEACON_NEEDS } from './content/data/drift.
 import { isRail, shapeRail } from './rails.ts'
 import { findRecipe } from './crafting.ts'
 import { EYE_HEIGHT } from './constants.ts'
-import { findSpawn, structureLootAt, villageAt } from './worldgen.ts'
+import { findSpawn, findWorldSpawn, structureLootAt, villageAt } from './worldgen.ts'
 import { VILLAGE_RADIUS } from './villages.ts'
 import { PROFESSIONS, nextLevelXp, offersOf, tradeDone, tradeList, tradePrice, type Offer } from './townsfolk.ts'
 import { findCinderSpot, isCinder, toCinder, toWorld } from './cinder.ts'
@@ -712,7 +712,7 @@ export class GameSession {
     // content phase 12: a Drift Gate goes to the Drift's main island, and from the Drift back to the world's spawn
     if (gate === B.drift_gate) {
       if (isDrift(z)) {
-        const s = this.world.seed !== undefined ? findSpawn(this.world.seed, 0, 0, gen) : null
+        const s = this.world.seed !== undefined ? findWorldSpawn(this.world.seed, gen) : null
         dest = s ? { x: Math.floor(s.x), y: Math.floor(s.y), z: Math.floor(s.z) } : null
         if (dest) while (dest.y < HEIGHT - 3 && (SOLID[get(dest.x, dest.y, dest.z)] || SOLID[get(dest.x, dest.y + 1, dest.z)])) dest.y++
       } else dest = driftArrival(get, id => SOLID[id] === 1)

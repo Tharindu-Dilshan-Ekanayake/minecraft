@@ -63,8 +63,9 @@ import { waterPush } from '../../../server/src/sim/water.ts'
 const GRAVITY = 32
 const JUMP_VELOCITY = 8.95 // 1.25 blocks
 const TERMINAL = 78.4
-const WALK = 4.317
-const SPRINT = 5.612
+/** blocks / s: a quarter faster than the classic 4.317 / 5.612 (players asked for brisker movement) */
+const WALK = 5.4
+const SPRINT = 7.0
 const SNEAK = 1.31
 /** the longest physics step (s): longer frames run several */
 const MAX_STEP = 0.05
