@@ -5,6 +5,9 @@ export default class Core {
   constructor() {
     this.camera = new THREE.PerspectiveCamera()
     this.renderer = new THREE.WebGLRenderer()
+    // the shader error check asks the GPU for the compile result at once: the CPU waits for each
+    // shader to finish (a stall per new shader on a slow phone). Kept in development only
+    this.renderer.debug.checkShaderErrors = import.meta.env.DEV
     this.scene = new THREE.Scene()
     this.ambient = new THREE.AmbientLight(0xffffff, 0.8)
     this.sun = new THREE.DirectionalLight(0xffffff, 0.75)
@@ -48,9 +51,12 @@ export default class Core {
 
     // pixel ratio follows the quality preset (LOW = 1)
     // and the adaptive resolution scale (a weak GPU draws fewer pixels, the page stretches them)
+    // (one resize of the drawing buffer, and only when the ratio really changed: each one makes the GPU
+    // stop and wait, a visible hitch; setPixelRatio and then setSize did it twice, on any quality change)
     const pixels = () => {
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, quality.get().dpr) * quality.scale)
-      this.renderer.setSize(window.innerWidth, window.innerHeight)
+      const ratio = Math.min(window.devicePixelRatio || 1, quality.get().dpr) * quality.scale
+      if (ratio === this.renderer.getPixelRatio()) return
+      this.renderer.setDrawingBufferSize(window.innerWidth, window.innerHeight, ratio)
     }
     quality.onChange(pixels)
     quality.onScale(pixels)

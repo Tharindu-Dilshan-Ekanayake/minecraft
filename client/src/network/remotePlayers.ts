@@ -113,6 +113,8 @@ export default class RemotePlayers {
     this.head = new THREE.InstancedMesh(headGeometry, headMaterial, MAX_PLAYERS)
     this.body.count = 0
     this.head.count = 0
+    // (hidden while empty: three still sets up an instanced mesh's buffers for a draw of none)
+    this.body.visible = this.head.visible = false
     // instances move around the whole world, skip per-mesh frustum culling
     this.body.frustumCulled = false
     this.head.frustumCulled = false
@@ -185,6 +187,7 @@ export default class RemotePlayers {
 
     this.body.count = this.index
     this.head.count = this.index
+    this.body.visible = this.head.visible = this.index > 0
     this.body.instanceMatrix.needsUpdate = true
     this.head.instanceMatrix.needsUpdate = true
   }
@@ -389,6 +392,7 @@ export default class RemotePlayers {
     for (const [id, s] of this.tracked) this.remove(id, s)
     this.body.count = 0
     this.head.count = 0
+    this.body.visible = this.head.visible = false
     this.tags.begin()
     this.tags.end()
   }

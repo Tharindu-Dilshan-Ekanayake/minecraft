@@ -140,6 +140,25 @@ export default class InventoryScreen {
     this.render()
   }
 
+  /**
+   * Lay the screen out once, unseen, while a world is entered: the browser's first layout of it (its
+   * text shaped in the pixel font, every slot's style) was a quarter-second freeze on a slow phone the
+   * first time the inventory opened. Nothing is sent or moved (not a real open / close).
+   */
+  warm() {
+    if (this.isOpen) return
+    this.root.style.visibility = 'hidden'
+    this.root.classList.remove('hidden')
+    this.isOpen = true
+    this.book.attach(2)
+    this.render()
+    void this.root.offsetHeight
+    this.isOpen = false
+    this.book.detach()
+    this.root.classList.add('hidden')
+    this.root.style.visibility = ''
+  }
+
   close() {
     if (!this.isOpen) return
     this.isOpen = false

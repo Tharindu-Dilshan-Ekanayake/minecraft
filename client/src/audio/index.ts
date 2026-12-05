@@ -90,8 +90,9 @@ const MOB_SOUNDS = new Set<EffectName>(['moo', 'oink', 'baa', 'cluck', 'snort', 
 export default class Audio {
   constructor(camera: THREE.PerspectiveCamera) {
     this.camera = camera
+    // not added to the camera: in the scene it re-schedules nine audio-position ramps every frame (three's
+    // AudioListener), and nothing here uses its position (no panners: distance is worked out in play())
     const listener = new THREE.AudioListener()
-    camera.add(listener)
     this.listener = listener
 
     this.music = new Music(listener.context, listener.getInput())

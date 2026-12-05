@@ -477,12 +477,14 @@ export const MOB_MODELS: Record<string, MobModel> = {
 }
 
 /** which model draws a mob: its type, or a variant for its state */
+/** the plain model keys, made once (modelKey runs for every mob every frame) */
+const TYPE_KEYS: string[] = []
 export const modelKey = (type: number, flags: number, variant = 0) => {
   if (type === 5 && flags & FLAG_SHEARED) return '5s'
   if (type === 33 && variant & VARIANT_SADDLE) return '33s'
   if (type === 8 && flags & FLAG_TAMED) return flags & FLAG_SITTING ? '8ts' : '8t'
   if (type === 21 && flags & FLAG_CAPTAIN) return '21c'
-  return String(type)
+  return TYPE_KEYS[type] ?? (TYPE_KEYS[type] = String(type))
 }
 
 const skinTexture = (canvas: HTMLCanvasElement) => {

@@ -6,7 +6,6 @@
  * other players' (LOW: only your own). Cost: one uniform array, a few lines in the fragment shader
  * only while someone near holds a light; no draw calls, nothing allocated per frame.
  */
-import * as THREE from 'three'
 import { BLOCK_DEFS, LIGHT_EMIT } from '../../../server/src/sim/blocks.ts'
 import { terrainUniforms } from './material'
 
@@ -31,7 +30,8 @@ export const heldGlow = (id: string | null | undefined) => {
   return g
 }
 
-const lights = terrainUniforms.uHeld.value as THREE.Vector4[]
+/** x, y, z, level per light, packed (the uniform's own array: three uploads it without copying) */
+const lights = terrainUniforms.uHeld.value as Float32Array
 let count = 0
 let limit = MAX_HELD_LIGHTS
 let clock = 0
@@ -47,7 +47,11 @@ export const beginHeldLights = (dt: number, max: number) => {
 export const addHeldLight = (x: number, y: number, z: number, glow: number, seed = 0) => {
   if (glow <= 0 || count >= limit) return
   const flicker = Math.sin(clock * 9.1 + seed) * 0.18 + Math.sin(clock * 23.7 + seed * 2.3) * 0.12
-  lights[count++].set(x, y, z, glow * HELD_SHARE + flicker)
+  const i = count++ * 4
+  lights[i] = x
+  lights[i + 1] = y
+  lights[i + 2] = z
+  lights[i + 3] = glow * HELD_SHARE + flicker
 }
 
 export const heldLightCount = () => count

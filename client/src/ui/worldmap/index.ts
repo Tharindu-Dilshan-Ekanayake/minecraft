@@ -3,12 +3,14 @@ import type Control from '../../control'
 import type Network from '../../network'
 import Waypoints, { WAYPOINT_COLORS } from '../../waypoints'
 
-const ZOOMS = [1, 2, 4, 8]
+/** screen pixels per block (0.5: zoomed out, every 2nd block) */
+const ZOOMS = [0.5, 1, 2, 4, 8]
 /** unexplored ground */
 const EMPTY = 0xff1b1b1b
 
 /**
- * World map screen (M): every explored chunk, drag to move, wheel / buttons
+ * World map screen (M): every explored chunk and, a little dimmed, a preview of
+ * the land round them worked out from the seed (map/preview.worker.ts), drag to move, wheel / buttons
  * to zoom, players and waypoints with names, and the waypoint list (add here,
  * show / hide, colour, delete). Drawn on demand on a 2D canvas.
  */
@@ -95,7 +97,7 @@ export default class WorldMap {
   nameInput: HTMLInputElement
   isOpen = false
   onClose: (() => void) | null = null
-  zoom = 1
+  zoom = 2
   panX = 0
   panZ = 0
   private drag: { x: number; y: number; panX: number; panZ: number } | null = null
@@ -157,9 +159,11 @@ export default class WorldMap {
     const z = ZOOMS[this.zoom]
     const W = this.canvas.width
     const H = this.canvas.height
-    // one pixel per block, then scaled up without smoothing
-    const bw = Math.ceil(W / z) + 1
-    const bh = Math.ceil(H / z) + 1
+    // one pixel per block (zoomed out: every `step`th block), then scaled up without smoothing
+    const step = z < 1 ? Math.round(1 / z) : 1
+    const per = z * step
+    const bw = Math.ceil(W / per) + 1
+    const bh = Math.ceil(H / per) + 1
     if (!this.img || this.img.width !== bw || this.img.height !== bh) {
       this.base.width = bw
       this.base.height = bh
@@ -169,15 +173,17 @@ export default class WorldMap {
     const b = this.control.body
     const cx = b.x + this.panX
     const cz = b.z + this.panZ
-    const x0 = Math.floor(cx - W / z / 2)
-    const z0 = Math.floor(cz - H / z / 2)
-    this.tiles.paint(this.buf!, bw, bh, x0, z0, EMPTY)
+    // (on the step's grid: panning does not make the picture shimmer)
+    const x0 = Math.floor((cx - W / z / 2) / step) * step
+    const z0 = Math.floor((cz - H / z / 2) / step) * step
+    this.tiles.paint(this.buf!, bw, bh, x0, z0, EMPTY, step)
+    this.tiles.wantPreview(x0, z0, x0 + bw * step, z0 + bh * step, z >= 1)
     this.base.getContext('2d')!.putImageData(this.img, 0, 0)
     const g = this.ctx
     g.imageSmoothingEnabled = false
     const ox = -(cx - W / z / 2 - x0) * z
     const oy = -(cz - H / z / 2 - z0) * z
-    g.drawImage(this.base, ox, oy, bw * z, bh * z)
+    g.drawImage(this.base, ox, oy, bw * per, bh * per)
 
     const sx = (x: number) => (x - (cx - W / z / 2)) * z
     const sy = (wz: number) => (wz - (cz - H / z / 2)) * z

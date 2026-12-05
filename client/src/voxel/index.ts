@@ -5,8 +5,9 @@
  *   and the single-player simulation; edits are applied here first.
  * - Asks the worker for chunks around the camera: data out to radius + 1.5
  *   (neighbours for lighting), meshes out to radius + 0.5, drops beyond + 2.5.
- * - Chunk meshes are merged into 2 x 2 chunk regions: one opaque (+ one
- *   water) draw call per region, frustum culled per region.
+ * - Chunk meshes are merged into 2 x 2 chunk regions by the worker
+ *   (regions.ts): one opaque (+ one water) draw call per region, frustum
+ *   culled per region. This side only turns them into meshes (uploads).
  * - Multiplayer ("remote"): a chunk's edits come from the server first
  *   (requestEdits -> receiveEdits); only then is the chunk generated, so the
  *   join cost depends on the view distance, never on the world's age.
@@ -19,26 +20,16 @@ import { B, OPAQUE, TARGETABLE } from '../../../server/src/sim/blocks.ts'
 import { cutoutMaterial, opaqueMaterial, waterMaterial } from './material'
 import type { MeshArrays } from './mesher'
 import { SECTIONS, SectionCuller } from './sections'
+import { REGION, applyWrite, type PatchMsg, type RegionMsg, type VertexArrays } from './regions'
 import { cutoutTiles } from './atlas'
 
-/** chunks per render region side (2 x 2 chunks = one draw call) */
-const REGION = 2
 /** ask the server again for chunk edits that did not arrive in this time (ms) */
 const EDITS_RETRY_MS = 1500
-type ChunkMeshData = { cx: number; cz: number; opaque: MeshArrays | null; water: MeshArrays | null; minY: number; maxY: number; vis?: Uint16Array }
-/** a chunk inside a region mesh: its mesh data and where its vertices start in the region's buffers */
-type RegionPart = { key: number; d: ChunkMeshData; ox: number; oz: number; vb: number; cap: number; wb: number }
-type Region = { opaque: THREE.Mesh | null; cutout: THREE.Mesh | null; water: THREE.Mesh | null; parts: RegionPart[]; at: number }
-/**
- * A region brought up to date this recently (ms) waits before the next change: a circuit switching
- * remeshes its chunks one after another over several frames, and the region then takes them in one
- * merge instead of one per chunk. The first change of a burst (a block placed) shows at once.
- */
-const REGION_GAP_MS = 200
+type Region = { opaque: THREE.Mesh | null; cutout: THREE.Mesh | null; water: THREE.Mesh | null }
 /** region updates past the first stop once a frame has spent this long on them (ms) */
 const REGION_FRAME_MS = 2
 /** a region geometry's vertex arrays (shared by its solid and cutout meshes) */
-const regionArrays = (g: THREE.BufferGeometry) => ({
+const regionArrays = (g: THREE.BufferGeometry): VertexArrays => ({
   position: g.attributes.position.array as Uint16Array,
   uv: g.attributes.uvp.array as Uint16Array,
   rep: g.attributes.rep.array as Uint8Array,
@@ -46,6 +37,8 @@ const regionArrays = (g: THREE.BufferGeometry) => ({
   color: g.attributes.tint.array as Uint8Array,
   light: g.attributes.light.array as Uint8Array
 })
+/** the vertex attributes of a region mesh */
+const VERTEX_ATTRS = ['position', 'uvp', 'rep', 'kind', 'tint', 'light'] as const
 /** upload only vertices lo .. hi of a region geometry (bufferSubData of that range; positions only when they changed) */
 const markRange = (g: THREE.BufferGeometry, lo: number, hi: number, positions: boolean) => {
   for (const name of VERTEX_ATTRS) {
@@ -56,127 +49,29 @@ const markRange = (g: THREE.BufferGeometry, lo: number, hi: number, positions: b
     attr.needsUpdate = true
   }
 }
-const regionKeyOf = (cx: number, cz: number) => chunkKey(Math.floor(cx / REGION), Math.floor(cz / REGION))
+/** a chunk's mesh is ready (merged into its region by the worker): its cave-culling table */
+type MeshMsg = { type: 'mesh'; gen: number; cx: number; cz: number; vis?: Uint16Array }
+type DataMsg = { type: 'data'; gen: number; cx: number; cz: number; data: Uint16Array }
 
-const sameArray = (a: ArrayLike<number>, b: ArrayLike<number>) => {
-  if (a === b) return true
+export type RayHit = { x: number; y: number; z: number; nx: number; ny: number; nz: number; id: number; distance: number }
+
+const sameVis = (a: Uint16Array, b: Uint16Array) => {
   if (a.length !== b.length) return false
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
   return true
 }
-/**
- * Two meshes of one chunk with the same shape: the same vertices drawn as the same triangles, only
- * what is on them may differ (a wire's power colour, a lamp's tile, the light). Such a change is
- * patched into the region's buffers in place.
- */
-const sameShape = (a: MeshArrays | null, b: MeshArrays | null) =>
-  a === b ||
-  (!!a &&
-    !!b &&
-    a.vertices === b.vertices &&
-    a.index.length === b.index.length &&
-    a.cutIndex.length === b.cutIndex.length &&
-    // the worker's fingerprints (the full comparison only for meshes without one)
-    (a.shape !== undefined && b.shape !== undefined ? a.shape === b.shape : sameArray(a.bands, b.bands) &&
-    sameArray(a.cutBands, b.cutBands) &&
-    sameArray(a.index, b.index) &&
-    sameArray(a.cutIndex, b.cutIndex) &&
-    sameArray(a.position, b.position)))
-/** the vertex attributes of a region mesh, in the order of `writeVertices` */
-const VERTEX_ATTRS = ['position', 'uvp', 'rep', 'kind', 'tint', 'light'] as const
-/** write one chunk's vertices into region buffers from vertex `vb` (positions shifted to the chunk's place) */
-const writeVertices = (out: { position: Uint16Array; uv: Uint16Array; rep: Uint8Array; kind: Uint8Array; color: Uint8Array; light: Uint8Array }, a: MeshArrays, vb: number, ox: number, oz: number, positions = true) => {
-  const n = a.vertices
-  const position = out.position
-  // (the same shape: the positions there are already these)
-  if (positions)
-    for (let i = 0; i < n; i++) {
-      position[(vb + i) * 3] = a.position[i * 3] + ox
-      position[(vb + i) * 3 + 1] = a.position[i * 3 + 1]
-      position[(vb + i) * 3 + 2] = a.position[i * 3 + 2] + oz
-    }
-  out.uv.set(a.uv, vb * 2)
-  out.rep.set(a.rep, vb * 2)
-  out.kind.set(a.kind, vb)
-  out.color.set(a.color, vb * 3)
-  out.light.set(a.light, vb * 2)
-}
 
-/** room to grow: a slot (or index list) of a region that changes, so a chunk's next shape still fits */
-const grow = (n: number) => (n ? n + (n >> 2) + 64 : 0)
-
-/**
- * The index lists section by section across the chunks (cave culling draws a slice of sections), each
- * chunk's indices shifted to its slot. Writes `out` from 0; returns the section bands.
- */
-const sectionIndex = (parts: MeshArrays[], first: number[], which: 'index' | 'cutIndex', bandsOf: 'bands' | 'cutBands', out: Uint16Array | Uint32Array) => {
-  const bands = new Int32Array(SECTIONS + 1)
-  let ib = 0
-  for (let s = 0; s < SECTIONS; s++) {
-    bands[s] = ib
-    for (let p = 0; p < parts.length; p++) {
-      const a = parts[p]
-      const idx = a[which]
-      const b = a[bandsOf]
-      const base = first[p]
-      for (let j = b[s]; j < b[s + 1]; j++) out[ib++] = idx[j] + base
-    }
+/** a region mesh draws only its sections lo..hi (none when hi < lo) */
+const drawSections = (m: THREE.Mesh | null, lo: number, hi: number) => {
+  if (!m) return
+  if (hi < lo) {
+    m.visible = false
+    return
   }
-  bands[SECTIONS] = ib
-  return bands
+  const bands = m.userData.bands as Int32Array
+  m.visible = true
+  m.geometry.setDrawRange(bands[lo], bands[hi + 1] - bands[lo])
 }
-
-/**
- * Concatenate chunk mesh arrays into one region mesh (positions shifted per chunk). Each chunk gets a
- * slot of vertices; with `slack` (a region that changes) the slots and index lists have room to grow,
- * so the next change usually rewrites one chunk's slot in place (`patchRegion`).
- */
-const merge = (parts: { a: MeshArrays; ox: number; oz: number }[], slack = false) => {
-  const first: number[] = []
-  const caps: number[] = []
-  let vcap = 0
-  let indices = 0
-  let cutCount = 0
-  for (const p of parts) {
-    const cap = slack ? grow(p.a.vertices) : p.a.vertices
-    first.push(vcap)
-    caps.push(cap)
-    vcap += cap
-    indices += p.a.index.length
-    cutCount += p.a.cutIndex.length
-  }
-  const position = new Uint16Array(vcap * 3)
-  const uv = new Uint16Array(vcap * 2)
-  const rep = new Uint8Array(vcap * 2)
-  const kind = new Uint8Array(vcap)
-  const color = new Uint8Array(vcap * 3)
-  const light = new Uint8Array(vcap * 2)
-  const big = vcap > 65535
-  const indexOf = (n: number) => (big ? new Uint32Array(slack ? grow(n) : n) : new Uint16Array(slack ? grow(n) : n))
-  const index = indexOf(indices)
-  const cutIndex = indexOf(cutCount)
-  const out = { position, uv, rep, kind, color, light }
-  parts.forEach(({ a, ox, oz }, i) => writeVertices(out, a, first[i], ox, oz))
-  const arrays = parts.map(p => p.a)
-  const bands = sectionIndex(arrays, first, 'index', 'bands', index)
-  const cutBands = sectionIndex(arrays, first, 'cutIndex', 'cutBands', cutIndex)
-  const merged: MeshArrays = { position, uv, rep, kind, color, light, index, vertices: vcap, bands, cutIndex, cutBands }
-  return { merged, first, caps }
-}
-type MeshMsg = {
-  type: 'mesh'
-  gen: number
-  cx: number
-  cz: number
-  opaque: MeshArrays | null
-  water: MeshArrays | null
-  minY: number
-  maxY: number
-  vis?: Uint16Array
-}
-type DataMsg = { type: 'data'; gen: number; cx: number; cz: number; data: Uint16Array }
-
-export type RayHit = { x: number; y: number; z: number; nx: number; ny: number; nz: number; id: number; distance: number }
 
 export default class VoxelTerrain {
   constructor(scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
@@ -210,13 +105,20 @@ export default class VoxelTerrain {
   private retryAt = 0
 
   private requested = new Map<number, boolean>()
-  private chunkMeshes = new Map<number, ChunkMeshData>()
+  /** chunks with a mesh -> their cave-culling table */
+  private chunkVis = new Map<number, Uint16Array | undefined>()
   private regions = new Map<number, Region>()
-  private dirtyRegions = new Set<number>()
+  /** region / patch messages from the worker, applied a few a frame (in order) */
+  private regionQueue: (RegionMsg | PatchMsg)[] = []
   /** cave culling: on (tests turn it off to compare); what changed since it last ran */
   caveCulling = true
   private culler = new SectionCuller()
   private cullDirty = true
+  /** regions changed (new meshes, new bands): their draw ranges are set again from the last search */
+  private rangesDirty = true
+  /** the last search: culling on, its radius */
+  private cullOn = false
+  private cullR = 0
   /** the camera section (and culling on / off) it last ran for */
   private cullAt = [NaN, NaN, NaN, NaN]
   private centreX = NaN
@@ -294,7 +196,7 @@ export default class VoxelTerrain {
   }
   /** chunks get a mesh out to radius + meshMargin (quality preset) */
   meshMargin = 0.5
-  /** regions re-merged per frame at most (the quality preset sets it) */
+  /** region updates (uploads) per frame at most (the quality preset sets it) */
   regionRebuilds = 8
 
   // ------------------------------------------------------------ blocks
@@ -414,7 +316,7 @@ export default class VoxelTerrain {
 
   update() {
     if (!this.active) return
-    this.rebuildRegions(this.regionRebuilds)
+    this.applyRegions(this.regionRebuilds)
     this.cull()
     if (this.remote && this.asked.size && performance.now() >= this.retryAt) this.retryAsks()
     const cx = Math.floor(this.camera.position.x / CHUNK)
@@ -488,9 +390,20 @@ export default class VoxelTerrain {
     if (want.length) this.worker.postMessage({ type: 'want', chunks: want })
   }
 
-  private onWorker = (e: MessageEvent<DataMsg | MeshMsg>) => {
+  private onWorker = (e: MessageEvent<DataMsg | MeshMsg | RegionMsg | PatchMsg>) => {
     const m = e.data
     if (m.gen !== this.gen) return
+    if (m.type === 'region' || m.type === 'patch') {
+      const q = this.regionQueue
+      // a whole region makes what is still waiting for it useless
+      if (m.type === 'region') {
+        let j = 0
+        for (let i = 0; i < q.length; i++) if (q[i].rk !== m.rk) q[j++] = q[i]
+        q.length = j
+      }
+      q.push(m)
+      return
+    }
     const key = chunkKey(m.cx, m.cz)
     if (!this.requested.has(key)) return
     if (m.type === 'data') {
@@ -498,7 +411,12 @@ export default class VoxelTerrain {
       this.onChunk?.(m.cx, m.cz)
     } else if (m.type === 'mesh') {
       if (!this.requested.get(key)) return
-      this.setMesh(key, m)
+      // the search again only if what the chunk lets through changed (a block mined inside a hill
+      // mostly does not: its region's draw ranges are set again when it arrives, that is all)
+      const old = this.chunkVis.get(key)
+      if (!this.chunkVis.has(key) || !old || !m.vis || !sameVis(old, m.vis)) this.cullDirty = true
+      this.chunkVis.set(key, m.vis)
+      this.regionUpdates.meshes++
     }
   }
 
@@ -542,14 +460,7 @@ export default class VoxelTerrain {
     return [make(a.index, a.bands, material), make(a.cutIndex, a.cutBands, cutMaterial)]
   }
 
-  private setMesh(key: number, m: MeshMsg) {
-    this.chunkMeshes.set(key, { cx: m.cx, cz: m.cz, opaque: m.opaque, water: m.water, minY: m.minY, maxY: m.maxY, vis: m.vis })
-    this.regionUpdates.meshes++
-    this.dirtyRegions.add(regionKeyOf(m.cx, m.cz))
-    this.cullDirty = true
-  }
-
-  private visOf = (cx: number, cz: number) => this.chunkMeshes.get(chunkKey(cx, cz))?.vis
+  private visOf = (cx: number, cz: number) => this.chunkVis.get(chunkKey(cx, cz))
 
   /**
    * Cave culling: when the camera enters another section or the terrain changed, find the sections it
@@ -566,23 +477,31 @@ export default class VoxelTerrain {
     const sz = Math.floor(p.z / CHUNK)
     const mode = this.caveCulling && !inside ? 1 : 0
     const k = this.cullAt
-    if (!this.cullDirty && k[0] === sx && k[1] === sy && k[2] === sz && k[3] === mode) return
+    const moved = k[0] !== sx || k[1] !== sy || k[2] !== sz || k[3] !== mode
+    if (!this.cullDirty && !moved && !this.rangesDirty) return
+    if (this.cullDirty || moved) {
+      k[0] = sx
+      k[1] = sy
+      k[2] = sz
+      k[3] = mode
+      this.cullR = Math.ceil(this.radius + this.meshMargin) + 1
+      this.cullOn = this.caveCulling && !inside && this.culler.run(p.x, p.y, p.z, this.cullR, this.visOf)
+    }
     this.cullDirty = false
-    k[0] = sx
-    k[1] = sy
-    k[2] = sz
-    k[3] = mode
-    const r = Math.ceil(this.radius + this.meshMargin) + 1
-    const on = this.caveCulling && !inside && this.culler.run(p.x, p.y, p.z, r, this.visOf)
-    const ccx = Math.floor(p.x / CHUNK)
-    const ccz = Math.floor(p.z / CHUNK)
+    this.rangesDirty = false
+    const r = this.cullR
+    const on = this.cullOn
+    const ccx = k[0]
+    const ccz = k[2]
     const side = this.culler.side
     const seen = this.culler.visible
-    for (const [rk, region] of this.regions) {
+    // (forEach and plain numbers: no little arrays per region, this runs at every section crossed)
+    this.regions.forEach((region, rk) => {
       let lo = SECTIONS
       let hi = -1
       if (on) {
-        const [rx, rz] = chunkOf(rk)
+        const rx = Math.floor(rk / 65536) - 32768
+        const rz = (rk % 65536) - 32768
         for (let dz = 0; dz < REGION; dz++)
           for (let dx = 0; dx < REGION; dx++) {
             const ox = rx * REGION + dx - ccx
@@ -604,24 +523,15 @@ export default class VoxelTerrain {
         lo = 0
         hi = SECTIONS - 1
       }
-      for (const m of [region.opaque, region.cutout, region.water]) {
-        if (!m) continue
-        const bands = m.userData.bands as Int32Array
-        if (hi < lo) {
-          m.visible = false
-          continue
-        }
-        m.visible = true
-        m.geometry.setDrawRange(bands[lo], bands[hi + 1] - bands[lo])
-      }
-    }
+      drawSections(region.opaque, lo, hi)
+      drawSections(region.cutout, lo, hi)
+      drawSections(region.water, lo, hi)
+    })
   }
 
+  /** a chunk lost its mesh (the worker hears it too, and updates its region) */
   private disposeMesh(key: number) {
-    const d = this.chunkMeshes.get(key)
-    if (!d) return
-    this.chunkMeshes.delete(key)
-    this.dirtyRegions.add(regionKeyOf(d.cx, d.cz))
+    if (this.chunkVis.delete(key)) this.cullDirty = true
   }
 
   private disposeRegion(rk: number) {
@@ -639,168 +549,84 @@ export default class VoxelTerrain {
   regionUpdates = { patched: 0, rebuilt: 0, meshes: 0 }
 
   /**
-   * A changed region whose chunks still fit their slots gets just the changed chunks' vertices written
-   * into its buffers (circuits switching: wire colours, lamp tiles, the light on things); when a chunk's
-   * shape changed, the index lists are rebuilt in place too. Only those ranges are uploaded: no merge of
-   * the other chunks, no new buffers. Returns its cost (0.25 colours only, 1 with new index lists), or
-   * 0: something does not fit, merge it again.
+   * Bring up to `max` region updates from the worker in (a new region counts 1: its buffers are
+   * uploaded; a patch 0.25, or 1 with new index lists); past the first one, at most ~2 ms a frame.
    */
-  private patchRegion(region: Region, rx: number, rz: number): number {
-    const parts = region.parts
-    const solid = (region.opaque ?? region.cutout)?.geometry
-    const water = region.water?.geometry
+  private applyRegions(max: number) {
+    const q = this.regionQueue
+    if (!q.length) return
+    let n = 0
     let i = 0
-    let reindex = false
-    let indices = 0
-    let cutCount = 0
-    // check first (nothing is written unless all of it fits)
-    for (let dz = 0; dz < REGION; dz++)
-      for (let dx = 0; dx < REGION; dx++) {
-        const key = chunkKey(rx * REGION + dx, rz * REGION + dz)
-        const d = this.chunkMeshes.get(key)
-        if (!d || (!d.opaque && !d.water)) continue
-        const p = parts[i++]
-        if (!p || p.key !== key) return 0
-        indices += d.opaque?.index.length ?? 0
-        cutCount += d.opaque?.cutIndex.length ?? 0
-        if (p.d === d) continue
-        if (d.minY !== p.d.minY || d.maxY !== p.d.maxY || !sameShape(p.d.water, d.water)) return 0
-        if (sameShape(p.d.opaque, d.opaque)) continue
-        if (!d.opaque || !p.d.opaque || d.opaque.vertices > p.cap || !solid) return 0
-        reindex = true
-      }
-    if (i !== parts.length) return 0
-    const solidIndex = region.opaque?.geometry.index
-    const cutIndex = region.cutout?.geometry.index
-    if (reindex) {
-      if (indices > (solidIndex?.array.length ?? 0) || cutCount > (cutIndex?.array.length ?? 0)) return 0
+    const t0 = performance.now()
+    while (i < q.length && n < max && (n === 0 || performance.now() - t0 <= REGION_FRAME_MS)) {
+      const m = q[i++]
+      n += m.type === 'region' ? this.setRegion(m) : this.patchRegion(m)
     }
-    let lo = Infinity
-    let hi = -1
-    let moved = false
-    let wlo = Infinity
-    let whi = -1
-    for (const p of parts) {
-      const d = this.chunkMeshes.get(p.key)!
-      if (d === p.d) continue
-      if (d.opaque && d.opaque !== p.d.opaque && solid) {
-        const reshaped = !sameShape(p.d.opaque, d.opaque)
-        writeVertices(regionArrays(solid), d.opaque, p.vb, p.ox, p.oz, reshaped)
-        moved ||= reshaped
-        lo = Math.min(lo, p.vb)
-        hi = Math.max(hi, p.vb + d.opaque.vertices)
-      }
-      if (d.water && d.water !== p.d.water && water) {
-        writeVertices(regionArrays(water), d.water, p.wb, p.ox, p.oz, false)
-        wlo = Math.min(wlo, p.wb)
-        whi = Math.max(whi, p.wb + d.water.vertices)
-      }
-      p.d = d
-    }
-    if (solid && hi > lo) markRange(solid, lo, hi, moved)
-    if (water && whi > wlo) markRange(water, wlo, whi, false)
-    if (reindex) {
-      const arrays = parts.map(p => p.d.opaque).filter((a): a is MeshArrays => !!a)
-      const first = parts.filter(p => p.d.opaque).map(p => p.vb)
-      const rewrite = (mesh: THREE.Mesh | null, which: 'index' | 'cutIndex', bandsOf: 'bands' | 'cutBands') => {
-        const attr = mesh?.geometry.index
-        if (!mesh || !attr) return
-        const bands = sectionIndex(arrays, first, which, bandsOf, attr.array as Uint16Array | Uint32Array)
-        mesh.userData.bands = bands
-        attr.updateRange.offset = 0
-        attr.updateRange.count = bands[SECTIONS]
-        attr.needsUpdate = true
-      }
-      rewrite(region.opaque, 'index', 'bands')
-      rewrite(region.cutout, 'cutIndex', 'cutBands')
-      // the draw ranges follow the new bands
-      this.cullDirty = true
-      return 1
-    }
-    return 0.25
+    q.splice(0, i)
   }
 
-  /** bring up to `max` changed regions up to date (a merge counts 1, a patch its cost) */
-  private rebuildRegions(max: number) {
-    let n = 0
-    const now = performance.now()
-    for (const rk of this.dirtyRegions) {
-      // and past the first one, at most ~2 ms a frame (a slow phone does one, a fast PC several)
-      if (n >= max || (n > 0 && performance.now() - now > REGION_FRAME_MS)) break
-      const old = this.regions.get(rk)
-      // updated a moment ago: stays dirty, for later
-      if (old && now - old.at < REGION_GAP_MS) continue
-      this.dirtyRegions.delete(rk)
-      const [rx, rz] = chunkOf(rk)
-      const cost = old ? this.patchRegion(old, rx, rz) : 0
-      if (cost) {
-        old!.at = now
-        this.regionUpdates.patched++
-        n += cost
-        continue
-      }
-      n++
-      this.regionUpdates.rebuilt++
-      this.disposeRegion(rk)
-      const opaque: { a: MeshArrays; ox: number; oz: number }[] = []
-      const water: { a: MeshArrays; ox: number; oz: number }[] = []
-      const parts: RegionPart[] = []
-      let wb = 0
-      let minY = Infinity
-      let maxY = -Infinity
-      for (let dz = 0; dz < REGION; dz++)
-        for (let dx = 0; dx < REGION; dx++) {
-          const key = chunkKey(rx * REGION + dx, rz * REGION + dz)
-          const d = this.chunkMeshes.get(key)
-          if (!d) continue
-          const ox = dx * CHUNK * 16
-          const oz = dz * CHUNK * 16
-          if (d.opaque) opaque.push({ a: d.opaque, ox, oz })
-          if (d.water) water.push({ a: d.water, ox, oz })
-          if (d.opaque || d.water) {
-            parts.push({ key, d, ox, oz, vb: 0, cap: 0, wb })
-            wb += d.water?.vertices ?? 0
-            minY = Math.min(minY, d.minY)
-            maxY = Math.max(maxY, d.maxY)
-          }
-        }
-      if (!opaque.length && !water.length) continue
-      // the same chunks as before, one of them changed (circuits, building): its slots get room to grow.
-      // (Not while the region fills up as chunks load: no spare memory for terrain nobody changes.)
-      const changing = !!old && old.parts.length === parts.length && old.parts.every((p, i) => p.key === parts[i].key)
-      const solidMerge = opaque.length ? merge(opaque, changing) : null
-      if (solidMerge) {
-        let j = 0
-        for (const p of parts) {
-          if (!p.d.opaque) continue
-          p.vb = solidMerge.first[j]
-          p.cap = solidMerge.caps[j++]
-        }
-      }
-      const [solid, cutout] = solidMerge ? this.buildMeshes(solidMerge.merged, opaqueMaterial, cutoutMaterial, rx, rz, minY, maxY) : [null, null]
-      const region: Region = {
-        opaque: solid,
-        cutout,
-        water: water.length ? this.buildMeshes(merge(water).merged, waterMaterial, null, rx, rz, minY, maxY)[0] : null,
-        parts,
-        at: now
-      }
-      for (const m of [region.opaque, region.cutout, region.water]) if (m) this.group.add(m)
-      this.regions.set(rk, region)
-      this.cullDirty = true
+  /** a region merged by the worker: its meshes replace the old ones */
+  private setRegion(m: RegionMsg) {
+    this.disposeRegion(m.rk)
+    this.regionUpdates.rebuilt++
+    this.rangesDirty = true
+    if (!m.solid && !m.water) return 1
+    const [rx, rz] = chunkOf(m.rk)
+    const [opaque, cutout] = m.solid ? this.buildMeshes(m.solid, opaqueMaterial, cutoutMaterial, rx, rz, m.minY, m.maxY) : [null, null]
+    const water = m.water ? this.buildMeshes(m.water, waterMaterial, null, rx, rz, m.minY, m.maxY)[0] : null
+    const region: Region = { opaque, cutout, water }
+    for (const mesh of [opaque, cutout, water]) if (mesh) this.group.add(mesh)
+    this.regions.set(m.rk, region)
+    return 1
+  }
+
+  /**
+   * Changed chunks that still fit their slots, written into the region's buffers in place: only those
+   * ranges are uploaded (no new buffers). Index lists rewritten from 0 when a shape changed.
+   */
+  private patchRegion(m: PatchMsg) {
+    const region = this.regions.get(m.rk)
+    if (!region) return 0
+    this.regionUpdates.patched++
+    const solid = (region.opaque ?? region.cutout)?.geometry
+    const water = region.water?.geometry
+    if (solid && m.solid.length) {
+      const out = regionArrays(solid)
+      for (const w of m.solid) applyWrite(out, w)
+      markRange(solid, m.lo, m.hi, m.moved)
     }
+    if (water && m.water.length) {
+      const out = regionArrays(water)
+      for (const w of m.water) applyWrite(out, w)
+      markRange(water, m.wlo, m.whi, false)
+    }
+    const rewrite = (mesh: THREE.Mesh | null, data: PatchMsg['index']) => {
+      const attr = mesh?.geometry.index
+      if (!mesh || !attr || !data) return
+      ;(attr.array as Uint16Array | Uint32Array).set(data.list, 0)
+      mesh.userData.bands = data.bands
+      attr.updateRange.offset = 0
+      attr.updateRange.count = data.bands[SECTIONS]
+      attr.needsUpdate = true
+    }
+    if (!m.index && !m.cut) return 0.25
+    rewrite(region.opaque, m.index)
+    rewrite(region.cutout, m.cut)
+    // the draw ranges follow the new bands
+    this.rangesDirty = true
+    return 1
   }
 
   private clearMeshes() {
     for (const rk of [...this.regions.keys()]) this.disposeRegion(rk)
-    this.chunkMeshes.clear()
-    this.dirtyRegions.clear()
+    this.chunkVis.clear()
+    this.regionQueue.length = 0
   }
 
   /** loaded meshes and their triangle total (perf overlay / tests) */
   /** chunks with a mesh (the title screen waits for its view) */
   get meshedChunks() {
-    return this.chunkMeshes.size
+    return this.chunkVis.size
   }
 
   stats() {
@@ -813,6 +639,6 @@ export default class VoxelTerrain {
         const bands = m.userData.bands as Int32Array
         triangles += (bands[SECTIONS] - bands[0]) / 3
       }
-    return { chunks: this.requested.size, loaded: this.world.chunks.size, meshedChunks: this.chunkMeshes.size, meshes, triangles }
+    return { chunks: this.requested.size, loaded: this.world.chunks.size, meshedChunks: this.chunkVis.size, meshes, triangles }
   }
 }

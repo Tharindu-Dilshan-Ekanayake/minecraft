@@ -5,7 +5,7 @@ import Control from './control'
 import Player from './player'
 import VoxelTerrain from './voxel'
 import { blockIcon } from './voxel/atlas'
-import { setWaterView } from './voxel/material'
+import { setWaterView, warmTerrain } from './voxel/material'
 import { addHeldLight, beginHeldLights, endHeldLights, heldGlow } from './voxel/heldLight'
 import Sky from './sky'
 import Weather from './weather'
@@ -221,7 +221,9 @@ const updatePlace = () => {
  * out half a chunk at a time once the larger view would fit well (80 % of the budget, for 4 s), up to
  * the player's own distance. It lets go when anything else changes the distance or the preset.
  */
-const TRI_BUDGET = { LOW: 100_000, MEDIUM: 300_000, HIGH: 300_000 } as const
+// a little under the hard budgets (100k / 300k): the guard sees a frame only after it was drawn, and
+// a quick turn towards a busy view went 1 % past it for a frame before the trim
+const TRI_BUDGET = { LOW: 95_000, MEDIUM: 285_000, HIGH: 285_000 } as const
 const TRI_FLOOR = 2
 let triHeavy = 0
 let triLight = 0
@@ -264,6 +266,13 @@ const guardTriangles = (dt: number) => {
     if (guardRadius === trimmedFrom) trimmedFrom = 0
     triLight = 0
   }
+}
+
+// all the shaders at once while a world is entered (the models were just built): compiled and linked
+// in the GPU process alongside the loading, instead of one stall per new kind of thing mid-play
+ui.warmShaders = () => {
+  warmTerrain(renderer, scene, camera)
+  renderer.compile(hand.scene, hand.camera)
 }
 
 // the world list shows a small picture of where the player was (one extra frame, at save time only)

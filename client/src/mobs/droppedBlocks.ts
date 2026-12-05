@@ -36,9 +36,9 @@ uniform vec3 uSkyColor;
 uniform vec3 uAmbient;
 #include <fog_pars_vertex>
 vec3 lightCurve(float sky, float block) {
-  vec3 l = max(vec3(sky * uSky) * uSkyColor, vec3(block) * vec3(1.0, 0.93, 0.82));
+  vec3 l = min(max(vec3(sky * uSky) * uSkyColor, vec3(block) * vec3(1.0, 0.93, 0.82)), vec3(1.0));
   vec3 curve = mix(l / (4.0 - 3.0 * l), l, 0.55);
-  return max(curve, max(vec3(0.05), uAmbient));
+  return max(curve, max(vec3(0.07), uAmbient));
 }
 void main() {
   // the face's tile (faces in BoxGeometry order: +x, -x, +y, -y, +z, -z)

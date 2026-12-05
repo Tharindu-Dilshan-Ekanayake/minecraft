@@ -271,8 +271,8 @@ export default class Sky {
     this.background.copy(u.uHorizon.value)
     if (dusk > 0) this.background.lerp(DUSK_GLOW, dusk * 0.18 * (1 - oc))
 
-    // terrain light
-    terrainUniforms.uSky.value = 0.26 + 0.74 * d
+    // terrain light (a moonlit night: dim and blue, but the land and the way can be seen)
+    terrainUniforms.uSky.value = 0.44 + 0.56 * d
     const lightCol = terrainUniforms.uSkyColor.value as THREE.Color
     lightCol.copy(NIGHT_LIGHT).lerp(DAY_LIGHT, d)
     if (dusk > 0) lightCol.lerp(DUSK_LIGHT, dusk * 0.6 * (1 - oc))
@@ -284,7 +284,7 @@ export default class Sky {
     }
 
     // entity lights (mobs, players, items)
-    this.ambient.intensity = 0.3 + 0.5 * d
+    this.ambient.intensity = 0.42 + 0.38 * d
     this.sunLight.intensity = (0.15 + 0.6 * d) * dim
     this.ambient.intensity *= dim
     this.sunLight.position.set(Math.cos(angle) * 100, Math.max(0.2, Math.abs(Math.sin(angle))) * 100, 30)
@@ -382,7 +382,9 @@ export default class Sky {
     if (showClouds) {
       this.cloudMaterial.color.setScalar(0.1 + 0.9 * d)
       // lit pink and orange from below by a low sun
-      if (dusk > 0) this.cloudMaterial.color.lerp(DUSK_CLOUD, dusk * 0.7 * (1 - oc))
+      // (only while the sky is still light: after sunset / before sunrise they stay dark, not glowing
+      // pink over a night sky)
+      if (dusk > 0) this.cloudMaterial.color.lerp(DUSK_CLOUD, dusk * 0.7 * (1 - oc) * Math.min(1, d * 2.5))
       // rain clouds: grey, a storm's dark
       if (oc > 0) this.cloudMaterial.color.multiplyScalar(1 - oc * (0.35 + 0.3 * storm))
       if (flash > 0) this.cloudMaterial.color.lerp(FLASH, flash * 0.7)
