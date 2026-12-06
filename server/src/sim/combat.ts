@@ -4,6 +4,7 @@
  * that stop hits from the front, and the bow (draw time -> power -> an arrow's arc).
  */
 import { ITEM_REGISTRY, type ArmorSlot } from './content/index.ts'
+import { BALANCE } from './content/data/balance.ts'
 
 /** equipment slots: head, chest, legs, feet, then the off hand */
 export const EQUIP_SIZE = 5
@@ -37,8 +38,12 @@ export const FIST_SPEED = 4
 export const attackSpeedOf = (id: string | null | undefined) => (id && ITEM_REGISTRY.get(id)?.attackSpeed) || FIST_SPEED
 /** charge 0..1 after `seconds` since the last swing */
 export const chargeOf = (seconds: number, id: string | null | undefined) => Math.max(0, Math.min(1, seconds * attackSpeedOf(id)))
-/** Java: a swing does 0.2 + 0.8 x charge^2 of the weapon's damage */
-export const strengthOf = (charge: number) => 0.2 + 0.8 * charge * charge
+/**
+ * A swing does tap + (1 - tap) x charge^2 of the weapon's damage (Java: 0.2 + 0.8 x charge^2). Here a quick
+ * tap is less weak (BALANCE.combat.tapStrength), so clicking fast, or tapping on a phone, still hurts.
+ */
+const TAP = BALANCE.combat.tapStrength
+export const strengthOf = (charge: number) => TAP + (1 - TAP) * charge * charge
 /** a critical hit (falling, swing fully charged): x 1.5 */
 export const CRIT = 1.5
 export const CRIT_CHARGE = 0.9

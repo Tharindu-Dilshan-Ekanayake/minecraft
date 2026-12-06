@@ -16,7 +16,7 @@
  */
 import * as THREE from 'three'
 import { terrainUniforms } from '../voxel/material'
-import { daylight, dayPhase, hump, smoother, sunHeight, twilight } from '../../../server/src/sim/time.ts'
+import { daylight, dayPhase, hump, moonAngle, smoother, sunHeight, twilight } from '../../../server/src/sim/time.ts'
 import { perlin } from '../../../server/src/sim/noise.ts'
 import { quality } from '../bloxity/quality'
 import type { SkyWeather } from '../weather'
@@ -388,12 +388,15 @@ export default class Sky {
       this.dome.position.copy(this.camera.position)
     }
 
-    // sun, moon, stars follow the camera
+    // sun, moon, stars follow the camera; the moon and the stars keep their own calm pace (time.ts moonAngle:
+    // the short night would make them race across the sky if they turned with the sun)
     const cam = this.camera.position
     const dx = Math.cos(angle)
     const dy = Math.sin(angle)
+    const moonTurn = moonAngle(time)
+    const my = Math.sin(moonTurn)
     this.sun.position.set(cam.x + dx * 320, cam.y + dy * 320, cam.z)
-    this.moon.position.set(cam.x - dx * 320, cam.y - dy * 320, cam.z)
+    this.moon.position.set(cam.x + Math.cos(moonTurn) * 320, cam.y + my * 320, cam.z)
     this.sun.lookAt(cam)
     this.moon.lookAt(cam)
     this.domeUniforms.uSunDir.value.set(dx, dy, 0)
@@ -403,15 +406,16 @@ export default class Sky {
     // (fading out a little below it) instead of vanishing at once
     const clear = 1 - oc * 0.95
     this.sunMaterial.opacity = clear * smoother((dy + 0.2) / 0.18)
-    this.moonMaterial.opacity = clear * smoother((0.2 - dy) / 0.18)
+    // (the moon is up a while before sunset and after sunrise: faint by day, bright as the light goes)
+    this.moonMaterial.opacity = clear * smoother((my + 0.2) / 0.18) * (1 - 0.85 * d)
     if (dusk > 0) this.sunMaterial.color.lerp(DUSK_SUN, dusk * 0.9)
     this.sun.visible = eye === 'air' && open && dy > -0.2 && !mood.cinder && !mood.drift
-    this.moon.visible = eye === 'air' && open && dy < 0.2 && !mood.cinder && !mood.drift
+    this.moon.visible = eye === 'air' && open && my > -0.2 && !mood.cinder && !mood.drift
     const starAlpha = mood.drift ? 1 : (1 - smoother(d / 0.7)) * (1 - oc)
     this.starMaterial.opacity = starAlpha
     this.stars.visible = eye === 'air' && open && starAlpha > 0.02 && !mood.cinder
     this.stars.position.copy(cam)
-    this.stars.rotation.set(0, 0, angle)
+    this.stars.rotation.set(0, 0, moonTurn)
 
     // clouds drift east; hidden on LOW and when the options turn them off
     const showClouds = this.cloudsOn && quality.get().name !== 'LOW' && eye === 'air' && open && !mood.cinder && !mood.drift

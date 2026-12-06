@@ -197,18 +197,21 @@ export default class WorldMap {
       g.fillText(text, x, y)
     }
 
-    // other players
+    // other players: those near by (live), and in creative everyone else in the world too (network.mapPlayers)
     const room = this.network.room
     if (room) {
       const self = room.sessionId
-      room.state.players.forEach((p: { x: number; z: number; displayName?: string; username?: string }, id: string) => {
-        if (id === self) return
-        const x = sx(p.x)
-        const y = sy(p.z)
+      const drawPlayer = (px: number, pz: number, name: string) => {
+        const x = sx(px)
+        const y = sy(pz)
         g.fillStyle = '#4fa3ff'
         g.fillRect(x - 3, y - 3, 6, 6)
-        label(p.displayName || p.username || 'Player', x, y - 6, '#bfe0ff')
+        label(name, x, y - 6, '#bfe0ff')
+      }
+      room.state.players.forEach((p: { x: number; z: number; displayName?: string; username?: string }, id: string) => {
+        if (id !== self) drawPlayer(p.x, p.z, p.displayName || p.username || 'Player')
       })
+      for (const q of this.network.mapPlayers) if (q.id !== self && !room.state.players.has(q.id)) drawPlayer(q.x, q.z, q.n)
     }
 
     // waypoints

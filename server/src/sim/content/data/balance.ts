@@ -54,6 +54,18 @@ export const BALANCE = {
     omenSeconds: 6000,
     heroSeconds: 2400
   },
+  combat: {
+    /** monsters (all but the two bosses) have this share of their listed health: 0.6 = they go down in 40 % fewer hits */
+    monsterHealth: 0.6,
+    /** a quick tap still hits with this share of the weapon's damage; the rest comes as the swing charges up (Java: 0.2) */
+    tapStrength: 0.4,
+    /** after a hit a creature shrugs off more hits for this long (s; Java: 0.5) */
+    mobHitCooldown: 0.4
+  },
+  player: {
+    /** a fall hurts this share of a point per block past 3 (Java: 1; 0.3 = 70 % less) */
+    fallDamage: 0.3
+  },
   bosses: {
     /** the Void Wyrm heals this much per second while a heart crystal stands, + per crystal */
     wyrmHeal: 0.4,
@@ -115,5 +127,9 @@ export const checkBalance = (): string[] => {
   if (BALANCE.creatures.hostilePerWorld + BALANCE.creatures.maxPassive > 64) errors.push('balance: more than 64 creatures in a world breaks the per-model instance budget')
   if (BALANCE.creatures.hostilePerWorld < BALANCE.creatures.maxHostile) errors.push('balance: hostilePerWorld must be at least maxHostile')
   if (BALANCE.townsfolk.heroDiscount + 4 * BALANCE.townsfolk.heroDiscountPerLevel >= 1) errors.push('balance: a hero discount of 100 % or more makes trades free')
+  if (BALANCE.combat.monsterHealth <= 0 || BALANCE.combat.monsterHealth > 2) errors.push('balance: combat.monsterHealth must be within 0..2 (above 0)')
+  if (BALANCE.combat.tapStrength > 1) errors.push('balance: combat.tapStrength must be within 0..1')
+  if (BALANCE.combat.mobHitCooldown > 2) errors.push('balance: combat.mobHitCooldown above 2 s makes creatures near unhittable')
+  if (BALANCE.player.fallDamage > 2) errors.push('balance: player.fallDamage must be within 0..2')
   return errors
 }

@@ -242,7 +242,7 @@ export default class UI {
     // the start menu is the first screen Boxity sees
     boxity.screen('menu')
 
-    // title: My World opens the world list (on this device: no internet needed); in game: resume
+    // title: Single Player opens My World, the world list (on this device: no internet needed); in game: resume
     this.play?.addEventListener('click', () => {
       if (!this.playing) this.openWorlds()
       else if (isMobile) this.onPlay()
@@ -811,7 +811,7 @@ export default class UI {
     this.menu?.classList.toggle('pick-mode', step === 'mode')
   }
 
-  /** a mode card on the title: its play buttons (Multiplayer, My World, Private Server of that mode) */
+  /** a mode card on the title: its play buttons (Multiplayer, Single Player, Private Server of that mode) */
   chooseMode(mode: GameMode) {
     this.gameMode = mode
     this.menu?.classList.toggle('creative-mode', mode === 'creative')
@@ -1133,7 +1133,7 @@ export default class UI {
     this.busyEl.classList.add('hidden')
   }
 
-  /** the Select World screen (single player) */
+  /** the My World screen (Single Player: the worlds on this device) */
   openWorlds() {
     if (this.playing) return
     void this.worldsScreen.open()
@@ -1501,7 +1501,7 @@ export default class UI {
     this.menu?.classList.add('start')
     // the title starts again from the game modes
     this.setMenuStep('mode')
-    this.play && (this.play.innerHTML = 'My World')
+    this.play && (this.play.innerHTML = 'Single Player')
     this.current = null
     this.feature?.classList.remove('hidden')
     this.multiplayer?.classList.remove('hidden')

@@ -83,6 +83,8 @@ export const defaultWorld = () => {
 
 /** the open chest as the server sees it (sent with every inventory answer while it is open) */
 export type ChestView = { key: string; slots: unknown[] | null }
+/** a player on the map (creative: everyone in the world): session id, name, place */
+export type MapPlayer = { id: string; n: string; x: number; z: number }
 
 // what the client reads from the server when joining (block edits stream per chunk afterwards)
 export type WorldSnapshot = {
@@ -119,6 +121,8 @@ export default class Network {
   camera: THREE.PerspectiveCamera
   remotePlayers: RemotePlayers
   room: Room | null = null
+  /** creative: every player in the world for the maps (the state only holds those near by), every 2 s */
+  mapPlayers: MapPlayer[] = []
   /** relay room id from the matchmaker endpoint (…/v1/ws/<relayRoomId>) */
   relayRoomId = ''
   /** token the current connection was made with (to detect mid-game sign-in) */
@@ -367,7 +371,9 @@ export default class Network {
 
     this.room = room
     this.joinedWithToken = token
+    this.mapPlayers = []
     boxity.updateRoom(room.roomId)
+    room.onMessage('map_players', (m: MapPlayer[]) => (this.mapPlayers = Array.isArray(m) ? m : []))
 
     room.onMessage('block', (m: { x: number; y: number; z: number; id: number }) => this.onBlock?.(m.x, m.y, m.z, m.id))
     room.onMessage('chunk_edits', (buf: Uint8Array) => this.onChunkEdits?.(buf))

@@ -168,6 +168,8 @@ const SPAWN_MIN = 24
 const SPAWN_SPREAD = 220
 const SPAWN_APART = 64
 const SPAWN_TRIES = 60
+/** creative: every player's place for everyone's map this often (s; the state only holds players within PLAYER_VIEW) */
+const MAP_PLAYERS_EVERY = 2
 /** after a (re)spawn other players cannot hurt you for this long (ms) */
 const SPAWN_GUARD_MS = 4000
 /** a death this soon after another player's blow names them (ms) */
@@ -388,13 +390,12 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
   }
 
   /**
-   * Survival: where a player (re)starts without a bed: open green land SPAWN_MIN..SPAWN_SPREAD blocks
-   * from the world spawn, as far from everyone else alive as it can find (it stops looking once a spot
-   * is SPAWN_APART clear), so players start apart, never next to one another. Creative: the world spawn.
-   * The browser then puts the player on the real ground there (control: settle).
+   * Where a player (re)starts without a bed (survival and creative alike): open green land
+   * SPAWN_MIN..SPAWN_SPREAD blocks from the world spawn, as far from everyone else alive as it can find
+   * (it stops looking once a spot is SPAWN_APART clear), so players start apart, never next to one
+   * another. The browser then puts the player on the real ground there (control: settle).
    */
   private pickSpawn(selfId: string) {
-    if (this.creative) return this.spawn
     const others: { x: number; z: number }[] = []
     this.state.players.forEach((q, id) => {
       if (id !== selfId && !q.dead) others.push({ x: q.x, z: q.z })
@@ -1204,6 +1205,9 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
 
   private sleepTimer = 0
   private raidTimer = 0
+  private mapTimer = 0
+  /** a creative map list went out (an empty one follows when the room is down to one player) */
+  private mapSent = false
   /** all players in bed for SLEEP_SECONDS: skip to sunrise and wake everyone (Java: 100 % must sleep) */
   private tickSleep(dt: number) {
     let n = 0
@@ -1266,6 +1270,29 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
         if (bj !== (pd.bossSent ?? '')) {
           pd.bossSent = bj
           client.send('boss', boss ? JSON.parse(bj) : null)
+        }
+      }
+    }
+
+    // creative: everyone's map shows every player in the world (names and places, not the invisible),
+    // also those too far away to be in their view. Alone: nothing is sent, but once after the last
+    // other player left an empty list, so their marker does not stay behind.
+    if (this.creative) {
+      this.mapTimer -= dt
+      if (this.mapTimer <= 0) {
+        this.mapTimer = MAP_PLAYERS_EVERY
+        if (this.clients.length > 1) {
+          const list: { id: string; n: string; x: number; z: number }[] = []
+          this.state.players.forEach((p, id) => {
+            const pd = this.players.get(id)
+            if (p.dead || (pd && (pd.inv.effects.invisibility?.t ?? 0) > this.session.time)) return
+            list.push({ id, n: p.displayName || p.username || 'Player', x: Math.round(p.x), z: Math.round(p.z) })
+          })
+          this.broadcast('map_players', list)
+          this.mapSent = true
+        } else if (this.mapSent) {
+          this.broadcast('map_players', [])
+          this.mapSent = false
         }
       }
     }
@@ -1538,8 +1565,8 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
 
     const p = new PlayerState()
     let pos = livePos ?? (rec?.pos && rec.pos.y > 0 && rec.pos.y < HEIGHT ? { x: rec.pos.x, y: rec.pos.y + EYE_HEIGHT, z: rec.pos.z } : null)
-    // survival, first time here: a spot of their own, away from the players already in
-    if (!pos && !this.creative) {
+    // first time here (either mode): a spot of their own, away from the players already in
+    if (!pos) {
       pd.spawn = this.pickSpawn(client.sessionId)
       pos = { x: pd.spawn.x, y: pd.spawn.y + EYE_HEIGHT, z: pd.spawn.z }
     }
