@@ -15,7 +15,7 @@
  * two small ones. Fed, bred and tamed animals never despawn and are saved with the world (toJSON).
  */
 import { BALANCE } from './content/data/balance.ts'
-import { B, BLOCK_DEFS, LEAVES, LIGHT_EMIT, LIQUID } from './blocks.ts'
+import { B, BLOCK_DEFS, LEAVES, LIGHT_EMIT, LIQUID, LOGS } from './blocks.ts'
 import { EFFECT_REGISTRY, ITEM_REGISTRY, LOOT_REGISTRY, MOB_DATA, rollLoot, type MobAI, type MobSpawn } from './content/index.ts'
 import { DAY_LENGTH, EYE_HEIGHT } from './constants.ts'
 import { BIOME_NAMES, biomeAt, villageAt } from './worldgen.ts'
@@ -427,6 +427,23 @@ const PATH_KEEP = 1.2
 const NOTICE_SEEN = 24
 const NOTICE_NEAR = 8
 const FOLLOW = 32
+/**
+ * A player who just came into the world or back from the dead: the monsters within SAFE_CLEAR blocks vanish
+ * in a puff, nothing already flying at them lands, and no monster comes for them or spawns within
+ * SAFE_NO_SPAWN blocks while they find their feet: SAFE_SECONDS at least, then until they walk SAFE_ROAM
+ * blocks off the spot (SAFE_MOST at most: a slow phone still loading the world keeps its calm), or strike
+ * something themselves. The spot stays a haven: no monster spawns within HAVEN blocks of it again.
+ */
+const SAFE_CLEAR = 32
+const SAFE_NO_SPAWN = 32
+const SAFE_SECONDS = 6
+const SAFE_MOST = 20
+const SAFE_ROAM = 6
+const HAVEN = 24
+/** havens remembered (the latest spots players came in or back at) */
+const HAVENS_KEPT = 16
+/** monsters' damage (BALANCE.combat.monsterDamage; the bosses hit as hard as listed) */
+const MONSTER_DAMAGE = BALANCE.combat.monsterDamage
 /** zombies close to one that is hit join in (Java: reinforcements) */
 const RALLY = 12
 const ITEM_LIFETIME = 300 // Java: 5 minutes
@@ -482,6 +499,11 @@ export class MobSim {
   private playerFoes = new Map<string, { id: string; until: number }>()
   /** may a tamed wolf bite this player now? (the session: not while their spawn guard lasts) */
   canBite: (playerId: string) => boolean = () => true
+  /** players finding their feet after a (re)spawn (safeSpawn): the calm's earliest and latest end (sim time), the
+   *  spots (x, z pairs: a multiplayer respawn gives the spawn spot and the bed, the player is back at either) */
+  private safe = new Map<string, { soft: number; until: number; spots: number[] }>()
+  /** spots players came into the world or back from the dead at: monsters never spawn near them */
+  private havens: { x: number; z: number }[] = []
   /** villages townsfolk already moved into (ids) */
   populated = new Set<string>()
   raids: Raid[] = []
@@ -502,13 +524,99 @@ export class MobSim {
     return this.wet > 0.3 && seed !== undefined && precipAt(seed, mob.x, mob.y, mob.z, this.world.genVersion ?? 1) === 'rain'
   }
 
+  /**
+   * A player comes into the world, or back from the dead, at (x, z): the wandering monsters about the
+   * spot vanish in a puff (a calm neutral one stays; raiders, bosses and kept ones stay too, but leave the
+   * player be), whatever was after the player forgets them, and nothing already flying at them lands.
+   * No monster goes for them or spawns close for `seconds`, then until they walk off the spot (at most
+   * SAFE_MOST; endSafe: they struck something themselves); the spot stays a haven.
+   */
+  safeSpawn(playerId: string, x: number, z: number, seconds = SAFE_SECONDS) {
+    const soft = this.time + seconds
+    const now = this.safe.get(playerId)
+    if (now && now.soft === soft) now.spots.push(x, z)
+    else this.safe.set(playerId, { soft, until: this.time + Math.max(seconds, SAFE_MOST), spots: [x, z] })
+    let known = false
+    for (const h of this.havens) if ((h.x - x) * (h.x - x) + (h.z - z) * (h.z - z) < 64) known = true
+    if (!known) {
+      this.havens.push({ x, z })
+      if (this.havens.length > HAVENS_KEPT) this.havens.shift()
+    }
+    const r2 = SAFE_CLEAR * SAFE_CLEAR
+    for (const [id, m] of this.mobs) {
+      if (m.target === playerId) {
+        m.target = null
+        m.path = undefined
+        m.fuse = 0
+      }
+      const def = MOB_DEFS[m.type]
+      if (!def.hostile || m.keep || m.raid || m.owner || BOSSES.has(m.type) || (def.neutral && m.angry <= 0)) continue
+      const dx = m.x - x
+      const dz = m.z - z
+      if (dx * dx + dz * dz > r2) continue
+      this.mobs.delete(id)
+      this.events.onSpell?.('poof', m.x, m.y + def.height * 0.5, m.z)
+    }
+    for (let i = this.arrows.length - 1; i >= 0; i--) if (this.arrows[i].playerId === playerId) this.arrows.splice(i, 1)
+    for (let i = this.launches.length - 1; i >= 0; i--) if (this.launches[i].targetId === playerId) this.launches.splice(i, 1)
+  }
+
+  /** is this player still in the calm after a (re)spawn? */
+  isSafe(playerId: string) {
+    const s = this.safe.get(playerId)
+    return s !== undefined && s.until > this.time
+  }
+
+  /** the calm after a (re)spawn ends early (the player struck a creature or shot) */
+  endSafe(playerId: string) {
+    this.safe.delete(playerId)
+  }
+
+  /** within HAVEN blocks of a spot a player came into the world or back at */
+  private nearHaven(x: number, z: number) {
+    for (const h of this.havens) {
+      const dx = h.x - x
+      const dz = h.z - z
+      if (dx * dx + dz * dz < HAVEN * HAVEN) return true
+    }
+    return false
+  }
+
+  /** something solid over the cell besides a tree (a cave's or a house's roof; leaves let the daylight through) */
+  private roofed(x: number, y: number, z: number) {
+    const w = this.world
+    const top = w.topY(x, z)
+    for (let yy = y + 1; yy <= top; yy++) {
+      const id = w.getBlock(x, yy, z)
+      if (!LEAVES[id] && !LOGS[id] && w.isSolid(x, yy, z)) return true
+    }
+    return false
+  }
+
   tick(dt: number, players: SimPlayer[], isDay: boolean) {
     this.time += dt
     this.isDay = isDay
     const alive = players.filter(p => !p.dead)
-    // monsters never go for a player in creative (the same array every tick)
+    // monsters never go for a player in creative, nor one finding their feet after a (re)spawn (the same
+    // array every tick): that calm ends at its latest time, or once its first seconds are over and the
+    // player has walked off the spot (or is gone)
+    if (this.safe.size)
+      for (const [id, s] of this.safe) {
+        if (s.until <= this.time) this.safe.delete(id)
+        else if (s.soft <= this.time) {
+          const p = alive.find(q => q.id === id)
+          let near = false
+          if (p)
+            for (let i = 0; i < s.spots.length; i += 2) {
+              const dx = p.x - s.spots[i]
+              const dz = p.z - s.spots[i + 1]
+              if (dx * dx + dz * dz <= SAFE_ROAM * SAFE_ROAM) near = true
+            }
+          if (!near) this.safe.delete(id)
+        }
+      }
     this.prey.length = 0
-    for (const p of alive) if (!p.creative) this.prey.push(p)
+    for (const p of alive) if (!p.creative && !this.safe.has(p.id)) this.prey.push(p)
 
     this.pathBudget = PATH_SEARCHES_PER_TICK
     this.spawnTimer -= dt
@@ -570,7 +678,7 @@ export class MobSim {
       const d = Math.hypot(p.x - mob.x, ty - fy, p.z - mob.z)
       const t = d / (l.big ? 11 : 15)
       this.events.onFireball?.(mob.x, fy, mob.z, p.x, ty, p.z, t, l.big)
-      this.arrows.push({ at: this.time + t, playerId: p.id, amount: l.damage, x: mob.x, z: mob.z, kind: l.big ? 'blast' : 'fire', mobId: mob.id, tx: p.x, ty, tz: p.z, fx: l.fx })
+      this.arrows.push({ at: this.time + t, playerId: p.id, amount: this.harm(mob, l.damage), x: mob.x, z: mob.z, kind: l.big ? 'blast' : 'fire', mobId: mob.id, tx: p.x, ty, tz: p.z, fx: l.fx })
       // a wailer's wail darkens the eyes of everyone near
       if (l.big && !l.fx && mob.type === MobType.wailer) for (const q of alive) if (dist2(q, mob) < 20 * 20) this.events.onEffect?.(q.id, 'darkness', 5)
     }
@@ -1126,7 +1234,8 @@ export class MobSim {
       for (let dy = 8; dy >= -16; dy--) {
         const y = py + dy
         if (y < 2) break
-        if (this.standable(x, y, z) && !this.world.skyExposed(x, y, z)) {
+        // (by day only a real roof makes it dark enough: the forest floor under leaves is not a cave)
+        if (this.standable(x, y, z) && !this.world.skyExposed(x, y, z) && (!this.isDay || this.roofed(x, y, z))) {
           spot = { y, dark: true, underground: true }
           break
         }
@@ -1142,7 +1251,8 @@ export class MobSim {
     for (const q of players) {
       const dx = q.x - x
       const dz = q.z - z
-      if (dx * dx + dz * dz < 16 * 16) return
+      const r = this.safe.has(q.id) ? SAFE_NO_SPAWN : 16
+      if (dx * dx + dz * dz < r * r) return
     }
 
     const biome = this.world.seed !== undefined ? BIOME_NAMES[biomeAt(this.world.seed, x, z, this.world.genVersion ?? 1)] : undefined
@@ -1151,6 +1261,8 @@ export class MobSim {
     let type: MobTypeId | -1
     if (spot.dark) {
       if (hostile >= this.options.maxHostile) return
+      // never about a spot where players come into the world or back from the dead
+      if (this.nearHaven(x, z)) return
       // light keeps monsters away (not in the Cinderlands, where everything glows)
       if (!(biome && (CINDER_BIOMES.has(biome) || biome === 'drift')) && this.torchNear(x, spot.y, z)) return
       type = this.pick(SPAWN_DARK, biome, spot.underground, undefined)
@@ -1172,6 +1284,7 @@ export class MobSim {
       const gy = this.world.topY(gx, gz) + 1
       if (Math.abs(gy - spot.y) > 2 || !this.standable(gx, gy, gz) || this.world.getBlock(gx, gy - 1, gz) !== ground) continue
       if (!MOB_DEFS[t].hostile && passive + k >= this.options.maxPassive) break
+      if (MOB_DEFS[t].hostile && this.nearHaven(gx, gz)) continue
       this.spawnMob(t, gx + 0.5, gy, gz + 0.5)
     }
   }
@@ -1495,7 +1608,7 @@ export class MobSim {
           mob.attackCd = 2
           const fy = mob.y + 1.5
           this.events.onArrow(mob.x, fy, mob.z, target.x, target.y - 0.4, target.z)
-          if (this.random() < 0.75) this.arrows.push({ at: this.time + d / 30, playerId: target.id, amount: def.attack, x: mob.x, z: mob.z })
+          if (this.random() < 0.75) this.arrows.push({ at: this.time + d / 30, playerId: target.id, amount: this.harm(mob, def.attack), x: mob.x, z: mob.z })
         }
         break
       case 'boomer': {
@@ -1548,7 +1661,7 @@ export class MobSim {
           mob.attackCd = 3.5
           const fy = target.y - EYE_HEIGHT
           this.events.onSpell?.('fangs', target.x, fy, target.z)
-          this.arrows.push({ at: this.time + 0.9, playerId: target.id, amount: 6, x: mob.x, z: mob.z, kind: 'melee', mobId: mob.id, tx: target.x, ty: fy, tz: target.z })
+          this.arrows.push({ at: this.time + 0.9, playerId: target.id, amount: this.harm(mob, 6), x: mob.x, z: mob.z, kind: 'melee', mobId: mob.id, tx: target.x, ty: fy, tz: target.z })
         }
         break
       case 'hag': {
@@ -1569,7 +1682,7 @@ export class MobSim {
           const ty = target.y - 1
           this.events.onThrow?.(mob.x, mob.y + 1.5, mob.z, target.x, ty, target.z, t, EFFECT_REGISTRY.get(effect)?.color ?? '#ffffff')
           const harm = effect === 'instant_damage'
-          this.arrows.push({ at: this.time + t, playerId: target.id, amount: harm ? 6 : effect === 'poison' ? 12 : 25, x: mob.x, z: mob.z, kind: 'melee', mobId: mob.id, tx: target.x, ty, tz: target.z, effect: harm ? undefined : effect })
+          this.arrows.push({ at: this.time + t, playerId: target.id, amount: harm ? this.harm(mob, 6) : effect === 'poison' ? 12 : 25, x: mob.x, z: mob.z, kind: 'melee', mobId: mob.id, tx: target.x, ty, tz: target.z, effect: harm ? undefined : effect })
         }
         break
       }
@@ -1580,8 +1693,14 @@ export class MobSim {
   /** a monster's hit on a player (that player's wolves will go for it) */
   private bite(mob: Mob, def: MobDef, target: SimPlayer) {
     mob.attackCd = 1
-    this.events.onHurt(target.id, def.attack, mob.x, mob.z, 'melee', mob.id)
+    this.events.onHurt(target.id, this.harm(mob, def.attack), mob.x, mob.z, 'melee', mob.id)
     this.foes.set(target.key ?? target.id, mob.id)
+  }
+
+  /** what a monster's blow, arrow, spell or blast does: BALANCE.combat.monsterDamage of it in half points (the bosses' as listed) */
+  private harm(mob: Mob, amount: number) {
+    if (amount <= 0 || BOSSES.has(mob.type)) return amount
+    return Math.max(0.5, Math.round(amount * MONSTER_DAMAGE * 2) / 2)
   }
 
   /** gloops only move while hopping: a jump every second or so, towards the target (else anywhere) */
@@ -2100,7 +2219,7 @@ export class MobSim {
       const dy = p.y - EYE_HEIGHT / 2 - mob.y
       const dz = p.z - mob.z
       const d = Math.sqrt(dx * dx + dy * dy + dz * dz)
-      if (d < 6) this.events.onHurt(p.id, Math.round((1 - d / 6) * 30), mob.x, mob.z, 'blast')
+      if (d < 6) this.events.onHurt(p.id, this.harm(mob, Math.round((1 - d / 6) * 30)), mob.x, mob.z, 'blast')
     }
     this.events.onExplosion(mob.x, mob.y, mob.z, blocks)
   }

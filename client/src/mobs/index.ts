@@ -221,6 +221,8 @@ export default class MobRenderer {
     for (let i = 0; i < ARROWS; i++) {
       const a = new THREE.Mesh(arrowGeometry, arrowMaterial)
       a.visible = false
+      // pooled: its matrix is worked out only while it flies (matrixAutoUpdate follows visible)
+      a.matrixAutoUpdate = false
       scene.add(a)
       this.arrows.push({ mesh: a, from: new THREE.Vector3(), to: new THREE.Vector3(), t: 1, dur: 0.45, arc: 0 })
     }
@@ -352,7 +354,7 @@ export default class MobRenderer {
     s.material = mat
     s.scale.setScalar(scale)
     s.position.set(fx, fy, fz)
-    s.visible = true
+    s.visible = s.matrixAutoUpdate = true
     this.flights.push({ s, fx, fy, fz, tx, ty, tz, t: 0, dur: Math.max(0.05, t), arc, color, big, potion })
   }
 
@@ -421,7 +423,7 @@ export default class MobRenderer {
       f.t = Math.min(1, f.t + delta / f.dur)
       f.s.position.set(f.fx + (f.tx - f.fx) * f.t, f.fy + (f.ty - f.fy) * f.t + f.arc * f.t * (1 - f.t), f.fz + (f.tz - f.fz) * f.t)
       if (f.t >= 1) {
-        f.s.visible = false
+        f.s.visible = f.s.matrixAutoUpdate = false
         this.flightPool.push(f.s)
         this.flights.splice(i, 1)
         this.onBurst?.(f.tx, f.ty, f.tz, f.color, f.big, f.potion)
@@ -440,7 +442,7 @@ export default class MobRenderer {
         a.mesh.lookAt(arrowAim.copy(a.mesh.position).add(arrowDir))
       }
       if (a.t >= 1) {
-        a.mesh.visible = false
+        a.mesh.visible = a.mesh.matrixAutoUpdate = false
         if (a.arc > 0) this.onArrowLand?.(a.to.x, a.to.y, a.to.z)
       }
     }
@@ -730,9 +732,9 @@ export default class MobRenderer {
     a.t = 0
     a.dur = t !== undefined && t > 0.02 ? t : 0.45
     a.arc = t !== undefined ? 0.5 * ARROW_ARC_G * a.dur * a.dur : 0
+    a.mesh.visible = a.mesh.matrixAutoUpdate = true
     a.mesh.position.copy(a.from)
     a.mesh.lookAt(a.to)
-    a.mesh.visible = true
   }
 
   clear() {
@@ -746,7 +748,7 @@ export default class MobRenderer {
     this.blockDraw.clear()
     for (const a of this.arrows) {
       a.t = 1
-      a.mesh.visible = false
+      a.mesh.visible = a.mesh.matrixAutoUpdate = false
     }
   }
 

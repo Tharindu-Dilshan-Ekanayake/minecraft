@@ -23,7 +23,7 @@ import { ITEM_REGISTRY } from '../../../server/src/sim/content/index.ts'
 import { CONNECT_GROUP, KIND_CODE, SHAPE_KIND, shapeBoxes } from '../../../server/src/sim/shapes.ts'
 
 const FLAT_IN_HAND = new Set([KIND_CODE.ladder, KIND_CODE.pot, KIND_CODE.campfire, KIND_CODE.paper, KIND_CODE.door, KIND_CODE.pane, KIND_CODE.rail, KIND_CODE.lever, KIND_CODE.button, KIND_CODE.wire, KIND_CODE.skull])
-import { atlasCanvas, atlasTexture } from '../voxel/atlas'
+import { atlasCanvas, atlasTexture, paintAtlas } from '../voxel/atlas'
 import { ATLAS_TILES } from '../voxel/mesher'
 
 /**
@@ -493,6 +493,7 @@ export default class FirstPersonHand {
   }
 
   private tilePixels(tile: number) {
+    paintAtlas()
     const g = atlasCanvas.getContext('2d')!
     return g.getImageData((tile % ATLAS_TILES) * 16, Math.floor(tile / ATLAS_TILES) * 16, 16, 16).data
   }

@@ -55,10 +55,14 @@ export const BALANCE = {
     heroSeconds: 2400
   },
   combat: {
-    /** monsters (all but the two bosses) have this share of their listed health: 0.6 = they go down in 40 % fewer hits */
-    monsterHealth: 0.6,
+    /** monsters (all but the two bosses) have this share of their listed health: 0.4 = they go down in 60 % fewer hits */
+    monsterHealth: 0.4,
+    /** monsters' blows, arrows, spells and blasts (all but the two bosses') do this share of their damage: 0.5 = half */
+    monsterDamage: 0.5,
+    /** survival multiplayer: a player's blows and arrows hit other players this much harder (1.5 = a third fewer hits to win a fight) */
+    pvpDamage: 1.5,
     /** a quick tap still hits with this share of the weapon's damage; the rest comes as the swing charges up (Java: 0.2) */
-    tapStrength: 0.4,
+    tapStrength: 0.6,
     /** after a hit a creature shrugs off more hits for this long (s; Java: 0.5) */
     mobHitCooldown: 0.4
   },
@@ -128,6 +132,8 @@ export const checkBalance = (): string[] => {
   if (BALANCE.creatures.hostilePerWorld < BALANCE.creatures.maxHostile) errors.push('balance: hostilePerWorld must be at least maxHostile')
   if (BALANCE.townsfolk.heroDiscount + 4 * BALANCE.townsfolk.heroDiscountPerLevel >= 1) errors.push('balance: a hero discount of 100 % or more makes trades free')
   if (BALANCE.combat.monsterHealth <= 0 || BALANCE.combat.monsterHealth > 2) errors.push('balance: combat.monsterHealth must be within 0..2 (above 0)')
+  if (BALANCE.combat.monsterDamage > 2) errors.push('balance: combat.monsterDamage must be within 0..2')
+  if (BALANCE.combat.pvpDamage <= 0 || BALANCE.combat.pvpDamage > 3) errors.push('balance: combat.pvpDamage must be within 0..3 (above 0)')
   if (BALANCE.combat.tapStrength > 1) errors.push('balance: combat.tapStrength must be within 0..1')
   if (BALANCE.combat.mobHitCooldown > 2) errors.push('balance: combat.mobHitCooldown above 2 s makes creatures near unhittable')
   if (BALANCE.player.fallDamage > 2) errors.push('balance: player.fallDamage must be within 0..2')

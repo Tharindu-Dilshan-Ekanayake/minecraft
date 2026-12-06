@@ -1572,18 +1572,39 @@ body.mobile .minimap-view {
   bottom: calc(130px + var(--hotbar-gap, 0px));
   z-index: 4;
   transform: translateX(-50%);
+  /* a long message wraps inside the screen (it ran off both edges on narrow screens) */
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  box-sizing: border-box;
   padding: 4px 10px;
   font-family: 'Pixelify Sans', Avenir, Helvetica, Arial, sans-serif;
   font-size: 0.95rem;
+  line-height: 1.25;
+  text-align: center;
   color: #fff;
   text-shadow: 2px 2px 0 #3f3f3f;
   pointer-events: none;
   opacity: 0;
   transition: opacity 0.3s;
-  white-space: nowrap;
 }
 .toast.show {
   opacity: 1;
+}
+/* touch screens: the buttons fill both bottom corners, so messages sit higher up in the open view
+   (under the minimap's height, above the crosshair), wrapped, on a dark pill that reads over the sky */
+body.mobile .toast {
+  bottom: auto;
+  top: 28%;
+  max-width: min(80vw, 520px);
+  padding: 6px 12px;
+  border-radius: 10px;
+  background: rgba(16, 20, 28, 0.55);
+  font-size: calc(15px * var(--tc, 1));
+  text-shadow: 1px 1px 0 #2a2a2a;
+}
+/* portrait: never higher than just under the minimap (top right; it ends 126 px below its top) */
+body.mobile.portrait .toast {
+  top: max(28%, calc(160px + var(--safe-t, 0px) + 46px * var(--tc, 1)));
 }
 
 /* ---- sleeping: the screen fades out, Leave Bed ---- */
@@ -2387,6 +2408,35 @@ body:has(.inv-screen:not(.hidden)) #tc-inv {
   grid-column: 1;
   grid-row: 2;
   border-radius: 50%;
+}
+/* creative: Fly / Land, a pill over Attack (only in creative) */
+.tc-fly {
+  display: none;
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 12px * var(--tc));
+  width: auto;
+  height: calc(44px * var(--tc));
+  padding: 0 calc(16px * var(--tc)) 0 calc(12px * var(--tc));
+  border-radius: 999px;
+  grid-auto-flow: column;
+  gap: calc(6px * var(--tc));
+  background: rgba(40, 92, 150, 0.55);
+  border-color: rgba(201, 236, 255, 0.75);
+  font: inherit;
+  font-size: calc(17px * var(--tc));
+  letter-spacing: 0.03em;
+}
+body.creative .tc-fly {
+  display: grid;
+}
+.tc-fly svg {
+  width: calc(22px * var(--tc));
+  height: calc(22px * var(--tc));
+}
+.tc-fly-label {
+  pointer-events: none;
+  text-shadow: 0 1px 0 rgba(0, 0, 0, 0.5);
 }
 
 /* map, inventory, menu: top right */

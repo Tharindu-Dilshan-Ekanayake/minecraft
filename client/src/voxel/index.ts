@@ -78,6 +78,8 @@ export default class VoxelTerrain {
     this.scene = scene
     this.camera = camera
     this.worker.onmessage = this.onWorker
+    // the land's group never moves: no matrix work for it and its 40-odd region meshes each frame
+    this.group.matrixAutoUpdate = false
     scene.add(this.group)
   }
 

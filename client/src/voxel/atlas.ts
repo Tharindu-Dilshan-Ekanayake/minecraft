@@ -1,8 +1,9 @@
 /**
  * Texture atlas for terrain: every block texture in one 512 x 512 canvas
  * (32 x 32 tiles of 16 px), so all chunks share one material and texture.
- * Every texture is original and painted in code at startup (textures.ts and
- * the ores / storage blocks / chests / beds below): no image files.
+ * Every texture is original and painted in code (textures.ts and the ores /
+ * storage blocks / chests / beds below): no image files. Painted after the menu
+ * shows, a few tiles per idle moment, or at once when something needs it first.
  * Also renders isometric inventory icons for block items.
  */
 import * as THREE from 'three'
@@ -281,28 +282,88 @@ const drawBedTex = (ox: number, oy: number, name: string) => {
   return true
 }
 
-/** Resolves when every tile is drawn (painted in code: right away). */
-export const atlasReady: Promise<void> = (async () => {
-  ctx.imageSmoothingEnabled = false
-  const tile = new Tile()
-  TEXTURE_NAMES.forEach((name, i) => {
-    const [x, y] = tilePos(i)
+/*
+ * Painting every tile takes about a quarter of a second on a fast computer and over a second on a slow
+ * phone. It used to run while the game's code loaded, holding the menu back; now paintAtlasIdle paints
+ * it in slices of a few milliseconds once the menu shows, and paintAtlas finishes at once whatever is left when
+ * something needs all the pixels first (entering a world, the held block, particles). An icon paints
+ * only its own few tiles (the title's mode cards show two icons). Two coats: every tile, then what is
+ * painted over them (ores over the stone tile, storage blocks, chests, beds).
+ */
+let resolveAtlas: () => void = () => {}
+/** Resolves when every tile is drawn. */
+export const atlasReady: Promise<void> = new Promise<void>(resolve => (resolveAtlas = resolve))
+const baseTile = new Tile()
+const ATLAS_STEPS = TEXTURE_NAMES.length * 2
+let atlasStep = 0
+let atlasDone = false
+/** steps already painted (an icon's tiles may go first, out of turn) */
+const stepDone = new Uint8Array(ATLAS_STEPS)
+/** an ore's specks and the tile they are painted over (null: not an ore) */
+const oreOf = (name: string): [Shades, string] | null =>
+  name === 'sunquartz_ore' ? [ORE_SHADES[name], 'cinderstone'] : ORE_SHADES[name] ? [ORE_SHADES[name], 'stone'] : name.startsWith('basalt_') && ORE_SHADES[name.slice(7)] ? [ORE_SHADES[name.slice(7)], 'basalt'] : null
+const paintStep = (s: number) => {
+  if (stepDone[s]) return
+  stepDone[s] = 1
+  const first = s < TEXTURE_NAMES.length
+  const i = first ? s : s - TEXTURE_NAMES.length
+  const name = TEXTURE_NAMES[i]
+  const [x, y] = tilePos(i)
+  if (first) {
     if (name === 'water') return drawWater(x, y)
     if (name === 'lava') return drawLava(x, y)
-    if (paintTexture(name, tile)) ctx.putImageData(new ImageData(tile.data.slice(), 16, 16), x, y)
-  })
-  // drawn after: ores are painted on top of the stone tile
-  TEXTURE_NAMES.forEach((name, i) => {
-    const [x, y] = tilePos(i)
-    if (name === 'sunquartz_ore') drawOre(x, y, ORE_SHADES[name], 'cinderstone')
-    else if (ORE_SHADES[name]) drawOre(x, y, ORE_SHADES[name])
-    else if (name.startsWith('basalt_') && ORE_SHADES[name.slice(7)]) drawOre(x, y, ORE_SHADES[name.slice(7)], 'basalt')
-    else if (BLOCK_SHADES[name]) drawStorage(x, y, name, BLOCK_SHADES[name])
-    else if (CHEST_TEX.has(name)) drawChest(x, y, name)
-    else if (isBedTile(name)) drawBedTex(x, y, name)
-  })
+    if (paintTexture(name, baseTile)) ctx.putImageData(new ImageData(baseTile.data.slice(), 16, 16), x, y)
+    return
+  }
+  const ore = oreOf(name)
+  if (ore) drawOre(x, y, ore[0], ore[1])
+  else if (BLOCK_SHADES[name]) drawStorage(x, y, name, BLOCK_SHADES[name])
+  else if (CHEST_TEX.has(name)) drawChest(x, y, name)
+  else if (isBedTile(name)) drawBedTex(x, y, name)
+}
+const atlasFinished = () => {
+  atlasDone = true
+  // (boot timeline: when the last block picture was painted)
+  performance.mark('mb:atlas')
   atlasTexture.needsUpdate = true
-})()
+  resolveAtlas()
+}
+
+/** every tile, now (nothing to do once painted): call before reading the atlas's pixels */
+export const paintAtlas = () => {
+  if (atlasDone) return
+  ctx.imageSmoothingEnabled = false
+  while (atlasStep < ATLAS_STEPS) paintStep(atlasStep++)
+  atlasFinished()
+}
+
+/** one tile with both its coats (and, for an ore, the stone under it): what an icon reads */
+const paintTile = (i: number) => {
+  if (atlasDone || i < 0 || i >= TEXTURE_NAMES.length) return
+  ctx.imageSmoothingEnabled = false
+  const ore = oreOf(TEXTURE_NAMES[i])
+  if (ore) paintStep(TEXTURE_NAMES.indexOf(ore[1]))
+  paintStep(i)
+  paintStep(TEXTURE_NAMES.length + i)
+}
+
+/**
+ * The rest in slices of a few milliseconds, one task each: taps and frames go in between, so the menu
+ * stays responsive, and it is done in about twice the time of painting at once (idle moments alone
+ * took 15 s on a slow phone, the menu's other warm-ups sharing them; a world created meanwhile then
+ * waited for the rest at once).
+ */
+export const paintAtlasIdle = () => {
+  const step = () => {
+    if (atlasDone) return
+    ctx.imageSmoothingEnabled = false
+    const until = performance.now() + 6
+    while (atlasStep < ATLAS_STEPS && performance.now() < until) paintStep(atlasStep++)
+    if (atlasStep < ATLAS_STEPS) setTimeout(step, 0)
+    else atlasFinished()
+  }
+  setTimeout(step, 0)
+}
 
 // ------------------------------------------------------------ isometric icons
 
@@ -329,6 +390,7 @@ const tileCanvas = (tile: number, tint: string | null) => {
   // CPU-backed: tiny canvases drawn and read back (icons), no GPU round trips
   const g = c.getContext('2d', { willReadFrequently: true })!
   g.imageSmoothingEnabled = false
+  paintTile(tile)
   const [x, y] = tilePos(tile)
   g.drawImage(canvas, x, y, 16, 16, 0, 0, 16, 16)
   if (tint) {
@@ -427,7 +489,7 @@ const drawDoorIcon = (g: CanvasRenderingContext2D, id: number) => {
 let iconOut: CanvasRenderingContext2D | null = null
 /**
  * The data URL icon of one block item (its block's own name), drawn on demand: null when the block
- * has no item of that name. The atlas is painted at import, so this works from the start.
+ * has no item of that name. Each tile it reads is painted first if the atlas has not got to it yet.
  */
 export const blockIcon = (block: number, name: string): string | null => {
   const d = BLOCK_DEFS[block]
@@ -494,6 +556,7 @@ export { canvas as atlasCanvas }
 let cutCache: Uint8Array | null = null
 export const cutoutTiles = () => {
   if (cutCache) return cutCache
+  paintAtlas()
   const out = new Uint8Array(ATLAS_TILES * ATLAS_TILES)
   const d = ctx.getImageData(0, 0, ATLAS_SIZE, ATLAS_SIZE).data
   for (let t = 0; t < out.length; t++) {

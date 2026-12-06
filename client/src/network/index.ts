@@ -187,6 +187,9 @@ export default class Network {
   // server world time + when it was received (interpolated in between patches)
   private serverTime = 0
   private serverTimeAt = 0
+  /** the world time shown (worldTime): its value and when it was last moved on (performance.now) */
+  private shownTime = 0
+  private shownAt = 0
 
   lastSend = 0
   /**
@@ -415,6 +418,8 @@ export default class Network {
     room.send('hello', {})
     this.serverTime = room.state.time ?? 0
     this.serverTimeAt = performance.now()
+    this.shownTime = this.serverTime
+    this.shownAt = this.serverTimeAt
     room.onStateChange(state => {
       if (state.time !== this.serverTime) {
         this.serverTime = state.time
@@ -677,9 +682,22 @@ export default class Network {
       }, 4000)
     })
 
-  /** server world time, interpolated between patches */
+  /**
+   * The world time to show (sky, light, clock): it runs on at the real pace between patches and eases
+   * toward the server's (patches come late or bunched: following each one made the sun shiver back and
+   * forth); never backwards; a big jump (the night slept through, a join) is followed at once.
+   */
   get worldTime() {
-    return this.serverTime + Math.min(1, (performance.now() - this.serverTimeAt) / 1000)
+    const now = performance.now()
+    const dt = Math.min(0.25, Math.max(0, (now - this.shownAt) / 1000))
+    this.shownAt = now
+    // where the server is now, as best known: its last time plus what has passed since (a second at most)
+    const target = this.serverTime + Math.min(1, (now - this.serverTimeAt) / 1000)
+    const next = this.shownTime + dt
+    const err = target - next
+    if (Math.abs(err) > 2) this.shownTime = target
+    else this.shownTime = Math.max(this.shownTime, next + err * Math.min(1, dt * 2))
+    return this.shownTime
   }
 
   /** The local look changed (Boxity customizer): replicate ids only. */

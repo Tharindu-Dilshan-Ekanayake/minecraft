@@ -21,23 +21,36 @@ export const setGuiScale = (s: number) => {
 }
 
 export const fitLayout = () => {
+  // the window's size, read when it changes: read when the GUI scale was applied (right after the menus
+  // were built) it made the browser lay the whole page out there and then (a sixth of a second on a
+  // slow phone), and again to draw it
+  let w = window.innerWidth
+  let h = window.innerHeight
+  let set = ''
   const apply = () => {
-    const w = window.innerWidth
-    const h = window.innerHeight
     const tc = Math.max(0.9, Math.min(1.35, Math.min(w, h) / 400))
     const landscapeTouch = isMobile && w > h
     const room = landscapeTouch ? w - 2 * SIDE * tc : w - 12
     const k = Math.max(0.55, Math.min(guiScale, room / HOTBAR))
+    // (each change restyles the whole page: only when a value really changed)
+    const now = `${k.toFixed(3)} ${tc.toFixed(3)} ${h >= w}`
+    if (now === set) return
+    set = now
     const root = document.documentElement.style
     root.setProperty('--k', k.toFixed(3))
     root.setProperty('--tc', tc.toFixed(3))
     document.body.classList.toggle('portrait', h >= w)
   }
+  const measure = () => {
+    w = window.innerWidth
+    h = window.innerHeight
+    apply()
+  }
   apply()
   fitLayoutNow = apply
   fitScreens()
-  window.addEventListener('resize', apply)
-  window.addEventListener('orientationchange', () => setTimeout(apply, 120))
+  window.addEventListener('resize', measure)
+  window.addEventListener('orientationchange', () => setTimeout(measure, 120))
 }
 
 /**

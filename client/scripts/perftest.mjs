@@ -95,9 +95,11 @@ for (const d of devices) {
     const measure = async name => {
       await settle()
       const m = await page.eval(`new Promise(res => {
-        const frames = []; let calls = 0, tris = 0, last = performance.now(); const t0 = last; const yaw0 = G.control.camera.rotation.y
+        const frames = []; let calls = 0, tris = 0, last = performance.now(), drawn = G.renderer.info.render.frame; const t0 = last; const yaw0 = G.control.camera.rotation.y
         const f = () => {
-          const now = performance.now(); frames.push(now - last); last = now
+          // the time between frames the game drew (a phone with a fast screen draws every other refresh)
+          const now = performance.now(); const fr = G.renderer.info.render.frame
+          if (fr !== drawn) { drawn = fr; frames.push(now - last); last = now }
           const i = G.renderer.info.render; calls = Math.max(calls, i.calls); tris = Math.max(tris, i.triangles)
           G.control.camera.rotation.y = yaw0 + (now - t0) / 3000 * Math.PI
           if (now - t0 < 3000) requestAnimationFrame(f)

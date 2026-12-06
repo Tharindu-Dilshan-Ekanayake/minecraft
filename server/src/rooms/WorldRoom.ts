@@ -791,8 +791,14 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
         pd.spawn = this.pickSpawn(client.sessionId)
         client.send('spawn', pd.spawn)
       }
-      // back from the dead: a few seconds nobody can hurt them
-      if (!dead && p.dead) pd.protectUntil = Date.now() + SPAWN_GUARD_MS
+      // back from the dead: a few seconds nobody can hurt them, and no monster waits where they come back
+      // (their bed if it still stands, else their spawn point: the browser picks, so both are cleared)
+      if (!dead && p.dead) {
+        pd.protectUntil = Date.now() + SPAWN_GUARD_MS
+        const at = pd.spawn ?? this.spawn
+        this.session.playerSpawned(client.sessionId, at.x, at.z)
+        if (pd.bed) this.session.playerSpawned(client.sessionId, pd.bed.x + 0.5, pd.bed.z + 0.5)
+      }
       p.dead = dead
       this.ack(client, pd, msg.seq)
     },
@@ -1570,7 +1576,11 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
       pd.spawn = this.pickSpawn(client.sessionId)
       pos = { x: pd.spawn.x, y: pd.spawn.y + EYE_HEIGHT, z: pd.spawn.z }
     }
-    if (!livePos) pd.protectUntil = Date.now() + SPAWN_GUARD_MS
+    if (!livePos) {
+      pd.protectUntil = Date.now() + SPAWN_GUARD_MS
+      // no monster waits where they come in
+      this.session.playerSpawned(client.sessionId, pos?.x ?? this.spawn.x, pos?.z ?? this.spawn.z)
+    }
     p.x = pos?.x ?? this.spawn.x
     p.y = pos?.y ?? this.spawn.y + EYE_HEIGHT
     p.z = pos?.z ?? this.spawn.z

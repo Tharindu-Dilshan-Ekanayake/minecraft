@@ -43,7 +43,13 @@ id the client connects to `ws://<page host>:2567` (the local server above).
   speed round the horizon (slower by day, eased over up to 90 s each side), the sun and moon sinking
   into the haze, and the birdsong and crickets fading into each other. The moon and stars keep one
   calm pace of their own (the sun races round below the world in the short night): the moon is
-  highest at midnight, up all night, faint by day. Caves and covered places are
+  highest at midnight, up all night, faint by day. The sky's clock is smooth every frame: single
+  player adds the time the simulation has not stepped yet (it steps a tenth of a second at a time, so
+  the sun, the light and the clouds moved in small jumps, standing still for 6-12 frames at a time);
+  multiplayer runs its own clock at the real pace and eases it toward the server's time
+  (`Network.worldTime`): following each patch made the sun shiver back and forth when patches
+  came late or bunched, and it never runs backwards now; a night slept through is followed at once.
+  Caves and covered places are
   dark; torches light them. Zombies and skeletons spawn in darkness (night or caves, never
   near torches) and burn in daylight; animals spawn on grass by day.
 - **Weather** (`server/src/sim/weather.ts` for the rules, `client/src/weather/` to draw it): rain,
@@ -239,8 +245,13 @@ All original or everyday names, every texture painted in code.
   make 4 bronze ingots. Every tool, weapon and piece of armour wears down (durability bar) and
   breaks with a snap; mining with a sword wears it twice as fast.
 - **Charged swings** (Java 1.9+ rules): after each swing the attack charges up again (the bar
-  under the crosshair). Swords are quick (0.6 s), axes slow and heavy; a quick tap does 40 % (Java:
+  under the crosshair). Swords are quick (0.6 s), axes slow and heavy; a quick tap does 60 % (Java:
   20 %, so fast clicking and phone taps still hurt; it counts for player-vs-player hits too).
+  **Player against player** (survival multiplayer): blows and arrows hit other players 1.5x as hard
+  (`BALANCE.combat.pvpDamage`: an iron sword wins a fight in 3 hits instead of 4, 4 instead of 7
+  through iron armour), but no single one does more than 19 before armour, so nobody falls to one hit
+  from full health. On touch controls another player close to the crosshair (about 25 degrees) counts
+  as aimed at, as monsters do. Just joined or back from the dead: 4 s nobody can hurt you.
   A fully charged hit while falling is a **critical hit** (x 1.5, golden sparks and its own
   sound). Mobs are briefly invulnerable after a hit (0.4 s; a harder hit then does only the
   difference). Numbers in `BALANCE.combat`.
@@ -294,7 +305,9 @@ All original or everyday names, every texture painted in code.
   **glimmer lamps** (4 glimmer dust), **paper lanterns** (paper round a torch; dye them in 16 colours;
   they need no support). Any bright light (10+) keeps monsters from spawning, not just torches.
 - **Decoration**: **ladders** (climb by walking into them or jumping; sneak to hold on; a slow slide
-  down otherwise), **bookshelves** (paper from reeds, books from paper and leather), **iron bars**,
+  down otherwise; at the top the body steps up onto the floor the ladder leads to, as from the
+  ground: the climb alone stopped a hair under the edge, so players bobbed at the top of a stilt
+  hut's ladder and never got in), **bookshelves** (paper from reeds, books from paper and leather), **iron bars**,
   **flower pots** (bricks) for 19 plants: right-click a flower, sapling, mushroom or shrub in, and again
   to take it out.
 - **Storage blocks**: hay bales, bone blocks, tin, azurite, jade and sulfur blocks; iron and gold nuggets.
@@ -334,8 +347,24 @@ Cost: one extra render pass with 2 draw calls and a few hundred triangles.
   in daylight they leave players alone unless hit; string and spider eyes), **gloops** (jelly cubes
   that hop at you and split into two small ones; gel), and by biome **mummies** in deserts (they do
   not burn in the sun; sometimes paper) and **frost skeletons** in snow (arrows).
-  Monsters have 60 % of their listed health (`BALANCE.combat.monsterHealth`: a zombie 12 instead of
-  20, so 3 stone-sword hits instead of 4); the two bosses keep all of theirs, animals are unchanged.
+  Monsters have 40 % of their listed health (`BALANCE.combat.monsterHealth`: a zombie 8 instead of
+  20, so 2 stone-sword hits instead of 4) and do half damage (`BALANCE.combat.monsterDamage`: a
+  zombie bite 1.5 instead of 3, a skeleton's arrow 1, a boomer's burst at most 15 instead of 30); the
+  two bosses keep all their health and hit as hard as listed, animals are unchanged.
+- **Safe (re)spawns**: when a player comes into a world or back from the dead (at their bed or the
+  spawn point), the wandering monsters within 32 blocks of the spot vanish in a grey puff, nothing
+  already flying at them lands, and no monster goes for them, hurts them or spawns within 32 blocks
+  while they find their feet: 6 seconds at least, then until they walk 6 blocks off the spot (20 s at
+  most, so a slow phone still loading the world is not eaten meanwhile); striking a creature or
+  shooting ends it early. Raiders, bosses, kept creatures and calm neutral ones stay, but leave the
+  player be. The spot stays a **haven**: no monster spawns within 24 blocks of a spot a player came in
+  or back at (the latest 16 spots; monsters can still walk in from outside). In multiplayer the server
+  does it (the bed and the spawn spot both), in single player the browser's own simulation
+  (`MobSim.safeSpawn`).
+- **No monsters on the forest floor by day**: the dark-spot search for cave monsters took any cell
+  with something over it, so leaves made the forest floor a "cave" and zombies came out under trees
+  at noon (and did not burn, shaded). By day a spot now needs a real roof (anything solid but leaves
+  and logs: `MobSim.roofed`); at night nothing changes.
 - A creature drawn with two skins (the sheep: its wool is a second skin) is built with one geometry
   group per skin (2 draw calls), so all of it shows and it can be hit like any other.
 - **Animals** (by day on their ground, in herds): cows, pigs, sheep, **chickens** (feathers, eggs every
@@ -739,12 +768,16 @@ recipes, 26 enchantments, 27 status effects, 33 kinds of creature (2 bosses).
     pushed. **Sprint** like a keyboard's double-tap W: push forward, let go, and push forward again
     within 0.45 s (the knob turns gold); it lasts while the stick stays forward;
   - on the right, two rows in portrait and landscape: **Use** and **Attack** (big, red) above,
-    sneak (a toggle) and jump (big) below, clear of the minimap;
+    sneak (a toggle) and jump (big) below, clear of the minimap; in creative a **Fly** / **Land** pill
+    over Attack;
   - the thumb on **Attack** or **Use** looks as well: drag it (past a few pixels) and the view turns
     while the button stays held, so mining, fighting and building aim with one thumb. The other
     thumb can still drag the world to look;
   - map, inventory and menu at the top. While an inventory, chest or machine screen is open only a
     close button stays.
+  - messages (tips, "inventory full"...) wrap inside the screen and show higher up, 28 % down the
+    screen (in portrait never above the minimap's bottom), on a dark pill: above the hotbar, as on a
+    computer, a long one ran off both edges over Jump and Sneak.
   - **Attack** held: mines the block under the crosshair, or strikes a monster in reach (again each
     time the swing is charged; aim assist, see Combat). **Use**: places the held block; held, it keeps
     placing every 0.25 s while you turn or walk: walls, floors and bridges. It also eats, draws the
@@ -929,8 +962,12 @@ applies at once; Done (or Esc) goes back a page. Kept on the device (`mc-options
 ## Feel and look
 
 - **Mining takes the same time everywhere.**
-- **No flying.** The game is survival everywhere, like other survival games: there is no fly key
-  and no fly button (they were a single player tool before).
+- **Flying: creative only.** Survival has no flying (no fly key, no fly button). In creative,
+  press Space twice, or on touch screens tap **Fly** (a pill over Attack that then says **Land**; a
+  double-tapped Jump works too). Space / Jump rises, Shift, V or the down arrow sinks, double-tap W
+  flies fast, touching the ground lands. Players never found the double tap, so a creative world says
+  how to fly a moment after it starts, until the player has flown once (remembered on the device:
+  `minebuild-flown`).
 - **Held tools.** They reach forward out of the fist, turned about 80 degrees so their side and depth
   show. Shields and bows face forward, and on narrow phone screens tools turn back towards the camera
   a little.
@@ -1122,7 +1159,7 @@ Like the rest of the game's art, their textures and icons are original pixel art
   the same world generator, so every client and the server see the same terrain. Players are
   only ever placed by the matchmaker (`joinOrCreate` with the world id); the game never moves
   anyone between rooms itself.
-- **Multiplayer menu.** **Multiplayer** opens it:
+- **Multiplayer menu.** **Multiplayer** opens it, always on the **Browse Worlds** tab (the first one):
   - **Continue**: the world you played last, with its online count (`?world=W02` picks one in
     development). **Quick Play** (next to it; the only button for a new player) joins the most
     populated active world that still has a public seat and no queue, and only makes a new world
@@ -1366,6 +1403,51 @@ the page was ready (DOMContentLoaded) in about 6 s instead of 28 s. What does it
 - **Boot yields between steps** so the boot screen keeps painting. The title shows a photo, not
   a live world. The build targets ES2022 (no down-levelling).
 - `performance.mark('mb:*')` marks the boot timeline (main, engine, ui, frame, enter, playable).
+- **Second pass: the menu sooner.** On a phone with a 4x slower CPU on slow 4G, the menu now shows
+  at about 5.2 s, down from 7.4 s; on normal 4G (9 Mbps) at about 4.4 s. Nothing the menu does not
+  show is made before it:
+  - **Block textures** are painted after the menu shows, in 6 ms slices (`paintAtlasIdle` in
+    `client/src/voxel/atlas.ts`; about 3 s later on that phone). Whatever needs the pixels first paints
+    the rest at once: entering a world, the held block, particles. An icon paints only its own tiles
+    (the title's mode cards show two). The pixels are the same either way (checked by hash).
+  - **The sound system** starts 1 s after the menu shows, or at the first tap or key if that comes
+    first (`Audio.start`). Making the browser's audio engine took about 0.4 s on that phone, and it is
+    silent until a tap anyway. Volumes set before it exists are kept for it.
+  - **The painted title picture** is painted after the first frame, and only if the photo is not in.
+  - **The HUD fit** (`client/src/ui/layout.ts`) reads the window size only when it changes. Reading it
+    right after the menus were built made the browser lay out the whole page there (0.17 s on that
+    phone). It also restyles the page only when a value really changed.
+  - `mb:atlas` marks when the last texture is painted.
+  - The platform SDK (`legion-sdk.min.js`, 44 KB brotli, `no-cache`) still loads before the game's
+    code: about 0.3 to 0.6 s on a first visit, one quick revalidation after that.
+
+## Every device: compatibility and smoothness
+
+One build for phones, tablets, Chromebooks, old laptops and gaming PCs.
+
+- **Browsers:** Safari and iOS 15+, Chrome and Android 89+, Firefox 89+, Edge, Samsung Internet.
+  - `client/src/polyfills.ts` adds what iOS 15.0 to 15.3 and Chrome before 92 to 98 lack: `at`,
+    `findLast` and `structuredClone` (saving failed without it).
+  - A browser with WebGL 1 only runs the game (tested with WebGL 2 turned off).
+  - With no WebGL at all, or a browser too old for the game's code, the boot screen says what to try
+    (update the browser, turn on hardware acceleration), with a Reload button, instead of a blank page.
+- **Tablets and iPads** get the touch controls. An iPad says it is a Mac, so a Mac with touch counts as a
+  tablet. The controls switch live between touch and mouse.
+- **Fast-screen phones (120 / 144 Hz)** draw at most every other refresh (60 / 72 fps). Otherwise
+  they heat up and slow down within minutes. Computers are not capped.
+- **A phone that still cannot keep 45 fps** on LOW after 10 s of play gets the short view, as a slow PC
+  does at its lowest resolution.
+- **Less work per frame:**
+  - The scene no longer works out the world position of every still object each frame. That is about
+    40 % less matrix work; hidden arrows, flight sprites and beams skip it too.
+  - Laptops with two graphics chips ask for the strong one (`powerPreference`). Phones keep the default
+    (battery).
+- **Checked:**
+  - A 4-minute flight over about 1,500 blocks: after a forced garbage collection, memory follows the
+    land loaded. Scene objects, page nodes and shader programs stay level, so there is no leak.
+  - Fast flight on a phone with a 4x slower CPU: 85 fps on average. The rare longer frames are garbage
+    collection and a first visit to a village.
+  - `client/scripts/perftest.mjs` now counts frames actually drawn.
 
 ## Production
 

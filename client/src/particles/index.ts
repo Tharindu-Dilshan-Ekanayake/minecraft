@@ -9,7 +9,7 @@
  */
 import * as THREE from 'three'
 import { FACE_TILES, SOLID, TINT, TINT_BIRCH, TINT_FOLIAGE, TINT_GRASS, TINT_PLANT, TINT_SPRUCE } from '../../../server/src/sim/blocks.ts'
-import { atlasCanvas, atlasTexture } from '../voxel/atlas'
+import { atlasCanvas, atlasTexture, paintAtlas } from '../voxel/atlas'
 import { ATLAS_TILES } from '../voxel/mesher'
 
 const MAX = 320
@@ -142,6 +142,7 @@ if (vTex.z > 0.5) {
     list = []
     const tile = this.tileOf(id, 4)
     if (tile >= 0) {
+      paintAtlas()
       const g = atlasCanvas.getContext('2d')!
       const d = g.getImageData((tile % ATLAS_TILES) * 16, Math.floor(tile / ATLAS_TILES) * 16, 16, 16).data
       for (let k = 0; k < 6; k++) {

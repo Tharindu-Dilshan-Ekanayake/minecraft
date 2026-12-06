@@ -182,9 +182,10 @@ const moveFlat = (w: BlockSource, b: Body, delta: number, axis: 0 | 2, canStep: 
 
 /**
  * Move the body by its velocity for dt seconds. `sneakEdges` keeps a
- * sneaking player from walking off a ledge (Java behaviour).
+ * sneaking player from walking off a ledge (Java behaviour). `climbing` (on a ladder): the body steps up
+ * as from the ground, so the top rung lifts it onto the floor the ladder leads to.
  */
-export const moveBody = (w: BlockSource, b: Body, dt: number, sneakEdges: boolean) => {
+export const moveBody = (w: BlockSource, b: Body, dt: number, sneakEdges: boolean, climbing = false) => {
   const dx = b.vx * dt
   const dy = b.vy * dt
   const dz = b.vz * dt
@@ -204,9 +205,10 @@ export const moveBody = (w: BlockSource, b: Body, dt: number, sneakEdges: boolea
       if (sz && hasSupport(w, b.x, b.y, b.z + sz)) moveFlat(w, b, sz, 2, true)
       else if (sz) b.vz = 0
     } else {
-      // stepping up only from the ground (Java), never mid-jump
-      moveFlat(w, b, sx, 0, wasGround || b.onGround)
-      moveFlat(w, b, sz, 2, wasGround || b.onGround)
+      // stepping up only from the ground (Java), never mid-jump; and off a ladder (the climb alone leaves
+      // the body a hair under the floor it leads to: it bobbed there and never got off)
+      moveFlat(w, b, sx, 0, wasGround || b.onGround || climbing)
+      moveFlat(w, b, sz, 2, wasGround || b.onGround || climbing)
     }
   }
 }

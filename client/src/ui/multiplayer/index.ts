@@ -52,8 +52,8 @@ export default class MultiplayerScreen {
         <button class="button mp-quick">Quick Play</button>
       </div>
       <div class="mp-tabs">
-        <button class="mp-tab selected" data-tab="mine">My Worlds</button>
-        <button class="mp-tab" data-tab="browse">Browse Worlds</button>
+        <button class="mp-tab selected" data-tab="browse">Browse Worlds</button>
+        <button class="mp-tab" data-tab="mine">My Worlds</button>
       </div>
       <div class="worlds-box">
         <div class="mp-list"></div>
@@ -139,7 +139,7 @@ export default class MultiplayerScreen {
   private friendList: HTMLElement
 
   isOpen = false
-  private tab: 'mine' | 'browse' = 'mine'
+  private tab: 'mine' | 'browse' = 'browse'
   private panel: Panel = 'list'
   private mine: MyWorld[] = []
   private browse: WorldInfo[] = []
@@ -183,9 +183,9 @@ export default class MultiplayerScreen {
       this.continueBtn.textContent = 'Loading...'
       this.continueBtn.disabled = true
     }
-    // always opens on My Worlds
-    this.tab = 'mine'
-    this.root.querySelectorAll<HTMLElement>('.mp-tab').forEach(t => t.classList.toggle('selected', t.dataset.tab === 'mine'))
+    // always opens on Browse Worlds (whatever tab was open last time)
+    this.tab = 'browse'
+    this.root.querySelectorAll<HTMLElement>('.mp-tab').forEach(t => t.classList.toggle('selected', t.dataset.tab === 'browse'))
     this.showPanel('list')
     void this.refresh()
     if (!this.timer) this.timer = setInterval(() => this.panel === 'list' && !this.joining && void this.refresh(), REFRESH_MS)

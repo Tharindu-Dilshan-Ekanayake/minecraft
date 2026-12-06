@@ -53,6 +53,10 @@
       #boot .bar::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, #0000, #fff3, #0000); animation: boot-shine 1.4s linear infinite; }
       #boot .step { z-index: 1; font-size: 15px; color: #d8d8e8; min-height: 18px; text-shadow: 1px 1px 0 #000; }
       #boot .tip { position: absolute; bottom: 4vh; z-index: 1; font-size: 13px; color: #cfd6c8; text-shadow: 1px 1px 0 #000; padding: 0 16px; text-align: center; }
+      #boot .fail { z-index: 1; max-width: min(460px, 88vw); font-size: 14px; line-height: 1.5; color: #e4e4ee; text-shadow: 1px 1px 0 #000; }
+      #boot .fail ul { margin: 0 0 16px; padding-left: 22px; }
+      #boot .fail button { display: block; margin: 0 auto; font: inherit; font-size: 16px; color: #fff; background: #4fa83a; border: 2px solid #000;
+        box-shadow: inset 0 -3px 0 #2d6e20, 0 0 0 2px #6b6b6b; padding: 8px 30px; cursor: pointer; }
       @keyframes boot-spin { from { transform: rotateX(-24deg) rotateY(0deg); } to { transform: rotateX(-24deg) rotateY(360deg); } }
       @keyframes boot-shine { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
       @keyframes boot-twinkle { from { opacity: 0.55; } to { opacity: 1; } }
@@ -87,6 +91,33 @@
         b.querySelector('.tip').textContent = tips[Math.floor(Math.random() * tips.length)]
         var bar = b.querySelector('.bar > div'), w = 4
         window.__bootTimer = setInterval(function () { w += (70 - w) * 0.06; bar.style.width = w.toFixed(1) + '%' }, 120)
+        // the game cannot start: say why and what to try, instead of a bar that never fills (src/boot.ts
+        // calls it when 3D graphics fail; below, a browser too old to read the game's code). Plain old
+        // JavaScript on purpose: it has to run in any browser.
+        window.__bootFail = function (why) {
+          if (b.getAttribute('data-failed')) return
+          b.setAttribute('data-failed', '1')
+          clearInterval(window.__bootTimer)
+          var gone = [b.querySelector('.bar'), b.querySelector('.tip')]
+          for (var i = 0; i < gone.length; i++) if (gone[i]) gone[i].parentNode.removeChild(gone[i])
+          b.querySelector('.step').textContent = why === 'webgl' ? 'This browser could not start 3D graphics (WebGL).' : 'This browser is too old to run MineBuild.'
+          var help = why === 'webgl'
+            ? ['Turn on hardware acceleration in the browser settings', 'Update the browser (Chrome, Edge, Safari or Firefox)', 'Close other tabs and apps, then reload', 'Or try another browser or device']
+            : ['Update the browser to its newest version', 'Or open the game in Chrome, Edge, Safari or Firefox', 'On a phone or tablet: update the system (iOS 15 or newer, a recent Android)']
+          var box = document.createElement('div')
+          box.className = 'fail'
+          box.innerHTML = '<ul><li>' + help.join('</li><li>') + '</li></ul><button type="button">Reload</button>'
+          box.querySelector('button').onclick = function () { location.reload() }
+          b.appendChild(box)
+        }
+        // no modules at all: none of the game can run
+        if (!('noModule' in document.createElement('script'))) window.__bootFail('old')
+        // an error of the game's own code before it even started (it could not be read, or a built-in it
+        // needs is missing): an older browser. Errors after the start are left to the game.
+        window.addEventListener('error', function (e) {
+          if (document.body.classList.contains('ready') || (performance.getEntriesByName && performance.getEntriesByName('mb:main').length)) return
+          if (e && e.filename && e.filename.indexOf(location.origin) === 0) window.__bootFail('old')
+        })
       })()
     </script>
     <script type="module" src="./src/main.ts"></script>
@@ -162,6 +193,7 @@
               <dt>Attack</dt><dd>Hold to mine, tap to hit</dd>
               <dt>Use</dt><dd>Place, eat, open</dd>
               <dt>Jump / Sneak</dt><dd>Jump, swim, sneak</dd>
+              <dt>Fly</dt><dd>Creative: take off, then Land (or double-tap Jump)</dd>
               <dt>Bag</dt><dd>Inventory and crafting</dd>
             </dl>
           </section>
@@ -170,6 +202,7 @@
             <ul>
               <li>Punch a tree for wood, then make a crafting table and tools.</li>
               <li>Monsters come out at night and in the dark. Torches stop them spawning nearby.</li>
+              <li>Where you come into a world or respawn is safe: monsters nearby vanish, none spawn close, and none come for you until you walk off.</li>
               <li>Zombies swim and spiders climb walls: light up your base.</li>
               <li>Right-click a bed to set your respawn point, and sleep through the night.</li>
               <li>A hoe turns grass into farmland. Plant seeds; bone meal makes them grow.</li>
@@ -188,7 +221,7 @@
             <h3>Creative</h3>
             <ul>
               <li>Every block is in the inventory (<kbd>E</kbd>), and nothing runs out.</li>
-              <li>Press <kbd>Space</kbd> twice to fly, twice again to land.</li>
+              <li>Press <kbd>Space</kbd> twice to fly, twice again to land. On a phone, tap <b>Fly</b> (above the buttons) or double-tap Jump.</li>
               <li><kbd>Space</kbd> goes up, <kbd>Shift</kbd> or <kbd>V</kbd> goes down; double-tap <kbd>W</kbd> to fly fast.</li>
             </ul>
           </section>

@@ -1,10 +1,13 @@
 import * as THREE from 'three'
 import { quality } from '../bloxity/quality'
+import { isMobile } from '../utils'
 
 export default class Core {
   constructor() {
     this.camera = new THREE.PerspectiveCamera()
-    this.renderer = new THREE.WebGLRenderer()
+    // a laptop with two graphics chips: ask for the strong one (browsers otherwise often draw on the weak
+    // built-in one). Phones and tablets keep the default (battery)
+    this.renderer = new THREE.WebGLRenderer({ powerPreference: isMobile ? 'default' : 'high-performance' })
     // the shader error check asks the GPU for the compile result at once: the CPU waits for each
     // shader to finish (a stall per new shader on a slow phone). Kept in development only
     this.renderer.debug.checkShaderErrors = import.meta.env.DEV
@@ -40,6 +43,10 @@ export default class Core {
   }
 
   initScene = () => {
+    // the scene itself never moves. With its matrix rebuilt every frame (three's default) every object in
+    // it had its world matrix worked out again too, a hundred-odd still ones included; what moves still
+    // rebuilds its own (and flags what hangs from it)
+    this.scene.matrixAutoUpdate = false
     this.scene.add(this.ambient)
     this.sun.position.set(60, 100, 30)
     this.scene.add(this.sun)

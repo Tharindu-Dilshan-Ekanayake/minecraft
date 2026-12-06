@@ -54,6 +54,23 @@ type Spawn = { x: number; y: number; z: number }
 
 /** send the waypoint list to the server at most this often (ms) */
 const WAYPOINT_SYNC_MS = 500
+/** this device's player has flown in creative (then the "how to fly" hint is not shown again) */
+const FLOWN_KEY = 'minebuild-flown'
+const hasFlown = () => {
+  try {
+    return localStorage.getItem(FLOWN_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+const markFlown = () => {
+  try {
+    localStorage.setItem(FLOWN_KEY, '1')
+  } catch {
+    // private mode: the hint just shows again
+  }
+}
+
 /** a new creative world's hotbar (the inventory screen has every item) */
 const CREATIVE_HOTBAR = ['grass_block', 'stone_bricks', 'oak_planks', 'oak_log', 'glass', 'bricks', 'white_wool', 'torch', 'lantern']
 
@@ -474,6 +491,7 @@ export default class UI {
       if (this.hud.deathOpen) this.hud.hideDeath()
       this.world.respawned()
       control.respawn(this.spawn.x, this.spawn.y, this.spawn.z)
+      this.world.spawnedAt(this.spawn.x, this.spawn.z)
     })
 
     // ---- survival: death and respawn
@@ -497,11 +515,14 @@ export default class UI {
     control.onSit = on => {
       if (on && sitTips++ < 3) this.toast('Jump or Sneak to stand up')
     }
-    // creative flight: say how it works the first few times
+    // creative flight: say how it works the first few times (and remember the player found it: no more
+    // "how to fly" hint as creative worlds start)
     let flyTips = 0
     control.onFly = on => {
+      this.joystick.syncButtons()
+      if (on) markFlown()
       if (on && flyTips++ < 3)
-        this.toast(document.body.classList.contains('mobile') ? 'Flying: hold Jump to rise, Sneak to go down. Double-tap Jump to drop' : 'Flying: hold Space to rise, Shift or V to go down, double-tap W to fly fast. Double-tap Space to drop')
+        this.toast(document.body.classList.contains('mobile') ? 'Flying: Jump rises, the down arrow sinks, Land drops' : 'Flying: hold Space to rise, Shift or V to go down, double-tap W to fly fast. Double-tap Space to drop')
     }
 
     // ---- beds: respawn point, sleeping through the night
@@ -910,6 +931,7 @@ export default class UI {
     this.warmShaders?.()
     this.inventoryScreen.warm()
     this.control.respawn(pos.x, pos.y, pos.z)
+    this.world.spawnedAt(pos.x, pos.z)
     this.control.active = true
     this.control.paused = false
     this.world.paused = false
@@ -958,6 +980,7 @@ export default class UI {
       if (w?.survival) this.control.survival.load(w.survival)
       // the world's game mode (creative: the server runs it so too)
       this.world.setCreative(snap.mode === 'creative')
+      this.dueFlyHint()
       if (w && !w.persistent) console.log('[multiplayer] playing as a guest: progress on this server is not saved')
       // the creator is sent the address; whoever came in with it (a guest host too) has it already
       this.setAddress(w?.private ? w.invite || (target.invite && w.world ? `${w.world}-${target.invite}` : '') : '')
@@ -1158,6 +1181,7 @@ export default class UI {
     this.world.startLocal()
     this.control.inventory.clear()
     this.world.setCreative(mode === 'creative')
+    this.dueFlyHint()
     // creative: a hotbar of building blocks to start with (everything else is in the inventory, E)
     if (mode === 'creative') CREATIVE_HOTBAR.forEach((id, i) => getItem(id) && (this.control.inventory.slots[i] = { id, count: getItem(id)!.maxStack }))
     this.control.inventory.changed()
@@ -1192,6 +1216,7 @@ export default class UI {
     this.enterWorld(d.pos ?? findWorldSpawn(d.seed, gen), d.spawn ?? findWorldSpawn(d.seed, gen))
     this.control.survival.load(d.survival)
     this.world.setCreative(modeOf(meta) === 'creative')
+    this.dueFlyHint()
     this.flash(this.loadModal)
     return true
   }
@@ -1319,11 +1344,17 @@ export default class UI {
   }
 
   /** a short message above the hotbar */
-  toast(text: string) {
+  toast(text: string, ms = 2800) {
     this.toastEl.textContent = text
     this.toastEl.classList.add('show')
     this.toastTimer && clearTimeout(this.toastTimer)
-    this.toastTimer = setTimeout(() => this.toastEl.classList.remove('show'), 2800)
+    this.toastTimer = setTimeout(() => this.toastEl.classList.remove('show'), ms)
+  }
+
+  /** a creative world is starting: say how to fly once the game is on (until the player has flown once) */
+  private flyHintDue = false
+  private dueFlyHint() {
+    this.flyHintDue = this.world.creative && !hasFlown()
   }
 
   /** lie down in the bed: the view goes to the pillow, the screen fades, Leave Bed gets up */
@@ -1404,6 +1435,7 @@ export default class UI {
       }
     }
     this.control.respawn(at.x, at.y, at.z)
+    this.world.spawnedAt(at.x, at.z)
     this.crossHair.classList.remove('hidden')
     !isMobile && this.control.control.lock()
   }
@@ -1445,6 +1477,14 @@ export default class UI {
 
   onPlay = () => {
     if (!this.control.active) return
+    // creative: how to fly, a moment after the game starts (players never found the double tap)
+    if (this.flyHintDue) {
+      this.flyHintDue = false
+      setTimeout(() => {
+        if (!this.playing || this.menuOpen || !this.world.creative || this.control.flying) return
+        this.toast(document.body.classList.contains('mobile') ? 'To fly: tap Fly (or double-tap Jump)' : 'To fly: press Space twice quickly', 7000)
+      }, 1200)
+    }
     this.chat.setShown(this.network.connected && options.get().chat)
     if (isMobile) {
       this.joystick.init()
@@ -1467,6 +1507,7 @@ export default class UI {
     this.world.paused = false
     if (!this.playing) {
       this.playing = true
+      quality.playStarted()
       boxity.gameplayStart()
     }
     if (!this.anyScreenOpen()) boxity.screen('gameplay')
