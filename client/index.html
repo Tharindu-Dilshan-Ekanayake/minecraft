@@ -116,24 +116,95 @@
       <div class="menu-foot"><span>Update 10: Villages &amp; Raids</span><span>An original voxel survival game</span></div>
     </div>
 
-    <div class="features hidden">
-      <p>
-        <b> Hold Left-Click: </b> mine / hit <br />
-        <b> Right-Click:</b> place, eat, open table / furnace <br />
-        <b> Wheel / 1-9: </b>select hotbar slot <br />
-        <b> E: </b>inventory and 2x2 crafting <br />
-        <b> Right-Click a chest or a held backpack: </b>open its 27 slots (two chests side by side: 54) <br />
-        <b> Right-Click a bed: </b>respawn point; at night sleep until morning <br />
-        <b> Hoe on grass / dirt: </b>farmland; plant seeds (from grass), bone meal grows them <br />
-        <b> M: </b>world map and waypoints, <b>B:</b> waypoint here, <b>N:</b> minimap on / off <br />
-        <b> WASD: </b>move, <b>Ctrl / double-tap W:</b> sprint <br />
-        <b> Space: </b>jump / swim / fly up<br />
-        <b> Shift:</b> sneak (no falling off edges) <br />
-        <b> Q:</b> toggle dev flying <br />
-        <b> F: </b>full screen, <b>Esc:</b> menu <br />
-        <b> Multiplayer: </b>play the shared world with other players <br />
-      </p>
-      <button id="back" class="button">Back</button>
+    <div class="features hidden" role="dialog" aria-modal="true" aria-labelledby="guide-title">
+      <div class="guide-panel">
+        <div class="guide-head">
+          <div id="guide-title" class="guide-title">Guide</div>
+          <button id="guide-close" class="guide-x" type="button" aria-label="Close the guide">&#10005;</button>
+        </div>
+        <div class="guide-body">
+          <p class="guide-note">Default keys shown: change them in Options &rsaquo; Key Binds.</p>
+          <section class="guide-card">
+            <h3>Moving</h3>
+            <dl>
+              <dt><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></dt><dd>Walk (arrow keys too)</dd>
+              <dt><kbd>Space</kbd></dt><dd>Jump, swim up</dd>
+              <dt><kbd>Shift</kbd></dt><dd>Sprint (or double-tap <kbd>W</kbd>)</dd>
+              <dt><kbd>C</kbd></dt><dd>Sneak: you never fall off an edge</dd>
+            </dl>
+          </section>
+          <section class="guide-card">
+            <h3>Doing things</h3>
+            <dl>
+              <dt><kbd>Left click</kbd></dt><dd>Hold to mine, click to attack</dd>
+              <dt><kbd>Right click</kbd></dt><dd>Place, eat, use, open a chest or table</dd>
+              <dt><kbd>1</kbd>&ndash;<kbd>9</kbd> / wheel</dt><dd>Pick a hotbar slot</dd>
+              <dt><kbd>E</kbd></dt><dd>Inventory and crafting</dd>
+              <dt><kbd>X</kbd></dt><dd>Swap hands (shield, torch, arrows)</dd>
+            </dl>
+          </section>
+          <section class="guide-card">
+            <h3>Map and menus</h3>
+            <dl>
+              <dt><kbd>M</kbd></dt><dd>World map</dd>
+              <dt><kbd>B</kbd></dt><dd>Waypoint here</dd>
+              <dt><kbd>N</kbd></dt><dd>Minimap on / off</dd>
+              <dt><kbd>T</kbd></dt><dd>Chat (multiplayer)</dd>
+              <dt><kbd>F</kbd></dt><dd>Full screen</dd>
+              <dt><kbd>Esc</kbd></dt><dd>Pause menu</dd>
+            </dl>
+          </section>
+          <section class="guide-card">
+            <h3>Touch screens</h3>
+            <dl>
+              <dt>Left stick</dt><dd>Walk (push twice to sprint)</dd>
+              <dt>Drag the screen</dt><dd>Look around</dd>
+              <dt>Attack</dt><dd>Hold to mine, tap to hit</dd>
+              <dt>Use</dt><dd>Place, eat, open</dd>
+              <dt>Jump / Sneak</dt><dd>Jump, swim, sneak</dd>
+              <dt>Bag</dt><dd>Inventory and crafting</dd>
+            </dl>
+          </section>
+          <section class="guide-card">
+            <h3>Surviving</h3>
+            <ul>
+              <li>Punch a tree for wood, then make a crafting table and tools.</li>
+              <li>Monsters come out at night and in the dark. Torches stop them spawning nearby.</li>
+              <li>Zombies swim and spiders climb walls: light up your base.</li>
+              <li>Right-click a bed to set your respawn point, and sleep through the night.</li>
+              <li>A hoe turns grass into farmland. Plant seeds; bone meal makes them grow.</li>
+            </ul>
+          </section>
+          <section class="guide-card">
+            <h3>Taming animals</h3>
+            <ul>
+              <li><b>Wolf:</b> give it bones. It follows you and fights for you.</li>
+              <li><b>Cat:</b> give it raw chicken. Boomers stay away from cats.</li>
+              <li><b>Horse:</b> give it apples, then put a saddle on it to ride.</li>
+              <li>Right-click your pet to make it sit or follow. Feed it to heal it.</li>
+            </ul>
+          </section>
+          <section class="guide-card">
+            <h3>Creative</h3>
+            <ul>
+              <li>Every block is in the inventory (<kbd>E</kbd>), and nothing runs out.</li>
+              <li>Press <kbd>Space</kbd> twice to fly, twice again to land.</li>
+              <li><kbd>Space</kbd> goes up, <kbd>Shift</kbd> or <kbd>V</kbd> goes down; double-tap <kbd>W</kbd> to fly fast.</li>
+            </ul>
+          </section>
+          <section class="guide-card">
+            <h3>Worlds</h3>
+            <ul>
+              <li><b>My World:</b> your own worlds, saved on this device. They work without internet.</li>
+              <li><b>Multiplayer:</b> play with others, and keep your progress in each world.</li>
+              <li><b>Private Server:</b> a world only people with its address can join.</li>
+            </ul>
+          </section>
+        </div>
+        <div class="guide-foot">
+          <button id="back" class="button">Close</button>
+        </div>
+      </div>
     </div>
 
     <div class="save-modal hidden">Game Saved!</div>

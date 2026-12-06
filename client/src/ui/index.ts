@@ -347,14 +347,25 @@ export default class UI {
       this.onExit()
     })
 
-    // guide
-    this.feature?.addEventListener('click', () => {
-      this.features?.classList.remove('hidden')
-      boxity.screen('panel')
-    })
-    this.back?.addEventListener('click', () => {
+    // guide: full screen (the cards scroll); the corner cross, Close and Esc all close it
+    const closeGuide = () => {
+      if (this.features?.classList.contains('hidden')) return
       this.features?.classList.add('hidden')
       boxity.screen('menu')
+    }
+    this.feature?.addEventListener('click', () => {
+      this.features?.classList.remove('hidden')
+      const body = this.features?.querySelector('.guide-body')
+      if (body) body.scrollTop = 0
+      boxity.screen('panel')
+    })
+    this.back?.addEventListener('click', closeGuide)
+    document.querySelector('#guide-close')?.addEventListener('click', closeGuide)
+    window.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && !this.features?.classList.contains('hidden')) {
+        e.preventDefault()
+        closeGuide()
+      }
     })
 
     // ---- Options (the menu's Options... button, ui/options), kept on this device
