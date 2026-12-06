@@ -522,7 +522,7 @@ export default class UI {
       this.joystick.syncButtons()
       if (on) markFlown()
       if (on && flyTips++ < 3)
-        this.toast(document.body.classList.contains('mobile') ? 'Flying: hold Jump to rise, the down arrow to go down, Land to drop' : 'Flying: hold Space to rise, Shift or V to go down, double-tap W to fly fast. Double-tap Space to drop')
+        this.toast(document.body.classList.contains('mobile') ? 'Flying: Jump rises, the down arrow sinks, Land drops' : 'Flying: hold Space to rise, Shift or V to go down, double-tap W to fly fast. Double-tap Space to drop')
     }
 
     // ---- beds: respawn point, sleeping through the night

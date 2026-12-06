@@ -1572,18 +1572,39 @@ body.mobile .minimap-view {
   bottom: calc(130px + var(--hotbar-gap, 0px));
   z-index: 4;
   transform: translateX(-50%);
+  /* a long message wraps inside the screen (it ran off both edges on narrow screens) */
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  box-sizing: border-box;
   padding: 4px 10px;
   font-family: 'Pixelify Sans', Avenir, Helvetica, Arial, sans-serif;
   font-size: 0.95rem;
+  line-height: 1.25;
+  text-align: center;
   color: #fff;
   text-shadow: 2px 2px 0 #3f3f3f;
   pointer-events: none;
   opacity: 0;
   transition: opacity 0.3s;
-  white-space: nowrap;
 }
 .toast.show {
   opacity: 1;
+}
+/* touch screens: the buttons fill both bottom corners, so messages sit higher up in the open view
+   (under the minimap's height, above the crosshair), wrapped, on a dark pill that reads over the sky */
+body.mobile .toast {
+  bottom: auto;
+  top: 28%;
+  max-width: min(80vw, 520px);
+  padding: 6px 12px;
+  border-radius: 10px;
+  background: rgba(16, 20, 28, 0.55);
+  font-size: calc(15px * var(--tc, 1));
+  text-shadow: 1px 1px 0 #2a2a2a;
+}
+/* portrait: never higher than just under the minimap (top right; it ends 126 px below its top) */
+body.mobile.portrait .toast {
+  top: max(28%, calc(160px + var(--safe-t, 0px) + 46px * var(--tc, 1)));
 }
 
 /* ---- sleeping: the screen fades out, Leave Bed ---- */
