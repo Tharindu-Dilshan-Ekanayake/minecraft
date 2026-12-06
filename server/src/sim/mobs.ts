@@ -175,6 +175,8 @@ export type Mob = {
   pathAt?: number
   pathGX?: number
   pathGZ?: number
+  /** a spider against a wall: seconds of grip left (it climbs while it lasts) */
+  climb?: number
   type: MobTypeId
   x: number
   y: number
@@ -359,6 +361,15 @@ const BREED_COOLDOWN = BALANCE.creatures.breedCooldown
 export const KEEP_LIMIT = BALANCE.creatures.keptAnimals
 /** a tamed wolf is tougher */
 const TAMED_HEALTH = 20
+/** the walking monsters that swim (zombie kinds, skeletons, boomers, spiders, raiders, hexers, hags); tamed pets too */
+const SWIM_AIS = new Set<string>(['melee', 'archer', 'boomer', 'spider', 'hexer', 'hag'])
+/** swimming: this share of its land pace */
+const SWIM_PACE = 0.65
+/** out of the water onto a bank this high (it heaves itself out) */
+const SWIM_STEP = 1.9
+/** spiders: the highest wall their paths go up, and how fast they climb (blocks / s) */
+const SPIDER_CLIMB = 8
+const CLIMB_SPEED = 2.4
 /** how long a tamed wolf goes after a player who fought its owner (s) */
 const PET_GRUDGE = 30
 /** boomers keep this far from a cat (blocks) */
@@ -1241,7 +1252,7 @@ export class MobSim {
     const stale = !mob.path || (mob.pathI ?? 0) * 3 >= mob.path.length || this.time - (mob.pathAt ?? -1e9) > PATH_KEEP || Math.abs((mob.pathGX ?? 1e9) - tx) > 2.5 || Math.abs((mob.pathGZ ?? 1e9) - tz) > 2.5
     if (stale && this.pathBudget > 0 && this.time - (mob.pathAt ?? -1e9) > 0.25) {
       this.pathBudget--
-      mob.path = findPath(this.world, mob.x, mob.y, mob.z, tx, ty, tz, id => this.tall(id))
+      mob.path = findPath(this.world, mob.x, mob.y, mob.z, tx, ty, tz, id => this.tall(id), { swim: this.swims(mob), climb: MOB_DEFS[mob.type].ai === 'spider' ? SPIDER_CLIMB : 1 })
       mob.pathI = 0
       mob.pathAt = this.time
       mob.pathGX = tx
@@ -1368,19 +1379,48 @@ export class MobSim {
     else if (!this.hostile(mob, def, dt, this.prey, onGround)) return
 
     const slow = mob.fx ? Math.max(0.1, 1 - 0.15 * effectLevel(mob.fx, 'slowness', this.time)) : 1
-    const speed = def.speed * this.sp * (mob.age < 0 ? 1.2 : 1) * slow
+    const swimming = this.swimming(mob)
+    const speed = def.speed * this.sp * (mob.age < 0 ? 1.2 : 1) * slow * (swimming ? SWIM_PACE : 1)
     if (this.mx || this.mz) {
       const ok = this.moveTo(mob, mob.x + this.mx * speed * dt, mob.z + this.mz * speed * dt, false)
       if (!ok) {
         mob.moveTimer = 0
         // walked into something: a fresh path soon
         if (mob.path) mob.pathAt = -1e9
+        // a spider takes hold of the wall and climbs it (while it keeps pressing on, the grip lasts)
+        if (ai === 'spider' && this.world.isSolid(Math.floor(mob.x + this.mx * 0.9), Math.floor(mob.y + 0.5), Math.floor(mob.z + this.mz * 0.9))) {
+          mob.climb = 0.3
+          mob.ry = Math.atan2(this.mx, this.mz)
+        }
       }
       else if (!mob.target || ai === 'passive' || ai === 'cat' || ai === 'townsfolk') mob.ry = Math.atan2(this.mx, this.mz)
     }
 
     // gravity onto the block below (chickens flutter down)
     const below = this.world.groundY(Math.floor(mob.x), Math.floor(mob.z), mob.y + 0.5) + 1
+    // a spider climbing: up the wall until its top (or a ceiling over its head)
+    if (mob.climb && mob.climb > 0) {
+      mob.climb -= dt
+      if (!this.world.isSolid(Math.floor(mob.x), Math.floor(mob.y + def.height + 0.05), Math.floor(mob.z))) {
+        mob.y += CLIMB_SPEED * dt
+        mob.vy = 0
+        mob.fallFrom = undefined
+        return
+      }
+      mob.climb = 0
+    }
+    // a swimmer floats with its head out of the water (and a fall into water does not hurt)
+    if (swimming) {
+      const fx = Math.floor(mob.x)
+      const fz = Math.floor(mob.z)
+      let s = Math.floor(mob.y + 0.4)
+      for (let k = 0; k < 64 && LIQUID[this.world.getBlock(fx, s, fz)] === 1; k++) s++
+      const want = Math.max(below, s - Math.min(1.2, def.height * 0.6))
+      mob.vy = Math.max(-3, Math.min(2.5, (want - mob.y) * 4))
+      mob.y = Math.max(below, mob.y + mob.vy * dt)
+      mob.fallFrom = undefined
+      return
+    }
     if (mob.y > below + 0.01 || mob.vy > 0) {
       mob.fallFrom = Math.max(mob.fallFrom ?? mob.y, mob.y)
       mob.vy -= GRAVITY * dt
@@ -1995,18 +2035,35 @@ export class MobSim {
     const bz = Math.floor(nz)
     const feet = Math.floor(mob.y + 0.01)
     const ground = this.world.groundY(bx, bz, feet + 1) + 1
-    if (ground - mob.y > 1.05) return false // wall
+    const swimmer = this.swims(mob)
+    const inWater = swimmer && this.swimming(mob)
+    if (ground - mob.y > (inWater ? SWIM_STEP : 1.05)) return false // wall (out of the water: a bank it can heave itself onto)
     // fences, walls and closed gates stand 1.5 high (as players find them): not a step up, so pens hold
     if (ground > mob.y + 0.05 && this.tall(this.world.getBlock(bx, ground - 1, bz))) return false
-    if (!knockback && mob.y - ground > 3.5 && !mob.target && !mob.owner) return false // cliff
+    if (!knockback && !inWater && mob.y - ground > 3.5 && !mob.target && !mob.owner) return false // cliff
     if (ground > mob.y + 0.05 && this.world.isSolid(bx, ground + 1, bz)) return false // no headroom
     const standOn = Math.max(feet, ground)
-    if (LIQUID[this.world.getBlock(bx, standOn, bz)] || LIQUID[this.world.getBlock(bx, ground - 1, bz)]) return false
+    // (the cell on the ground too: deep water or lava lies over it, under where the mob's feet are now)
+    const wetHere = LIQUID[this.world.getBlock(bx, standOn, bz)] || LIQUID[this.world.getBlock(bx, ground, bz)]
+    const wetBelow = LIQUID[this.world.getBlock(bx, ground - 1, bz)]
+    // water: swimmers go in after someone (or a pet after its owner), and once in, anywhere; lava: nobody
+    if ((wetHere || wetBelow) && (wetHere === 2 || wetBelow === 2 || !swimmer || (!inWater && !mob.target && !mob.owner))) return false
     if (this.blocks(mob, bx, standOn, bz) || this.blocks(mob, bx, standOn + 1, bz)) return false
     mob.x = nx
     mob.z = nz
     if (ground > mob.y) mob.y = ground
     return true
+  }
+
+  /** does it swim? (the walking monsters, a tamed wolf or cat) */
+  private swims(mob: Mob) {
+    const ai = MOB_DEFS[mob.type].ai
+    return SWIM_AIS.has(ai) || (!!mob.owner && (ai === 'wolf' || ai === 'cat'))
+  }
+
+  /** a swimmer in water now (its middle in a water block) */
+  private swimming(mob: Mob) {
+    return this.swims(mob) && LIQUID[this.world.getBlock(Math.floor(mob.x), Math.floor(mob.y + 0.4), Math.floor(mob.z))] === 1
   }
 
   /** a fence, a wall or a closed gate: too high to step onto */

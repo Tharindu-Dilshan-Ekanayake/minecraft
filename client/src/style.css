@@ -419,28 +419,159 @@ body.title-photo .menu.start::after {
   display: none !important;
 }
 
+/* ---- the Guide: fills any screen; title and close on top, Close at the bottom, the cards scroll between ---- */
 .features {
-  z-index: 2;
+  z-index: 8;
   position: fixed;
-  left: 50%;
-  top: 20%;
-  transform: translate(-50%, 0%);
-
-  width: 300px;
-  color: white;
-  background-color: #727272;
-  border-left: 2px solid #a4a4a4;
-  border-top: 2px solid #a4a4a4;
-  border-bottom: 2px solid #545655;
-  border-right: 2px solid #545655;
-  box-shadow: 0 0 0 2px black;
-
-  padding: 0px 30px 0px 30px;
-
-  text-align: center;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  padding: max(10px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  font-family: 'Pixelify Sans', Avenir, Helvetica, Arial, sans-serif;
   user-select: none;
-  text-align: left;
-  line-height: 1.8rem;
+}
+.guide-panel {
+  display: flex;
+  flex-direction: column;
+  width: min(980px, 100%);
+  max-height: 100%;
+  min-height: 0;
+  background-color: #2e2218;
+  background-image: radial-gradient(rgba(0, 0, 0, 0.25) 1px, transparent 1.5px), radial-gradient(rgba(255, 255, 255, 0.04) 1px, transparent 1.5px);
+  background-size: 8px 8px, 12px 12px;
+  border: 2px solid #000;
+  box-shadow: inset 0 0 0 2px #5a4632, 0 10px 30px rgba(0, 0, 0, 0.5);
+}
+.guide-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 10px 8px 16px;
+  border-bottom: 2px solid #000;
+  background: linear-gradient(#4a3826, #3a2b1c);
+}
+.guide-title {
+  font-size: 1.5rem;
+  text-shadow: 2px 2px 0 #000;
+}
+.guide-x {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  font: 1.2rem/1 inherit;
+  font-family: inherit;
+  color: #fff;
+  cursor: pointer;
+  background: #8b2a22;
+  border: 2px solid #000;
+  box-shadow: inset 2px 2px 0 #c2493d, inset -2px -2px 0 #5a1a14;
+}
+.guide-x:hover,
+.guide-x:focus-visible {
+  background: #a8352b;
+  outline: none;
+}
+.guide-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  align-content: start;
+  gap: 10px;
+  padding: 12px;
+}
+.guide-note {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 0.8rem;
+  color: #b8a890;
+}
+.guide-card {
+  padding: 10px 12px 12px;
+  background: rgba(0, 0, 0, 0.45);
+  border: 2px solid #000;
+  box-shadow: inset 0 0 0 1px #4a4a4a;
+}
+.guide-card h3 {
+  margin: 0 0 8px;
+  font-size: 1.05rem;
+  font-weight: normal;
+  color: #ffe27a;
+  text-shadow: 1px 1px 0 #000;
+}
+.guide-card dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 10px;
+  margin: 0;
+  align-items: center;
+}
+.guide-card dt {
+  white-space: nowrap;
+  font-size: 0.85rem;
+  color: #e8e0d0;
+}
+.guide-card dd {
+  margin: 0;
+  font-size: 0.85rem;
+  color: #c8c0b0;
+}
+.guide-card ul {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 0.85rem;
+  line-height: 1.45;
+  color: #d8d0c0;
+}
+.guide-card li + li {
+  margin-top: 4px;
+}
+.guide-card b {
+  color: #fff;
+  font-weight: normal;
+}
+.features kbd {
+  display: inline-block;
+  min-width: 1.4em;
+  margin: 0 2px 0 0;
+  padding: 1px 5px;
+  font: 0.78rem/1.3 inherit;
+  font-family: inherit;
+  text-align: center;
+  color: #fff;
+  background: #6f6f6f;
+  border: 1px solid #000;
+  box-shadow: inset 1px 1px 0 #a4a4a4, inset -1px -2px 0 #4a4a4a;
+}
+.guide-foot {
+  flex: none;
+  display: flex;
+  justify-content: center;
+  padding: 8px 12px 10px;
+  border-top: 2px solid #000;
+  background: rgba(0, 0, 0, 0.3);
+}
+.guide-foot .button {
+  width: min(320px, 100%);
+  margin: 0;
+}
+/* short screens (a phone on its side): smaller head and foot, so more of the guide shows */
+@media (max-height: 460px) {
+  .guide-head { padding: 4px 6px 4px 12px; }
+  .guide-title { font-size: 1.15rem; }
+  .guide-x { width: 34px; height: 34px; }
+  .guide-body { padding: 8px; gap: 8px; }
+  .guide-foot { padding: 5px 8px 6px; }
+  .guide-foot .button { padding: 5px 10px; font-size: 1rem; }
 }
 
 .save-modal,
