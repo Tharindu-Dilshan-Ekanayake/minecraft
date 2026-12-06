@@ -96,18 +96,25 @@ export default class MapTiles {
    * The world map shows blocks [x0, x1) x [z0, z1): preview the unexplored chunks there, nearest the
    * centre first (rough tiles for all of them, then full ones if `fine`). Cheap to call every redraw.
    */
+  /**
+   * Start the preview worker now (its script loads while the internet is there): the title calls it a
+   * little after start, so the map still fills in if the connection goes before a world is played.
+   */
+  warm() {
+    if (this.worker) return
+    this.worker = new PreviewWorker()
+    this.worker.onmessage = this.onPreview
+  }
+
   wantPreview(x0: number, z0: number, x1: number, z1: number, fine: boolean) {
     if (!this.ready) return
     const world = `${this.terrain.seed}:${this.terrain.genVersion}`
     if (world !== this.previewWorld) {
       this.previewWorld = world
       this.clearPreview()
-      if (!this.worker) {
-        this.worker = new PreviewWorker()
-        this.worker.onmessage = this.onPreview
-      }
+      this.warm()
       const init: PreviewInit = { type: 'init', seed: this.terrain.seed, version: this.terrain.genVersion, colors: this.colors }
-      this.worker.postMessage(init)
+      this.worker?.postMessage(init)
     }
     const cx0 = Math.floor(x0 / CHUNK)
     const cz0 = Math.floor(z0 / CHUNK)

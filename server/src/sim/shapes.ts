@@ -11,6 +11,7 @@
  * upper half), open (doors, gates, trapdoors).
  */
 import { BLOCK_DATA, BLOCK_LIMIT, type ShapeKind } from './content/index.ts'
+import { B } from './content/ids.ts'
 
 export const SHAPE_NONE = 0
 export const KIND_CODE: Record<ShapeKind, number> = {
@@ -52,7 +53,23 @@ export const KIND_CODE: Record<ShapeKind, number> = {
   egg: 31,
   urn: 32,
   skull: 33,
-  heart: 34
+  heart: 34,
+  // decoration (2026-12)
+  candle: 35,
+  chair: 36,
+  table: 37,
+  sign: 38,
+  wall_sign: 39,
+  painting: 40,
+  banner: 41,
+  // lights and beds (2026-12)
+  table_lamp: 42,
+  floor_lamp: 43,
+  post: 44,
+  street_lamp: 45,
+  garden_lamp: 46,
+  chandelier: 47,
+  wall_lamp: 48
 }
 export const SHAPE_KIND = new Uint8Array(BLOCK_LIMIT)
 export const SHAPE_FACING = new Uint8Array(BLOCK_LIMIT)
@@ -79,6 +96,33 @@ for (const b of BLOCK_DATA) {
   CONNECT_GROUP[b.id] = s.kind === 'fence' || s.kind === 'gate' ? GROUP_FENCE : s.kind === 'wall' ? GROUP_WALL : s.kind === 'pane' ? GROUP_PANE : 0
 }
 
+/** a sign (standing or on a wall): it can be written on (sim/signs.ts) */
+export const isSign = (id: number) => SHAPE_KIND[id] === KIND_CODE.sign || SHAPE_KIND[id] === KIND_CODE.wall_sign
+
+/** 2 x 2 paintings (data/decor.ts): the part of each block (0 bottom left, 1 bottom right, 2 top left, 3 top right, seen from the front); -1 = none */
+export const BIG_PART = new Int8Array(BLOCK_LIMIT).fill(-1)
+for (const b of BLOCK_DATA) if (b?.name.endsWith('_big_painting')) BIG_PART[b.id] = ((b.id - B.big_painting_0) >> 2) & 3
+
+/** the other three parts of 2 x 2 painting block `id` at (x, y, z) into `out`: x, y, z, id each (no allocation) */
+export const bigPaintingParts = (id: number, x: number, y: number, z: number, out: number[]) => {
+  out.length = 0
+  const part = BIG_PART[id]
+  if (part < 0) return
+  const [dx, dz] = DIRS[SHAPE_FACING[id]]
+  // to the right as seen by someone facing the wall
+  const rx = -dz
+  const rz = dx
+  const bx = x - rx * (part & 1)
+  const by = y - (part >> 1)
+  const bz = z - rz * (part & 1)
+  const first = id - part * 4
+  for (let p = 0; p < 4; p++) if (p !== part) out.push(bx + rx * (p & 1), by + (p >> 1), bz + rz * (p & 1), first + p * 4)
+}
+
+/** paintings and banners: they only hang on a wall (placed on the side clicked) */
+export const WALL_ONLY = new Uint8Array(BLOCK_LIMIT)
+for (const b of BLOCK_DATA) if (b?.shape && (b.shape.kind === 'painting' || b.shape.kind === 'banner' || b.shape.kind === 'wall_lamp')) WALL_ONLY[b.id] = 1
+
 /** a family's block for a state: "name|facing|top|upper|open" -> id */
 const VARIANTS = new Map<string, number>()
 for (const b of BLOCK_DATA) {
@@ -88,7 +132,7 @@ for (const b of BLOCK_DATA) {
   if (!VARIANTS.has(key)) VARIANTS.set(key, b.id)
 }
 /** kinds that turn with the player / have a top (upper half) variant */
-export const HAS_FACING = new Set([KIND_CODE.stairs, KIND_CODE.gate, KIND_CODE.door, KIND_CODE.trapdoor, KIND_CODE.anvil, KIND_CODE.grindstone])
+export const HAS_FACING = new Set([KIND_CODE.stairs, KIND_CODE.gate, KIND_CODE.door, KIND_CODE.trapdoor, KIND_CODE.anvil, KIND_CODE.grindstone, KIND_CODE.chair])
 export const HAS_TOP = new Set([KIND_CODE.stairs, KIND_CODE.slab, KIND_CODE.trapdoor])
 /** the block of family `name` facing `facing`, top or bottom (closed, lower half); -1 if none */
 export const shapeVariant = (name: string, kind: number, facing: number, top: boolean) =>
@@ -467,6 +511,86 @@ export const shapeBoxes = (id: number, x: number, y: number, z: number, get: Get
       // a tide heart floating in its cell (awake: its shell opens out)
       if (SHAPE_OPEN[id]) out.push(4, 4, 4, 12, 12, 12)
       else out.push(5, 5, 5, 11, 11, 11)
+      return
+    case 35:
+      // candle: a short wax stick (its flame: the block's `cross`)
+      out.push(6, 0, 6, 10, 7, 10)
+      return
+    case 36:
+      // chair (its back on the far side from the player who placed it): four legs, a seat, a back of two posts and two rails
+      if (collide) {
+        out.push(2, 0, 2, 14, 8, 14)
+        rot(2, 8, 2, 14, 16, 4, f, out)
+        return
+      }
+      out.push(2, 0, 2, 4, 6, 4, 12, 0, 2, 14, 6, 4, 2, 0, 12, 4, 6, 14, 12, 0, 12, 14, 6, 14)
+      out.push(2, 6, 2, 14, 8, 14)
+      rot(2, 8, 2, 4, 16, 4, f, out)
+      rot(12, 8, 2, 14, 16, 4, f, out)
+      rot(4, 10, 2, 12, 11, 3, f, out)
+      rot(4, 13, 2, 12, 15, 3, f, out)
+      return
+    case 37:
+      // table: a top on one turned post with a foot (tables side by side make one long table)
+      if (collide) {
+        out.push(0, 0, 0, 16, 16, 16)
+        return
+      }
+      out.push(0, 13, 0, 16, 16, 16, 6, 2, 6, 10, 13, 10, 3, 0, 3, 13, 2, 13)
+      return
+    case 38:
+      // sign on a post: the board across the player's view (its text on the side towards them)
+      out.push(7, 0, 7, 9, 9, 9)
+      rot(0, 9, 7, 16, 16, 9, f, out)
+      return
+    case 39:
+      // sign on a wall: a board against the side it hangs on
+      rot(0, 4, 0, 16, 12, 2, f, out)
+      return
+    case 40:
+      // painting: flat on the wall
+      rot(0, 0, 0, 16, 16, 1, f, out)
+      return
+    case 41:
+      // banner: a rod on the wall, the cloth hanging from it (whole sixteenths: the mesher keeps no halves)
+      rot(1, 14, 0, 15, 15, 2, f, out)
+      rot(2, 1, 1, 14, 14, 2, f, out)
+      return
+    case 42:
+      // table lamp: a round foot, a thin stem, a drum shade glowing from inside
+      out.push(5, 0, 5, 11, 1, 11, 7, 1, 7, 9, 7, 9, 3, 7, 3, 13, 14, 13)
+      return
+    case 43:
+      // floor lamp: a heavy foot, a tall pole, a wide shade at the top
+      out.push(4, 0, 4, 12, 1, 12, 7, 1, 7, 9, 10, 9, 3, 10, 3, 13, 16, 13)
+      return
+    case 44:
+      // lamp post: a slim iron column (posts stacked make a tall one, a street lamp on top)
+      out.push(6, 0, 6, 10, 16, 10)
+      return
+    case 45:
+      // street lamp: the post's end, a collar, a glass lantern, a broad cap
+      if (collide) {
+        out.push(6, 0, 6, 10, 16, 10)
+        return
+      }
+      out.push(6, 0, 6, 10, 9, 10, 5, 9, 5, 11, 10, 11, 4, 10, 4, 12, 15, 12, 3, 15, 3, 13, 16, 13)
+      return
+    case 46:
+      // garden lamp: a short stone bollard, a glowing band, a cap
+      out.push(5, 0, 5, 11, 8, 11, 5, 8, 5, 11, 12, 11, 4, 12, 4, 12, 13, 12)
+      return
+    case 47:
+      // chandelier: a chain from the ceiling, a hub, two crossed arms, four candles with glowing tips
+      out.push(7, 12, 7, 9, 16, 9, 6, 6, 6, 10, 12, 10)
+      out.push(1, 6, 7, 15, 7, 9, 7, 6, 1, 9, 7, 15)
+      out.push(1, 7, 7, 3, 11, 9, 13, 7, 7, 15, 11, 9, 7, 7, 1, 9, 11, 3, 7, 7, 13, 9, 11, 15)
+      return
+    case 48:
+      // wall lamp: a plate on the wall, a short arm, a glass globe
+      rot(6, 4, 0, 10, 10, 1, f, out)
+      rot(7, 6, 1, 9, 7, 4, f, out)
+      rot(5, 6, 3, 11, 12, 9, f, out)
       return
   }
 }

@@ -26,6 +26,7 @@ import { RAIL_BASE, RAIL_ENDS, RAIL_RISE, RAIL_SHAPE, isRail, railToward } from 
 import { JOB_OF, PEDDLER_TRADES, hasTraded, loadTown, newTown, restock, saveTown, type Town, type TownSave } from './townsfolk.ts'
 import { XP_ORB, splitOrbs } from './xp.ts'
 import { precipAt } from './weather.ts'
+import { findPath } from './pathfind.ts'
 import { effectLevel, tickSeconds, type Effects } from './effects.ts'
 import { COLORS, DYE_MIXES, type Color } from './content/data/building.ts'
 
@@ -80,7 +81,8 @@ export const MobType = {
   void_wyrm: 31,
   ashen_revenant: 32,
   // horses
-  horse: 33
+  horse: 33,
+  cat: 34
 } as const
 /** bosses: never despawn; their health shows in a bar */
 const BOSSES = new Set<number>([31, 32])
@@ -167,6 +169,12 @@ export const weaponDamage = (itemId: string | null | undefined) =>
 
 export type Mob = {
   id: number
+  /** chasing round obstacles: the path's cells (flat x, y, z), the next one, when it was found and for which goal */
+  path?: number[]
+  pathI?: number
+  pathAt?: number
+  pathGX?: number
+  pathGZ?: number
   type: MobTypeId
   x: number
   y: number
@@ -291,7 +299,7 @@ const ORB_PULL = 7
  * they are for good (an account; owners of tamed wolves); held: the item in their hand (animals follow
  * their food).
  */
-export type SimPlayer = { id: string; x: number; y: number; z: number; dead: boolean; ry?: number; key?: string; held?: string; hidden?: boolean; push?: [number, number] }
+export type SimPlayer = { id: string; x: number; y: number; z: number; dead: boolean; ry?: number; key?: string; held?: string; hidden?: boolean; push?: [number, number]; creative?: boolean }
 
 /** what a right-click on a mob did with the held item: use one up, wear it, or nothing */
 export type MobUse = 'take' | 'wear' | 'none' | 'milk' | 'trade' | 'ride' | 'open' | null
@@ -321,6 +329,8 @@ export const VARIANT_GRAZE = 16
 export const VARIANT_SADDLE = 32
 /** horse coats (`color` 0-7): chestnut, bay, black, white, grey, palomino, dun, pinto */
 export const HORSE_COATS = 8
+/** cat coats (`color` 0-7): tabby, ginger, black, white, pointed, calico, tuxedo, blue */
+export const CAT_COATS = 8
 /** how much faster than its own pace a ridden horse goes (2.6 x 2.8: about 7 blocks a second) */
 const GALLOP = 2.8
 /** how long an animal fed by hand eats, head down */
@@ -349,6 +359,10 @@ const BREED_COOLDOWN = BALANCE.creatures.breedCooldown
 export const KEEP_LIMIT = BALANCE.creatures.keptAnimals
 /** a tamed wolf is tougher */
 const TAMED_HEALTH = 20
+/** how long a tamed wolf goes after a player who fought its owner (s) */
+const PET_GRUDGE = 30
+/** boomers keep this far from a cat (blocks) */
+const CAT_SCARE = 6
 /** animals notice a player holding their food this far away */
 const TEMPT_RANGE = 8
 
@@ -393,6 +407,16 @@ export type SimOptions = {
 const DEFAULTS: SimOptions = { maxHostile: BALANCE.creatures.maxHostile, maxPassive: BALANCE.creatures.maxPassive, despawnDistance: BALANCE.creatures.despawnDistance }
 
 const GRAVITY = 25
+/** path searches the whole sim may make per tick (each a fraction of a ms); a mob keeps its path for PATH_KEEP s */
+const PATH_SEARCHES_PER_TICK = 4
+const PATH_KEEP = 1.2
+/** monsters notice a player this far off when they can see them (or this close through walls), and follow
+ *  them this far (Java: 35 for a zombie) */
+const NOTICE_SEEN = 24
+const NOTICE_NEAR = 8
+const FOLLOW = 32
+/** zombies close to one that is hit join in (Java: reinforcements) */
+const RALLY = 12
 const ITEM_LIFETIME = 300 // Java: 5 minutes
 const BOOMER_FUSE = 1.5
 const BOOMER_RADIUS = 3
@@ -434,12 +458,18 @@ export class MobSim {
   wet = 0
   private nextId = 1
   private spawnTimer = 0
+  /** path searches left this tick */
+  private pathBudget = PATH_SEARCHES_PER_TICK
   private arrows: { at: number; playerId: string; amount: number; x: number; z: number; kind?: HurtKind; mobId?: number; tx?: number; ty?: number; tz?: number; effect?: string; fx?: string }[] = []
   /** fireballs about to leave their flyer (a volley goes one after another) */
   private launches: { at: number; mobId: number; targetId: string; damage: number; big: boolean; fx?: string }[] = []
   private shots: Shot[] = []
   /** what each player last fought (player key -> mob id): their tamed wolves go for it */
   private foes = new Map<string, number>()
+  /** a player each player last fought (player key -> that player's id, until when): their tamed wolves go for them */
+  private playerFoes = new Map<string, { id: string; until: number }>()
+  /** may a tamed wolf bite this player now? (the session: not while their spawn guard lasts) */
+  canBite: (playerId: string) => boolean = () => true
   /** villages townsfolk already moved into (ids) */
   populated = new Set<string>()
   raids: Raid[] = []
@@ -464,11 +494,17 @@ export class MobSim {
     this.time += dt
     this.isDay = isDay
     const alive = players.filter(p => !p.dead)
+    // monsters never go for a player in creative (the same array every tick)
+    this.prey.length = 0
+    for (const p of alive) if (!p.creative) this.prey.push(p)
 
+    this.pathBudget = PATH_SEARCHES_PER_TICK
     this.spawnTimer -= dt
     if (this.spawnTimer <= 0) {
       this.spawnTimer = 1.5
-      this.trySpawn(alive)
+      // a try for each player (up to 4), two at night: every player's nights are dangerous, not one world's
+      const tries = Math.min(alive.length, 4) * (this.isDay ? 1 : 2)
+      for (let i = 0; i < tries; i++) this.trySpawn(alive)
       this.despawnFar(players)
     }
 
@@ -592,7 +628,11 @@ export class MobSim {
     // a voidstalker hit blinks away (and comes back for whoever hit it)
     if (mob.type === MobType.voidstalker && mob.health - amount > 0 && this.random() < 0.7) this.blink(mob)
     if (by && !mob.owner) mob.target = by
-    if (def.ai === 'passive' || def.ai === 'townsfolk') mob.fleeTimer = 4
+    // a zombie hit calls the others near it (those not already after someone)
+    if (by && ZOMBIES.has(mob.type))
+      for (const o of this.mobs.values())
+        if (o !== mob && !o.target && ZOMBIES.has(o.type) && !o.owner && dist2(o, mob) < RALLY * RALLY) o.target = by
+    if (def.ai === 'passive' || def.ai === 'townsfolk' || def.ai === 'cat') mob.fleeTimer = 4
     if (mob.graze) mob.graze = 0
     if (mob.munch) mob.munch = 0
     if (def.ai === 'spider') mob.angry = 30
@@ -716,8 +756,8 @@ export class MobSim {
       if (mob.owner !== key) return null
       if (held && def.breed.has(held)) {
         // it eats from the hand: its head goes down for a moment
-        if (mob.health < TAMED_HEALTH) {
-          mob.health = Math.min(TAMED_HEALTH, mob.health + 4)
+        if (mob.health < this.petHealth(mob)) {
+          mob.health = Math.min(this.petHealth(mob), mob.health + 4)
           mob.graze = 1.4
           return 'take'
         }
@@ -734,10 +774,10 @@ export class MobSim {
       if (this.random() < def.tame.chance) {
         mob.owner = key
         mob.keep = true
-        // a tamed wolf sits and toughens; a horse just trusts its owner
+        // a tamed wolf sits and toughens; a cat sits; a horse just trusts its owner
         if (mob.type !== MobType.horse) {
           mob.sitting = true
-          mob.health = TAMED_HEALTH
+          mob.health = this.petHealth(mob)
         }
         mob.target = null
         mob.hearts = 3
@@ -745,7 +785,7 @@ export class MobSim {
       return 'take'
     }
     // an animal fed by hand eats it: head down a moment (a chicken pecks it)
-    if (held && def.breed.has(held) && def.ai !== 'wolf') {
+    if (held && def.breed.has(held) && def.ai !== 'wolf' && def.ai !== 'cat') {
       if (!this.feed(mob)) return null
       if (def.ai === 'passive') mob.munch = MUNCH_SECONDS
       return 'take'
@@ -910,6 +950,7 @@ export class MobSim {
     else if (type === MobType.hollow) m.town = newTown(Math.floor(this.random() * 13))
     else if (type === MobType.sheep) m.color = this.naturalWool()
     else if (type === MobType.horse) m.color = Math.floor(this.random() * HORSE_COATS)
+    else if (type === MobType.cat) m.color = Math.floor(this.random() * CAT_COATS)
     this.mobs.set(m.id, m)
     return m
   }
@@ -949,12 +990,13 @@ export class MobSim {
       m.sitting = !!d.s && !!m.owner
       m.age = Math.max(-BABY_SECONDS, Math.min(0, Number(d.a) || 0))
       m.sheared = Math.max(0, Number(d.sh) || 0)
-      const max = m.owner && m.type !== MobType.horse ? TAMED_HEALTH : def.health
+      const max = this.petHealth(m)
       m.health = Math.max(1, Math.min(max, Number(d.h) || max))
       if (m.town && d.tw) m.town = loadTown(d.tw)
       if (m.type === MobType.hollow && Number(d.cu) > 0) m.curing = Math.min(90, Number(d.cu))
       if (m.cart && typeof d.ck === 'string' && /^c[0-9a-z]{1,16}$/.test(d.ck)) m.cart.key = d.ck
       if (m.type === MobType.sheep) m.color = Number.isInteger(d.wc) && d.wc! >= 0 && d.wc! < COLORS.length ? d.wc : 0
+      if (m.type === MobType.cat) m.color = Number.isInteger(d.wc) && d.wc! >= 0 && d.wc! < CAT_COATS ? d.wc : 0
       if (m.type === MobType.horse) {
         m.color = Number.isInteger(d.wc) && d.wc! >= 0 && d.wc! < HORSE_COATS ? d.wc : 0
         m.saddle = d.sd === true
@@ -1046,14 +1088,19 @@ export class MobSim {
 
   private trySpawn(players: SimPlayer[]) {
     if (players.length === 0) return
+    // monsters count round the player they would come for (each player's own share), and in the whole world
+    const p = players[Math.floor(this.random() * players.length)]
     let hostile = 0
+    let hostileAll = 0
     let passive = 0
     for (const m of this.mobs.values()) {
       if (m.keep) continue
-      if (MOB_DEFS[m.type].hostile) hostile++
-      else passive++
+      if (MOB_DEFS[m.type].hostile) {
+        hostileAll++
+        if (dist2(m, p) < 64 * 64) hostile++
+      } else passive++
     }
-    const p = players[Math.floor(this.random() * players.length)]
+    if (hostileAll >= BALANCE.creatures.hostilePerWorld) hostile = this.options.maxHostile
     const angle = this.random() * Math.PI * 2
     const dist = 20 + this.random() * 20
     const x = Math.floor(p.x + Math.cos(angle) * dist)
@@ -1136,6 +1183,9 @@ export class MobSim {
 
   // ------------------------------------------------------------ mob ai
 
+  /** the living players monsters may go for (not those in creative): filled each tick */
+  private prey: SimPlayer[] = []
+
   private nearest(mob: Mob, players: SimPlayer[], range: number) {
     let best: SimPlayer | null = null
     let bestD = range * range
@@ -1149,6 +1199,93 @@ export class MobSim {
       }
     }
     return best
+  }
+
+  /**
+   * A player a monster notices: the nearest within NOTICE_SEEN it can see, or within NOTICE_NEAR at all
+   * (it hears them through a wall); an invisible player only right next to it
+   */
+  private notice(mob: Mob, players: SimPlayer[]) {
+    let best: SimPlayer | null = null
+    let bestD = NOTICE_SEEN * NOTICE_SEEN
+    for (const p of players) {
+      const d = dist2(p, mob)
+      if (d >= bestD || (p.hidden && d > 4)) continue
+      if (d > NOTICE_NEAR * NOTICE_NEAR && !this.canSee(mob, p)) continue
+      bestD = d
+      best = p
+    }
+    return best
+  }
+
+  /**
+   * Go for a player the way a walker can: straight at them when close and on about their level with
+   * nothing in the way, else along a path round walls, up steps and down drops (pathfind.ts), found
+   * again now and then or when they have moved away from where it led. No search left this tick: straight
+   * on for now.
+   */
+  private chase(mob: Mob, target: SimPlayer, speed = 1) {
+    this.chaseTo(mob, target.x, target.y - EYE_HEIGHT, target.z, speed)
+  }
+
+  /** go for a spot (feet height ty) the way a walker can (see chase) */
+  private chaseTo(mob: Mob, tx: number, ty: number, tz: number, speed = 1) {
+    const dx = tx - mob.x
+    const dz = tz - mob.z
+    const near = dx * dx + dz * dz < 9 && Math.abs(ty - mob.y) < 1.2
+    if (near || this.straightWay(mob, tx, ty, tz)) {
+      mob.path = undefined
+      this.toward(mob, tx, tz, speed)
+      return
+    }
+    const stale = !mob.path || (mob.pathI ?? 0) * 3 >= mob.path.length || this.time - (mob.pathAt ?? -1e9) > PATH_KEEP || Math.abs((mob.pathGX ?? 1e9) - tx) > 2.5 || Math.abs((mob.pathGZ ?? 1e9) - tz) > 2.5
+    if (stale && this.pathBudget > 0 && this.time - (mob.pathAt ?? -1e9) > 0.25) {
+      this.pathBudget--
+      mob.path = findPath(this.world, mob.x, mob.y, mob.z, tx, ty, tz, id => this.tall(id))
+      mob.pathI = 0
+      mob.pathAt = this.time
+      mob.pathGX = tx
+      mob.pathGZ = tz
+    }
+    const path = mob.path
+    if (!path || !path.length) {
+      this.toward(mob, tx, tz, speed)
+      return
+    }
+    // the next cell: passed when the mob is over it
+    let i = mob.pathI ?? 0
+    while (i * 3 < path.length && Math.abs(path[i * 3] + 0.5 - mob.x) < 0.35 && Math.abs(path[i * 3 + 2] + 0.5 - mob.z) < 0.35) i++
+    mob.pathI = i
+    if (i * 3 >= path.length) {
+      this.toward(mob, tx, tz, speed)
+      return
+    }
+    this.toward(mob, path[i * 3] + 0.5, path[i * 3 + 2] + 0.5, speed)
+  }
+
+  /** can a walker go straight from the mob to (tx, tz)? (no wall, no step over one block, no drop over three, no liquid; up to 16 blocks) */
+  private straightWay(mob: Mob, tx: number, ty: number, tz: number) {
+    const dx = tx - mob.x
+    const dz = tz - mob.z
+    const len = Math.hypot(dx, dz)
+    if (len > 16 || Math.abs(ty - mob.y) > 3) return false
+    let y = Math.floor(mob.y + 0.01)
+    let cx = Math.floor(mob.x)
+    let cz = Math.floor(mob.z)
+    const steps = Math.ceil(len * 2)
+    for (let k = 1; k <= steps; k++) {
+      const x = Math.floor(mob.x + (dx * k) / steps)
+      const z = Math.floor(mob.z + (dz * k) / steps)
+      if (x === cx && z === cz) continue
+      const g = this.world.groundY(x, z, y + 1) + 1
+      if (g - y > 1 || y - g > 3 || this.world.isSolid(x, g + 1, z)) return false
+      if (LIQUID[this.world.getBlock(x, g, z)] || LIQUID[this.world.getBlock(x, g - 1, z)]) return false
+      if (g > y && this.tall(this.world.getBlock(x, g - 1, z))) return false
+      y = g
+      cx = x
+      cz = z
+    }
+    return Math.abs(y - Math.floor(ty + 0.01)) <= 1
   }
 
   private toward(mob: Mob, x: number, z: number, speed = 1) {
@@ -1193,7 +1330,7 @@ export class MobSim {
     if (mob.burning && def.fireproof) mob.burning = false
     if (mob.burning) {
       mob.burnTimer += dt
-      if (def.ai === 'passive') mob.fleeTimer = Math.max(mob.fleeTimer, 1)
+      if (def.ai === 'passive' || def.ai === 'cat') mob.fleeTimer = Math.max(mob.fleeTimer, 1)
       if (mob.burnTimer >= 1) {
         mob.burnTimer = 0
         mob.health -= 1
@@ -1213,7 +1350,7 @@ export class MobSim {
     this.sp = 1
     const ai = def.ai
     if (ai === 'flyer') {
-      this.flyer(mob, def, dt, players)
+      this.flyer(mob, def, dt, this.prey)
       return
     }
     if (ai === 'cart') {
@@ -1221,20 +1358,25 @@ export class MobSim {
       return
     }
     if (ai === 'wyrm') {
-      this.wyrmTick(mob, def, dt, players)
+      this.wyrmTick(mob, def, dt, this.prey)
       return
     }
     if (ai === 'passive') this.passive(mob, def, dt, players)
     else if (ai === 'wolf') this.wolf(mob, def, dt, players)
+    else if (ai === 'cat') this.cat(mob, def, dt, players)
     else if (ai === 'townsfolk') this.townsfolk(mob, dt, players)
-    else if (!this.hostile(mob, def, dt, players, onGround)) return
+    else if (!this.hostile(mob, def, dt, this.prey, onGround)) return
 
     const slow = mob.fx ? Math.max(0.1, 1 - 0.15 * effectLevel(mob.fx, 'slowness', this.time)) : 1
     const speed = def.speed * this.sp * (mob.age < 0 ? 1.2 : 1) * slow
     if (this.mx || this.mz) {
       const ok = this.moveTo(mob, mob.x + this.mx * speed * dt, mob.z + this.mz * speed * dt, false)
-      if (!ok) mob.moveTimer = 0
-      else if (!mob.target || ai === 'passive' || ai === 'townsfolk') mob.ry = Math.atan2(this.mx, this.mz)
+      if (!ok) {
+        mob.moveTimer = 0
+        // walked into something: a fresh path soon
+        if (mob.path) mob.pathAt = -1e9
+      }
+      else if (!mob.target || ai === 'passive' || ai === 'cat' || ai === 'townsfolk') mob.ry = Math.atan2(this.mx, this.mz)
     }
 
     // gravity onto the block below (chickens flutter down)
@@ -1276,7 +1418,8 @@ export class MobSim {
     // zombies and raiders go for townsfolk when no player is close
     if (HUNTERS.has(mob.type) && this.hunt(mob, def, players)) return true
     let target = !calm && mob.target ? players.find(p => p.id === mob.target) ?? null : null
-    if (!calm && (!target || dist2(mob, target) > 24 * 24)) target = this.nearest(mob, players, 16)
+    if (!calm && (!target || dist2(mob, target) > FOLLOW * FOLLOW)) target = this.notice(mob, players)
+    if (mob.target !== (target?.id ?? null)) mob.path = undefined
     mob.target = target?.id ?? null
 
     if (!target) {
@@ -1299,11 +1442,11 @@ export class MobSim {
 
     switch (def.ai) {
       case 'melee':
-        if (d > 1.3) this.toward(mob, target.x, target.z)
+        if (d > 1.3) this.chase(mob, target)
         else if (mob.attackCd <= 0 && Math.abs(feetDy) <= 2) this.bite(mob, def, target)
         break
       case 'archer':
-        if (d > 9) this.toward(mob, target.x, target.z)
+        if (d > 9) this.chase(mob, target)
         else if (d < 5) {
           this.toward(mob, 2 * mob.x - target.x, 2 * mob.z - target.z, 0.7)
         }
@@ -1314,8 +1457,15 @@ export class MobSim {
           if (this.random() < 0.75) this.arrows.push({ at: this.time + d / 30, playerId: target.id, amount: def.attack, x: mob.x, z: mob.z })
         }
         break
-      case 'boomer':
-        if (d > 2.5 && mob.fuse <= 0) this.toward(mob, target.x, target.z)
+      case 'boomer': {
+        // a cat close by: it backs off and forgets its fuse
+        const cat = this.catNear(mob, CAT_SCARE)
+        if (cat) {
+          this.toward(mob, 2 * mob.x - cat.x, 2 * mob.z - cat.z, 1.2)
+          mob.fuse = Math.max(0, mob.fuse - (dt / BOOMER_FUSE) * 2)
+          break
+        }
+        if (d > 2.5 && mob.fuse <= 0) this.chase(mob, target)
         if (d <= 3 && Math.abs(feetDy) <= 3) {
           mob.fuse = Math.min(1, mob.fuse + dt / BOOMER_FUSE)
           if (mob.fuse >= 1) {
@@ -1324,6 +1474,7 @@ export class MobSim {
           }
         } else if (d > 6 && mob.fuse > 0) mob.fuse = Math.max(0, mob.fuse - dt / BOOMER_FUSE)
         break
+      }
       case 'spider': {
         const reach = 1.2 + def.width / 2
         if (!onGround && (mob.hopX || mob.hopZ)) {
@@ -1331,7 +1482,7 @@ export class MobSim {
           this.mx = mob.hopX
           this.mz = mob.hopZ
           this.sp = 1.7
-        } else if (d > reach) this.toward(mob, target.x, target.z)
+        } else if (d > reach) this.chase(mob, target)
         if (onGround && d > 2 && d < 4.5 && mob.attackCd <= 0) {
           mob.vy = 6.5
           mob.hopX = dx / d
@@ -1350,7 +1501,7 @@ export class MobSim {
         break
       case 'hexer':
         // keeps its distance; fangs snap up where the player stands a moment later (step aside)
-        if (d > 10) this.toward(mob, target.x, target.z)
+        if (d > 10) this.chase(mob, target)
         else if (d < 6) this.toward(mob, 2 * mob.x - target.x, 2 * mob.z - target.z, 0.8)
         if (d <= 12 && mob.attackCd <= 0 && this.canSee(mob, target)) {
           mob.attackCd = 3.5
@@ -1367,7 +1518,7 @@ export class MobSim {
           this.events.onSpell?.('drink', mob.x, mob.y + 1.6, mob.z)
           break
         }
-        if (d > 9) this.toward(mob, target.x, target.z)
+        if (d > 9) this.chase(mob, target)
         else if (d < 4) this.toward(mob, 2 * mob.x - target.x, 2 * mob.z - target.z, 0.8)
         if (d <= 10 && mob.attackCd <= 0 && this.canSee(mob, target)) {
           mob.attackCd = 3
@@ -1478,9 +1629,9 @@ export class MobSim {
       mob.ry = Math.atan2(tempt.x - mob.x, tempt.z - mob.z)
       return
     }
-    // deer are shy: they bolt from a player who comes close without food
-    if (mob.type === MobType.deer) {
-      const near = this.nearest(mob, players, 6)
+    // deer are shy: they bolt from a player who comes close without food (a wild cat slips away too)
+    if (mob.type === MobType.deer || mob.type === MobType.cat) {
+      const near = this.nearest(mob, players, mob.type === MobType.cat ? 4 : 6)
       if (near) {
         this.toward(mob, 2 * mob.x - near.x, 2 * mob.z - near.z, 1.3)
         return
@@ -1556,29 +1707,30 @@ export class MobSim {
       if (foe && foe !== mob && foe.owner !== mob.owner && dist2(foe, mob) < 16 * 16) {
         const d = Math.sqrt(dist2(foe, mob))
         mob.ry = Math.atan2(foe.x - mob.x, foe.z - mob.z)
-        if (d > 1 + MOB_DEFS[foe.type].width / 2) this.toward(mob, foe.x, foe.z, 1.1)
+        if (d > 1 + MOB_DEFS[foe.type].width / 2) this.chaseTo(mob, foe.x, foe.y, foe.z, 1.1)
         else if (mob.attackCd <= 0) {
           mob.attackCd = 1
           this.hurtMob(foe, def.attack, owner!.id, foe.x - mob.x, foe.z - mob.z, 0.4)
         }
         return
       }
-      if (!owner) return
-      const ofx = owner.x
-      const ofz = owner.z
-      const d2 = dist2(mob, owner)
-      if (d2 > 12 * 12) {
-        // too far behind: it catches up at once (beside its owner, on the ground)
-        const tx = Math.floor(ofx + (this.random() - 0.5) * 3)
-        const tz = Math.floor(ofz + (this.random() - 0.5) * 3)
-        const ty = this.world.groundY(tx, tz, Math.floor(owner.y)) + 1
-        if (this.standable(tx, ty, tz)) {
-          mob.x = tx + 0.5
-          mob.z = tz + 0.5
-          mob.y = ty
-          mob.vy = 0
+      // a player who hit its owner (or whom its owner hit) in the last half minute
+      const pf = this.playerFoes.get(mob.owner)
+      if (pf && this.time < pf.until) {
+        const t = players.find(p => p.id === pf.id)
+        if (!t || t.dead) this.playerFoes.delete(mob.owner)
+        else if (!t.hidden && !t.creative && (t.key ?? t.id) !== mob.owner && dist2(t, mob) < 16 * 16 && this.canBite(t.id)) {
+          const d = Math.sqrt(dist2(t, mob))
+          mob.ry = Math.atan2(t.x - mob.x, t.z - mob.z)
+          if (d > 1.2) this.chaseTo(mob, t.x, t.y - EYE_HEIGHT, t.z, 1.15)
+          else if (mob.attackCd <= 0 && Math.abs(t.y - EYE_HEIGHT - mob.y) <= 2) {
+            mob.attackCd = 1
+            this.events.onHurt(t.id, def.attack, mob.x, mob.z, 'melee', mob.id)
+          }
+          return
         }
-      } else if (d2 > 3 * 3) this.toward(mob, ofx, ofz, 1.2)
+      }
+      if (owner) this.follow(mob, owner, 1.2)
       return
     }
     if (mob.angry > 0 && mob.target) {
@@ -1597,6 +1749,78 @@ export class MobSim {
     if (this.wolfMeal(mob)) return
     if (mob.age >= 0 && this.wolfHunt(mob, def, dt)) return
     this.passive(mob, def, dt, players)
+  }
+
+  /** a tamed one's most health: a wolf toughens (TAMED_HEALTH); a cat and a horse keep their own */
+  private petHealth(mob: Mob) {
+    return mob.owner && mob.type === MobType.wolf ? TAMED_HEALTH : MOB_DEFS[mob.type].health
+  }
+
+  /** a player's wolves go for another player (they hit each other) */
+  petFoe(ownerKey: string, foeId: string) {
+    this.playerFoes.set(ownerKey, { id: foeId, until: this.time + PET_GRUDGE })
+  }
+
+  /**
+   * A tamed pet keeps up with its owner: more than 3 blocks off it walks (round walls, up steps: a
+   * path), past 12 it is beside them at once (on the ground).
+   */
+  private follow(mob: Mob, owner: SimPlayer, speed: number) {
+    const d2 = dist2(mob, owner)
+    if (d2 > 12 * 12) {
+      const tx = Math.floor(owner.x + (this.random() - 0.5) * 3)
+      const tz = Math.floor(owner.z + (this.random() - 0.5) * 3)
+      const ty = this.world.groundY(tx, tz, Math.floor(owner.y)) + 1
+      if (this.standable(tx, ty, tz)) {
+        mob.x = tx + 0.5
+        mob.z = tz + 0.5
+        mob.y = ty
+        mob.vy = 0
+        mob.path = undefined
+      }
+    } else if (d2 > 3 * 3) this.chaseTo(mob, owner.x, owner.y - EYE_HEIGHT, owner.z, speed)
+    else mob.path = undefined
+  }
+
+  /**
+   * Cats: a wild one is shy (it slips away from a player who comes close, unless they hold raw chicken:
+   * then it comes to look); a tamed one follows its owner or sits, and goes courting when fed.
+   */
+  private cat(mob: Mob, def: MobDef, dt: number, players: SimPlayer[]) {
+    // eating from its owner's hand: head down a moment
+    if (mob.graze && mob.graze > 0) {
+      mob.graze -= dt
+      return
+    }
+    if (mob.owner) {
+      if (mob.sitting) return
+      if (mob.love > 0 && mob.age >= 0 && this.partner(mob)) {
+        this.passive(mob, def, dt, players)
+        return
+      }
+      const owner = players.find(p => (p.key ?? p.id) === mob.owner)
+      if (owner) {
+        this.follow(mob, owner, 1.1)
+        if (!this.mx && !this.mz && this.random() < dt * 0.5) mob.ry = Math.atan2(owner.x - mob.x, owner.z - mob.z)
+      }
+      return
+    }
+    this.passive(mob, def, dt, players)
+  }
+
+  /** the nearest cat within `range` blocks (boomers keep clear of them) */
+  private catNear(mob: Mob, range: number) {
+    let best: Mob | null = null
+    let bestD = range * range
+    for (const m of this.mobs.values()) {
+      if (m.type !== MobType.cat) continue
+      const d = dist2(m, mob)
+      if (d < bestD) {
+        bestD = d
+        best = m
+      }
+    }
+    return best
   }
 
   /** a wild wolf goes to the meat its kill dropped and puts its head down to eat it (gone: it gives up) */
@@ -1712,6 +1936,7 @@ export class MobSim {
     baby.hearts = 2
     if (a.type === MobType.sheep) baby.color = this.lambWool(a.color ?? 0, b.color ?? 0)
     // a foal takes one parent's coat (now and then a coat of its own)
+    if (a.type === MobType.cat) baby.color = this.random() < 0.5 ? (a.color ?? 0) : (b.color ?? 0)
     if (a.type === MobType.horse) baby.color = this.random() < 0.1 ? Math.floor(this.random() * HORSE_COATS) : this.random() < 0.5 ? (a.color ?? 0) : (b.color ?? 0)
     this.spawnOrbs(baby.x, baby.y + 0.3, baby.z, 1 + Math.floor(this.random() * 7))
   }
@@ -1860,7 +2085,7 @@ export class MobSim {
       if (mob.burning || this.time < mob.fireUntil) for (const s of loot) s.id = COOKED[s.id] ?? s.id
       this.spawnItems(mob.x, mob.y + 0.5, mob.z, loot, 0.3)
       // experience when a player (or their wolf) brought it down: animals 1-3 (Java)
-      const animal = !def.hostile && (def.ai === 'passive' || def.ai === 'wolf')
+      const animal = !def.hostile && (def.ai === 'passive' || def.ai === 'wolf' || def.ai === 'cat')
       if (mob.lastBy && this.time - mob.lastByAt < 6) this.spawnOrbs(mob.x, mob.y + 0.5, mob.z, animal ? 1 + Math.floor(this.random() * 3) : (MOB_DATA[mob.type]?.xp ?? (def.hostile ? 5 : 2)))
     }
     if (def.splits)

@@ -20,7 +20,7 @@ import type { EffectName } from './audio/effects'
 import { isCinder } from '../../server/src/sim/cinder.ts'
 import { isDrift } from '../../server/src/sim/drift.ts'
 import { OPAQUE } from '../../server/src/sim/blocks.ts'
-import { ACT_BOW, ACT_EAT, ACT_GUARD, ACT_MINE, ACT_SNEAK, ACT_SPRINT, HEIGHT, SEA_LEVEL } from '../../server/src/sim/constants.ts'
+import { ACT_BOW, ACT_EAT, ACT_GUARD, ACT_MINE, ACT_SIT, ACT_SNEAK, ACT_SPRINT, HEIGHT, SEA_LEVEL } from '../../server/src/sim/constants.ts'
 import { isDaytime } from '../../server/src/sim/time.ts'
 import GameWorld from './world'
 import { setBlockIconPainter, warmIcons } from './items'
@@ -101,7 +101,8 @@ const ui = new UI(terrain, control, network, world, renderer)
 performance.mark('mb:ui')
 
 // the first-person hand: the avatar's own arm and the held item, drawn over the world
-const hand = new FirstPersonHand(renderer, (x, y, z) => terrain.getBlock(x, y, z), { ambient: core.ambient, sun: core.sun })
+const hand = new FirstPersonHand(renderer, (x, y, z) => terrain.getBlock(x, y, z), camera)
+scene.add(hand.anchor)
 // other players hold the same item models as the first-person hand
 setHeldModels(id => hand.heldModel(id))
 // the hotbar's items: their hand models are built ahead in idle moments (no hitch when one is picked)
@@ -144,6 +145,8 @@ const particles = new BlockParticles(
   }
 )
 control.onBroken = (x, y, z, id) => particles.burst(x, y, z, id)
+// a block put down: a little dust puffs out round its foot
+control.onPlaced = (x, y, z, id) => particles.settle(x, y, z, id)
 // chips fly off the face being dug
 control.onDig = (x, y, z, id, nx, ny, nz) => particles.chips(x, y, z, id, nx, ny, nz)
 // content phase 12: star beacon beams
@@ -194,7 +197,17 @@ world.onSpell = (kind, x, y, z) => {
   if (s[3] && (x - p.x) ** 2 + (y - p.y) ** 2 + (z - p.z) ** 2 < 24 * 24) audio.playEffect(s[3])
 }
 /** what the realm and the player's eyes do to the sky (no allocation per frame) */
-const skyMood = { cinder: false, vision: false, dark: false, drift: false }
+const skyMood = { cinder: false, vision: false, dark: false, drift: false, cave: 0 }
+// how deep under rock the eye is (sky/index.ts: cave fog, a nearer far plane, no sky): measured 4x a second
+// from the height map (the eye 3+ blocks under the land's top over it and round it), eased
+let caveTarget = 0
+let caveTimer = 0
+const CAVE_SAMPLES = [0, 0, 4, 0, -4, 0, 0, 4, 0, -4]
+const caveDepth = (x: number, y: number, z: number) => {
+  let sum = 0
+  for (let k = 0; k < CAVE_SAMPLES.length; k += 2) sum += Math.min(1, Math.max(0, (terrain.world.topY(Math.floor(x + CAVE_SAMPLES[k]), Math.floor(z + CAVE_SAMPLES[k + 1])) - y - 3) / 10))
+  return sum / (CAVE_SAMPLES.length / 2)
+}
 world.renderer.onSound = (type, kind, x, y, z) => audio.playMobSound(type, kind, x, y, z)
 /** the ambience follows the place: a cave (no sky above, below sea level), else day or night */
 let placeTimer = 0
@@ -271,8 +284,9 @@ const guardTriangles = (dt: number) => {
 // all the shaders at once while a world is entered (the models were just built): compiled and linked
 // in the GPU process alongside the loading, instead of one stall per new kind of thing mid-play
 ui.warmShaders = () => {
+  hand.setWarm(true)
   warmTerrain(renderer, scene, camera)
-  renderer.compile(hand.scene, hand.camera)
+  hand.setWarm(false)
 }
 
 // the world list shows a small picture of where the player was (one extra frame, at save time only)
@@ -280,7 +294,11 @@ const thumb = document.createElement('canvas')
 thumb.width = 160
 thumb.height = 90
 ui.snapshot = () => {
+  // (no hand in the world list's picture)
+  const handShown = hand.anchor.visible
+  hand.anchor.visible = false
   renderer.render(scene, camera)
+  hand.anchor.visible = handShown
   const src = renderer.domElement
   const g = thumb.getContext('2d')!
   // centre crop to 16:9
@@ -316,6 +334,7 @@ const applyWorldOptions = () => {
   const o = options.get()
   sky.cloudsOn = o.clouds
   hand.bobbing = o.bobbing
+  control.speedFovOn = o.speedFov
   network.remotePlayers.tags.hidden = !o.nameTags
 }
 applyWorldOptions()
@@ -366,9 +385,17 @@ let lastFrame = performance.now()
   skyMood.vision = world.effects.level('night_vision') > 0
   skyMood.dark = world.effects.level('darkness') > 0
   const eye = control.eyeInWater ? 'water' : control.eyeInLava ? 'lava' : 'air'
+  if ((caveTimer -= delta) <= 0) {
+    caveTimer = 0.25
+    const p = camera.position
+    caveTarget = ui.playing && !titleWorld?.active && !cinder && !drift && terrain.isReady(p.x, p.z) ? caveDepth(p.x, p.y, p.z) : 0
+  }
+  skyMood.cave += (caveTarget - skyMood.cave) * Math.min(1, delta * 1.5)
+  if (skyMood.cave < 0.001) skyMood.cave = 0
   weather.light = 0.3 + 0.7 * sky.daylight
   weather.update(delta, now, world.time, terrain.world, ui.playing && terrain.active && !titleWorld?.active && !cinder && !drift, eye === 'air')
   sky.update(titleWorld?.active ? titleWorld.view.time : world.time, terrain.radius, eye, skyMood, weather.sky)
+  world.renderer.entityLight = Math.max(0.2, sky.ambient.intensity + sky.sunLight.intensity)
   setWaterView(control.eyeInWater)
   ui.setBurning(world.effects.burning)
   ui.update()
@@ -390,13 +417,6 @@ let lastFrame = performance.now()
   if (ui.playing) network.remotePlayers.addHeldLights()
   endHeldLights()
 
-  renderer.info.reset()
-  // on the title (no world, no live title world) there is nothing to draw behind the photo
-  const idleTitle = !ui.playing && !terrain.active && !titleWorld?.active
-  if (!idleTitle) renderer.render(scene, camera)
-  if (ui.playing) network.remotePlayers.drawn(renderer.info.render.calls, renderer.info.render.triangles)
-  guardTriangles(delta)
-
   const b = control.body
   handState.visible = ui.playing && !control.survival.dead && !ui.sleeping && !ui.anyScreenOpen()
   handState.heldId = control.inventory.held?.id ?? null
@@ -417,8 +437,17 @@ let lastFrame = performance.now()
     (control.mining ? ACT_MINE : 0) |
     (control.using === 'eat' ? ACT_EAT : 0) |
     (control.using === 'bow' ? ACT_BOW : 0) |
-    (control.using === 'shield' ? ACT_GUARD : 0)
-  if (!idleTitle) hand.render()
+    (control.using === 'shield' ? ACT_GUARD : 0) |
+    (control.sitting ? ACT_SIT : 0)
+
+  renderer.info.reset()
+  // on the title (no world, no live title world) there is nothing to draw behind the photo
+  const idleTitle = !ui.playing && !terrain.active && !titleWorld?.active
+  // the hand is drawn in the same pass, last (one render call a frame)
+  hand.prepare()
+  if (!idleTitle) renderer.render(scene, camera)
+  if (ui.playing) network.remotePlayers.drawn(renderer.info.render.calls, renderer.info.render.triangles)
+  guardTriangles(delta)
 
   if (!loadingEnded) {
     loadingEnded = true

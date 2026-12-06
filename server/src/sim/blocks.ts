@@ -266,6 +266,16 @@ for (let f = 0; f < 4; f++) {
 }
 for (let f = 0; f < 6; f++) for (const base of [B.piston_0, B.sticky_piston_0, B.watcher_0, B.launcher_0, B.dropper_0, B.crafter_0]) PLACE_VARIANT[base + f * 2] = 1
 for (let f = 0; f < 5; f++) PLACE_VARIANT[B.funnel_0 + f] = 1
+// decoration (2026-12): signs (standing or on a wall), paintings and banners on every side
+for (let f = 0; f < 4; f++) {
+  PLACE_VARIANT[B.sign_0 + f] = 1
+  PLACE_VARIANT[B.wall_sign_n + f] = 1
+  for (let d = 0; d < 8; d++) PLACE_VARIANT[B.painting_0 + d * 4 + f] = 1
+  for (let c = 0; c < 16; c++) PLACE_VARIANT[B.banner_0 + c * 4 + f] = 1
+}
+for (let i = 0; i < 64; i++) PLACE_VARIANT[B.big_painting_0 + i] = 1
+// lights (2026-12): a wall lamp on any side
+for (let f = 0; f < 4; f++) PLACE_VARIANT[B.wall_lamp_n + f] = 1
 
 // ------------------------------------------------------------ chests, beds, crops (block state helpers)
 
@@ -283,13 +293,28 @@ export const chestPartner = (id: number, x: number, z: number): [number, number]
   return id < B.chest_r_n ? [x + rx, z + rz] : [x - rx, z - rz]
 }
 
-export const isBed = (id: number) => id >= B.bed_foot_n && id <= B.bed_head_w
-export const isBedHead = (id: number) => id >= B.bed_head_n && id <= B.bed_head_w
+/** every bed block (the red bed and the coloured ones, data/decor.ts): 1 foot, 2 head; its facing */
+const BED_PART = new Uint8Array(BLOCK_LIMIT)
+const BED_FACING = new Uint8Array(BLOCK_LIMIT)
+for (let f = 0; f < 4; f++) {
+  BED_PART[B.bed_foot_n + f] = 1
+  BED_PART[B.bed_head_n + f] = 2
+  BED_FACING[B.bed_foot_n + f] = BED_FACING[B.bed_head_n + f] = f
+}
+for (let id = B.color_bed_0; id < B.color_bed_0 + 64; id++) {
+  if (!BLOCK_DATA[id]?.name.endsWith('_bed')) continue
+  BED_PART[id] = (id - B.color_bed_0) & 4 ? 2 : 1
+  BED_FACING[id] = (id - B.color_bed_0) & 3
+}
+export const isBed = (id: number) => BED_PART[id] !== 0
+export const isBedHead = (id: number) => BED_PART[id] === 2
+/** the foot half of bed `id` (any half, any facing) facing `facing`; the head is always 4 on from its foot */
+export const bedFoot = (id: number, facing: number) => id - BED_FACING[id] - (BED_PART[id] === 2 ? 4 : 0) + facing
 /** direction from foot to head per facing (n, e, s, w) */
 export const FACING_DIR: [number, number][] = [[0, -1], [1, 0], [0, 1], [-1, 0]]
 /** the other half of a bed */
 export const bedPartner = (id: number, x: number, z: number): [number, number] => {
-  const [dx, dz] = FACING_DIR[(id - B.bed_foot_n) % 4]
+  const [dx, dz] = FACING_DIR[BED_FACING[id]]
   return isBedHead(id) ? [x - dx, z - dz] : [x + dx, z + dz]
 }
 /** facing 0..3 from a look direction (the head goes the way the player looks) */
@@ -468,7 +493,8 @@ export const canStand = (id: number, x: number, y: number, z: number, get: Block
   }
   if (rule === 'ceiling') {
     const above = get(x, y + 1, z)
-    return SOLID[above] === 1 || above === B.chain
+    // ivy also hangs from more ivy, so it trails down in long strands
+    return SOLID[above] === 1 || above === B.chain || (id === B.ivy && above === B.ivy)
   }
   if (rule === 'embersand') return below === B.ember_sand
   return (SOIL[below] === 1 || SANDY[below] === 1) && waterBeside(x, y - 1, z, get)

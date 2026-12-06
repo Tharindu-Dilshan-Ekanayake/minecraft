@@ -10,8 +10,9 @@ import { quality } from '../../bloxity/quality'
 /** map pixels across the view (one block each) */
 const SIZE = 128
 const HALF = SIZE / 2
-/** extra blocks painted round the view, so the picture can slide up to a block either way */
-const MARGIN = 2
+/** extra blocks painted round the view, so the picture slides a few blocks either way before it is
+ *  painted again (walking: a repaint every 5 blocks, not every block) */
+const MARGIN = 6
 /** the painted picture's side (pixels = blocks) */
 const W = SIZE + MARGIN * 2
 /** unexplored ground */
@@ -148,9 +149,9 @@ export default class Minimap {
       for (const c of [this.base, this.marks]) c.style.width = c.style.height = `${W * scale}px`
       this.shownX = NaN
     }
-    // the ground: repainted on stepping into another block at once; for map changes (chunks arriving
+    // the ground: repainted at once on walking near the painted margin's edge; for map changes (chunks arriving
     // while walking) at most 5 times a second
-    const moved = bx !== this.paintedX || bz !== this.paintedZ
+    const moved = !(Math.abs(bx - this.paintedX) < MARGIN - 1 && Math.abs(bz - this.paintedZ) < MARGIN - 1)
     if (moved || (this.tiles.version !== this.paintedVersion && now - this.lastPaint >= 200)) {
       this.paintedX = bx
       this.paintedZ = bz
@@ -166,8 +167,8 @@ export default class Minimap {
     }
     // slide both by where the player is inside the block: the player stays at the view's centre
     // (standing still: nothing is touched)
-    const sx = Math.round(-(MARGIN + b.x - bx) * scale)
-    const sz = Math.round(-(MARGIN + b.z - bz) * scale)
+    const sx = Math.round(-(MARGIN + b.x - this.paintedX) * scale)
+    const sz = Math.round(-(MARGIN + b.z - this.paintedZ) * scale)
     if (sx !== this.shownX || sz !== this.shownZ) {
       this.shownX = sx
       this.shownZ = sz

@@ -26,7 +26,9 @@ export const ACT_EAT = 8
 export const ACT_BOW = 16
 /** a shield held up */
 export const ACT_GUARD = 32
-export const ACT_MASK = 63
+/** sitting on a chair (decoration, 2026-12) */
+export const ACT_SIT = 64
+export const ACT_MASK = 127
 
 /** one full day/night cycle in seconds (Java: 20 minutes) */
 export const DAY_LENGTH = 1200

@@ -16,6 +16,7 @@ import { ENCHANTING_RECIPES } from './enchanting.ts'
 import { CINDER_RECIPES } from './cinder.ts'
 import { CIRCUIT_RECIPES } from './circuits.ts'
 import { DRIFT_RECIPES } from './drift.ts'
+import { DECOR_RECIPES } from './decor.ts'
 import { brewingRecipes } from '../potion-templates.ts'
 
 export const RECIPES: RecipeData[] = [
@@ -34,7 +35,8 @@ export const RECIPES: RecipeData[] = [
   ...storageRecipes('copper_ingot', 'copper_block'),
   ...storageRecipes('ruby', 'ruby_block'),
   // beds, farming
-  { id: 'bed', type: 'shaped', pattern: ['WWW', 'PPP'], key: { W: 'white_wool', P: '#planks' }, result: { item: 'bed' } },
+  // the red bed takes red wool (white wool makes the white bed: data/decor.ts)
+  { id: 'bed', type: 'shaped', pattern: ['WWW', 'PPP'], key: { W: 'red_wool', P: '#planks' }, result: { item: 'bed' } },
   { id: 'bread', type: 'shaped', pattern: ['WWW'], key: { W: 'wheat' }, result: { item: 'bread' } },
   { id: 'bone_meal', type: 'shapeless', ingredients: ['bone'], result: { item: 'bone_meal', count: 3 } },
   // content phase 2: clay, gourds (seeds from the fruit, 9 slices make a melon)
@@ -72,6 +74,8 @@ export const RECIPES: RecipeData[] = [
   { id: 'bricks', type: 'shaped', pattern: ['BB', 'BB'], key: { B: 'brick' }, result: { item: 'bricks' } },
   { id: 'mossy_cobblestone', type: 'shapeless', ingredients: ['cobblestone', 'moss_block'], result: { item: 'mossy_cobblestone' } },
   { id: 'mossy_stone_bricks', type: 'shapeless', ingredients: ['stone_bricks', 'moss_block'], result: { item: 'mossy_stone_bricks' } },
+  { id: 'ivy', type: 'shapeless', ingredients: ['moss_block', 'string'], result: { item: 'ivy', count: 4 } },
+  { id: 'fern', type: 'shapeless', ingredients: ['moss_block', 'bone_meal'], result: { item: 'fern', count: 3 } },
   { id: 'chiseled_stone_bricks', type: 'shaped', pattern: ['S', 'S'], key: { S: 'stone_brick_slab' }, result: { item: 'chiseled_stone_bricks' } },
   { id: 'chiseled_stone_bricks_from_cutting', type: 'stonecutting', input: 'stone', result: { item: 'chiseled_stone_bricks' } },
   { id: 'packed_mud', type: 'shapeless', ingredients: ['mud', 'wheat'], result: { item: 'packed_mud' } },
@@ -112,6 +116,7 @@ export const RECIPES: RecipeData[] = [
   ...CINDER_RECIPES,
   ...CIRCUIT_RECIPES,
   ...DRIFT_RECIPES,
+  ...DECOR_RECIPES,
   ...brewingRecipes(),
   // content phase 6
   { id: 'shears', type: 'shaped', pattern: [' I', 'I '], key: { I: 'iron_ingot' }, result: { item: 'shears' }, category: 'tools' },

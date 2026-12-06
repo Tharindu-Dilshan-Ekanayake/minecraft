@@ -27,6 +27,7 @@ import { ENCHANTING_BLOCKS } from './enchanting.ts'
 import { CINDER_BLOCKS } from './cinder.ts'
 import { CIRCUIT_BLOCKS } from './circuits.ts'
 import { DRIFT_BLOCKS } from './drift.ts'
+import { DECOR_BLOCKS, MODERN_BLOCKS } from './decor.ts'
 
 const grassSides = ['grass_block_side', 'grass_block_side', 'grass_block_top', 'dirt', 'grass_block_side', 'grass_block_side']
 const snowySides = ['grass_block_snow', 'grass_block_snow', 'snow', 'dirt', 'grass_block_snow', 'grass_block_snow']
@@ -115,6 +116,9 @@ const BASE_BLOCKS: BlockData[] = [
   // ---- plants
   ...flowerBlocks(FLOWERS),
   // mushrooms: the sprite (icons, pots) and a cap top for their 3D model (client voxel/mesher.ts emitMushroom)
+  // decoration (2026-12): ivy trails down from the underside of a block (and from more ivy); ferns grow on soil
+  { id: B.ivy, name: 'ivy', faces: cube('ivy'), ...plant, support: 'ceiling', sound: 'grass', category: 'misc' },
+  { id: B.fern, name: 'fern', faces: cube('fern'), ...plant, support: 'soil', sound: 'grass', category: 'misc' },
   { id: B.toadstool, name: 'toadstool', faces: column('toadstool', 'toadstool_cap', 'toadstool'), ...plant, support: 'solid', sound: 'grass', category: 'misc' },
   { id: B.button_mushroom, name: 'button_mushroom', faces: column('button_mushroom', 'button_mushroom_cap', 'button_mushroom'), ...plant, support: 'solid', sound: 'grass', category: 'misc' },
   { id: B.dry_shrub, name: 'dry_shrub', faces: cube('dry_shrub'), ...plant, loot: 'blocks/dry_shrub', replaceable: true, support: 'sand', sound: 'grass', category: 'misc' },
@@ -154,7 +158,7 @@ const BASE_BLOCKS: BlockData[] = [
   { id: B.unloaded, name: 'unloaded', faces: cube(''), render: RENDER_NONE, opaque: false, solid: true, hardness: -1, loot: null, item: false, lightOpacity: 0 }
 ]
 
-const BY_NAME = new Map([...BASE_BLOCKS, ...CINDER_BLOCKS].map(b => [b.name, b]))
+const BY_NAME = new Map([...BASE_BLOCKS, ...CINDER_BLOCKS, ...MODERN_BLOCKS].map(b => [b.name, b]))
 export const BLOCKS: BlockData[] = [
   ...BASE_BLOCKS,
   // building families (fixed id ranges from 256: building-templates.ts)
@@ -169,5 +173,7 @@ export const BLOCKS: BlockData[] = [
   // content phase 11: circuits, pistons, machines, rails (data/circuits.ts)
   ...CIRCUIT_BLOCKS,
   // content phase 12: the Drift, beacons, tide hearts, archaeology (data/drift.ts)
-  ...DRIFT_BLOCKS
+  ...DRIFT_BLOCKS,
+  ...DECOR_BLOCKS,
+  ...MODERN_BLOCKS
 ]

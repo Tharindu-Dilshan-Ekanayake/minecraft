@@ -42,7 +42,7 @@ export type Welcome = {
  * which multiplayer world to join: a permanent id (W01...) (with an invite code's secret), or a new one.
  * visit: a visit while waiting for another world (the world played last stays the same).
  */
-export type WorldTarget = { worldId?: string; create?: boolean; publicName?: string; invite?: string; visit?: boolean; private?: boolean }
+export type WorldTarget = { worldId?: string; create?: boolean; publicName?: string; invite?: string; visit?: boolean; private?: boolean; mode?: 'survival' | 'creative' }
 
 const LAST_WORLD_KEY = 'mc-last-world'
 /** a world open on another pod (only Bloxity can route there): retries after these delays, then WorldBusyError */
@@ -90,6 +90,8 @@ export type WorldSnapshot = {
   /** world generation version (1: worlds made before content phase 7) */
   gen: number
   time: number
+  /** the world's game mode (room state: 1 = creative) */
+  mode: 'survival' | 'creative'
   welcome: Welcome | null
 }
 
@@ -135,6 +137,8 @@ export default class Network {
   // world events from the server
   /** hit from (x, z), after armour; blocked = a raised shield stopped it (amount 0) */
   onHurt?: (amount: number, x: number, z: number, blocked: boolean) => void
+  /** survival: where we come back after dying (without a bed), picked apart from the other players */
+  onSpawnSpot?: (x: number, y: number, z: number) => void
   /** content phase 9: through an Ember Gate (stand here now), fireballs, splash potions, instant effects */
   onTravel?: (x: number, y: number, z: number) => void
   onFireball?: (fx: number, fy: number, fz: number, tx: number, ty: number, tz: number, t: number, big: boolean) => void
@@ -213,7 +217,7 @@ export default class Network {
       guestName: guest?.username || boxity.guestName(),
       equipped: boxity.getEquipped(),
       proportions: boxity.getProportions(),
-      ...(t.create ? { createWorld: true, publicName: t.publicName, ...(t.private ? { privateWorld: true } : {}) } : { worldId: t.worldId || defaultWorld(), ...(t.invite ? { invite: t.invite } : {}) }),
+      ...(t.create ? { createWorld: true, publicName: t.publicName, ...(t.private ? { privateWorld: true } : {}), ...(t.mode === 'creative' ? { mode: 'creative' } : {}) } : { worldId: t.worldId || defaultWorld(), ...(t.invite ? { invite: t.invite } : {}) }),
       ...(t.visit ? { visit: true } : {})
     }
   }
@@ -334,6 +338,7 @@ export default class Network {
       seed: s.seed,
       gen: s.gen || 1,
       time: s.time ?? 0,
+      mode: s.mode === 1 ? 'creative' : 'survival',
       welcome: w
     }
   }
@@ -367,6 +372,9 @@ export default class Network {
     room.onMessage('block', (m: { x: number; y: number; z: number; id: number }) => this.onBlock?.(m.x, m.y, m.z, m.id))
     room.onMessage('chunk_edits', (buf: Uint8Array) => this.onChunkEdits?.(buf))
     room.onMessage('hurt', (m: { amount: number; x: number; z: number; blocked?: boolean }) => this.onHurt?.(m.amount, m.x, m.z, !!m.blocked))
+    room.onMessage('spawn', (m: { x: number; y: number; z: number }) => {
+      if (m && [m.x, m.y, m.z].every(Number.isFinite)) this.onSpawnSpot?.(m.x, m.y, m.z)
+    })
     room.onMessage('travel', (m: { x: number; y: number; z: number }) => this.onTravel?.(m.x, m.y, m.z))
     room.onMessage('fireball', (m: { fx: number; fy: number; fz: number; tx: number; ty: number; tz: number; t: number; big: boolean }) => this.onFireball?.(m.fx, m.fy, m.fz, m.tx, m.ty, m.tz, m.t, m.big))
     room.onMessage('splash', (m: { fx: number; fy: number; fz: number; tx: number; ty: number; tz: number; t: number; color: string }) => this.onSplash?.(m.fx, m.fy, m.fz, m.tx, m.ty, m.tz, m.t, m.color))
@@ -589,6 +597,11 @@ export default class Network {
 
   sendAttack = (seq: number, mobId: number, crit: boolean) => {
     this.room?.send('attack', { seq, mobId, crit })
+  }
+
+  /** survival: a blow on another player (their session id) */
+  sendAttackPlayer = (seq: number, target: string, crit: boolean) => {
+    this.room?.send('attack_player', { seq, target, crit })
   }
 
   /** content phase 11: a cart item onto a rail; pushing the cart one rides (or not) */

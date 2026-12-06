@@ -25,6 +25,7 @@ import {
   type WorldRecord,
   type WorldSummary
 } from './types.ts'
+import { worldModeOf } from './types.ts'
 
 /** online: players online, valid while the lease is; leaves: when players last left */
 type WorldFile = WorldRecord & { leaseOwner?: string; leaseUntil?: number; online?: number; leaves?: number[] }
@@ -36,6 +37,7 @@ const summaryOf = (id: string, f: WorldFile, now: number): WorldSummary => ({
   creator: f.creator ?? null,
   inviteCode: f.inviteCode ?? '',
   private: !!f.private,
+  mode: worldModeOf(f.mode),
   lastActiveAt: f.lastActiveAt ?? f.updatedAt ?? 0,
   leaves: f.leaves ?? []
 })
@@ -179,6 +181,7 @@ export class FileStore implements Store {
         gen: typeof f.gen === 'number' ? f.gen : 1,
         time: f.time ?? 0,
         furnaces: f.furnaces ?? [],
+        signs: f.signs ?? [],
         mobs: f.mobs ?? [],
         updatedAt: f.updatedAt ?? 0,
         version: 2,
@@ -187,7 +190,8 @@ export class FileStore implements Store {
         createdAt: f.createdAt,
         lastActiveAt: f.lastActiveAt,
         inviteCode: f.inviteCode,
-        private: !!f.private
+        private: !!f.private,
+        mode: worldModeOf(f.mode)
       }
       return rec
     })

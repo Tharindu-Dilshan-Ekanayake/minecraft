@@ -90,6 +90,11 @@ export type InvOp =
   /** grindstone: the result of grid cells 0 and 1 to the cursor */
   | { op: 'grind'; at?: number[] }
   | { op: 'close' }
+  /**
+   * creative only: a stack of any item onto the cursor (id null: the cursor's stack is thrown away),
+   * or with `slot` straight into that hotbar slot, which is then selected (pick block)
+   */
+  | { op: 'creative'; id: string | null; count?: number; slot?: number }
 
 export const isBackpack = (s: ItemStack | null | undefined): s is ItemStack => !!s && s.id === BACKPACK
 
@@ -168,6 +173,11 @@ export default class Inventory {
   enchSeed = (Math.random() * 4294967296) >>> 0
   /** status effects (sim/effects.ts): id -> amplifier and the world time they end */
   effects: Effects = {}
+  /**
+   * Creative: what is used (a block placed, food, a thrown potion, an arrow) stays in the hand and
+   * nothing wears out. Set by the world from its game mode; never saved with the inventory.
+   */
+  infinite = false
 
   private listeners = new Set<() => void>()
 
@@ -265,6 +275,11 @@ export default class Inventory {
     return n
   }
 
+  /** One item used up (placed, eaten, thrown, shot): taken, but not in creative (`infinite`). */
+  use(count = 1, index = this.selected) {
+    return this.infinite ? !!this.slots[index] : this.take(count, index)
+  }
+
   /** Remove `count` from a slot (default: the held slot). */
   take(count = 1, index = this.selected) {
     const s = this.slots[index]
@@ -311,7 +326,7 @@ export default class Inventory {
   private wear(slots: Slots, i: number, points: number) {
     const s = slots[i]
     const dur = s ? durabilityOf(s.id) : 0
-    if (!s || !dur || points <= 0) return false
+    if (!s || !dur || points <= 0 || this.infinite) return false
     // Steadfast: each point may be skipped (armour holds less well)
     const skip = steadfastSkip(enchLevel(s, 'steadfast'), slots === this.equip && i < OFFHAND)
     if (skip > 0) {
@@ -842,6 +857,24 @@ export const applyInvOp = (inv: Inventory, op: InvOp, ctx: InvContext): boolean 
       if (spill.length) ctx.spill?.(spill)
       break
     }
+    case 'creative': {
+      // only in a creative world; the stack is any item a player may hold (never an alembic state)
+      if (!inv.infinite) return false
+      if (op.id === null) {
+        inv.cursor = null
+        break
+      }
+      if (typeof op.id !== 'string' || !isKnownItem(op.id) || ITEM_REGISTRY.get(op.id)?.hidden) return false
+      const max = maxStackOf(op.id)
+      const n = Number.isInteger(op.count) ? Math.min(Math.max(op.count as number, 1), max) : max
+      if (op.slot === undefined) inv.cursor = { id: op.id, count: n }
+      else {
+        if (!validIndex(op.slot, HOTBAR_SIZE) || locked >= 0) return false
+        inv.slots[op.slot] = { id: op.id, count: n }
+        inv.selected = op.slot
+      }
+      break
+    }
     default:
       return false
   }
@@ -857,11 +890,19 @@ export const placesBlock = (itemId: string | undefined, blockId: number) => {
   // other facings / forms of the item's block: furnace kinds (unlit), jack o'lanterns, ladders, wall torches, hanging lanterns
   if (PLACE_VARIANT[blockId]) return BLOCK_DATA[blockId]?.name === itemId
   if (itemId === 'chest') return isChest(blockId)
-  if (itemId === 'bed') return isBed(blockId) && !isBedHead(blockId)
+  if (isBed(blockId)) return BLOCK_DATA[blockId]?.name === itemId && !isBedHead(blockId)
   if (ITEM_TO_BLOCK.get(itemId) === blockId) return true
   // shaped families: every facing / half of the item's block (not a door's upper half)
   const d = BLOCK_DATA[blockId]
   return !!d && d.name === itemId && !!d.shape && !d.shape.upper && d.item !== false
+}
+
+/** the item that places this block (pick block in creative); null for none (a door's upper half...) */
+export const pickItemFor = (blockId: number): string | null => {
+  const name = BLOCK_DATA[blockId]?.name
+  if (name && ITEM_REGISTRY.has(name) && placesBlock(name, blockId)) return name
+  for (const it of ITEM_REGISTRY.values()) if (!it.hidden && placesBlock(it.id, blockId)) return it.id
+  return null
 }
 
 /**
@@ -869,6 +910,8 @@ export const placesBlock = (itemId: string | undefined, blockId: number) => {
  * emptied, else into the inventory. Returns what did not fit (to drop).
  */
 export const swapHeld = (inv: Inventory, into: string): ItemStack[] => {
+  // creative: the bucket stays as it was (a water bucket pours again and again)
+  if (inv.infinite) return []
   inv.take(1)
   if (!inv.held) {
     inv.slots[inv.selected] = { id: into, count: 1 }
@@ -882,11 +925,12 @@ export const swapHeld = (inv: Inventory, into: string): ItemStack[] => {
 /** placing: one of the held block item is used, else one from the off hand (a torch there while a pickaxe is held) */
 export const consumeForPlace = (inv: Inventory, blockId: number) => {
   if (placesBlock(inv.held?.id, blockId)) {
-    inv.take(1)
+    inv.use(1)
     return true
   }
   const off = inv.equip[OFFHAND]
   if (!off || !placesBlock(off.id, blockId)) return false
+  if (inv.infinite) return true
   if (--off.count <= 0) inv.equip[OFFHAND] = null
   inv.changed()
   return true
@@ -920,8 +964,8 @@ export const eatHeld = (inv: Inventory, now = 0, random: () => number = Math.ran
   if (!h || !def || (!food && def.use !== 'drink')) return null
   if (h.id === 'milk_bucket') for (const k in inv.effects) delete inv.effects[k]
   const instant = applyEffects(inv.effects, def.effects, now, random)
-  const back = def.returns
-  inv.take(1)
+  const back = inv.infinite ? undefined : def.returns
+  inv.use(1)
   if (back) {
     if (!inv.slots[inv.selected]) {
       inv.slots[inv.selected] = { id: back, count: 1 }

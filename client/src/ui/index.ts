@@ -14,7 +14,7 @@ import WaypointLabels from './waypoints'
 import MapTiles from '../map/tiles'
 import Waypoints from '../waypoints'
 import WorldsScreen from './worlds'
-import Saves, { newWorldId, scopeOf, seedFrom, type WorldMeta, type WorldSave } from '../saves'
+import Saves, { modeOf, newWorldId, scopeOf, seedFrom, type GameMode, type WorldMeta, type WorldSave } from '../saves'
 import { AnvilScreen, EnchantScreen, GrindstoneScreen, SmithingScreen } from './workstation'
 import AlembicScreen from './alembic'
 import { containerSize } from '../../../server/src/sim/blocks.ts'
@@ -28,6 +28,7 @@ import { installTooltips } from './tooltip'
 import { levelOf, progressOf } from '../../../server/src/sim/xp.ts'
 import Control from '../control'
 import Joystick, { touchActions } from './joystick'
+import SignEditor from './sign'
 import ChatBox from './chat'
 import { fitLayout, fitLayoutNow, setGuiScale } from './layout'
 import OptionsScreen from './options'
@@ -53,6 +54,8 @@ type Spawn = { x: number; y: number; z: number }
 
 /** send the waypoint list to the server at most this often (ms) */
 const WAYPOINT_SYNC_MS = 500
+/** a new creative world's hotbar (the inventory screen has every item) */
+const CREATIVE_HOTBAR = ['grass_block', 'stone_bricks', 'oak_planks', 'oak_log', 'glass', 'bricks', 'white_wool', 'torch', 'lantern']
 
 export default class UI {
   constructor(terrain: VoxelTerrain, control: Control, network: Network, world: GameWorld, renderer?: THREE.WebGLRenderer) {
@@ -149,6 +152,8 @@ export default class UI {
     this.joystick = new Joystick(control, (renderer?.domElement ?? document.querySelector('canvas')) as HTMLCanvasElement)
     // mod-style map and waypoints
     this.mapTiles = new MapTiles(terrain)
+    // My World works offline: the map's worker loads early (after start-up, when the page is idle)
+    setTimeout(() => (window.requestIdleCallback ?? ((f: () => void) => setTimeout(f, 0)))(() => this.mapTiles.warm()), 6000)
     this.waypoints = new Waypoints()
     this.minimap = new Minimap(this.mapTiles, control, world, network, this.waypoints)
     this.worldMap = new WorldMap(this.mapTiles, control, network, this.waypoints)
@@ -162,15 +167,19 @@ export default class UI {
       () => {
         const u = boxity.getUser()
         return u ? u.displayName || u.username : null
-      }
+      },
+      () => this.gameMode
     )
     this.worldsScreen.onPlay = meta => {
+      // the title follows the world's mode (the menus after it list that mode's worlds)
+      this.chooseMode(modeOf(meta))
       void this.loadWorld(meta).then(ok => {
         if (ok) !isMobile && control.control.lock()
         else this.openWorlds()
       })
     }
-    this.worldsScreen.onCreate = (name, seed) => {
+    this.worldsScreen.onCreate = (name, seed, mode) => {
+      this.chooseMode(mode)
       this.createWorld(name, seed)
       !isMobile && control.control.lock()
     }
@@ -180,10 +189,12 @@ export default class UI {
     this.mpScreen.onJoin = (target, label) => this.joinWorld(target, { label })
     this.mpScreen.onQuickPlay = () => this.quickPlay()
     this.mpScreen.onBack = () => boxity.screen('menu')
+    this.mpScreen.gameMode = () => this.gameMode
     // private servers: join with an address, or host a world only people with its address can join
     this.privateScreen = new PrivateServerScreen()
     this.privateScreen.onJoin = (target, label) => this.joinWorld(target, { label })
     this.privateScreen.onBack = () => boxity.screen('menu')
+    this.privateScreen.gameMode = () => this.gameMode
     // waiting for a seat in a full world: keeps waiting in single player or while visiting another world
     this.queue = new QueueManager()
     this.queue.onJoinNow = target => this.leaveAndJoin(target)
@@ -231,12 +242,43 @@ export default class UI {
     // the start menu is the first screen Boxity sees
     boxity.screen('menu')
 
-    // title: Singleplayer opens the world list; in game: resume
+    // title: My World opens the world list (on this device: no internet needed); in game: resume
     this.play?.addEventListener('click', () => {
       if (!this.playing) this.openWorlds()
       else if (isMobile) this.onPlay()
       else control.control.lock()
     })
+
+    // the title is two steps: first the game mode (Survival or Creative), then the play buttons of
+    // that mode with a Back to the modes. Every list (worlds, servers) then shows that mode's worlds.
+    this.modePick.className = 'mode-pick'
+    this.modePick.innerHTML = `
+      <div class="mode-title">Choose a game mode</div>
+      <div class="mode-cards">
+        <button class="mode-card survival" type="button">
+          <i class="mode-icon"></i><span class="mode-name">Survival</span><span class="mode-sub">Craft, build &amp; survive the night</span>
+          <span class="mode-go">Play &#9654;</span>
+        </button>
+        <button class="mode-card creative" type="button">
+          <span class="mode-soon">New!</span>
+          <i class="mode-icon"></i><span class="mode-name">Creative</span><span class="mode-sub">Every block, endless &amp; free</span>
+          <span class="mode-go">Build &#9654;</span>
+        </button>
+      </div>`
+    const modeIcons = [getItem('iron_sword')?.icon, getItem('grass_block')?.icon]
+    this.modePick.querySelectorAll<HTMLElement>('.mode-icon').forEach((el, i) => {
+      if (modeIcons[i]) el.style.backgroundImage = `url(${modeIcons[i]})`
+    })
+    this.modePick.querySelector('.survival')?.addEventListener('click', () => this.chooseMode('survival'))
+    this.modePick.querySelector('.creative')?.addEventListener('click', () => this.chooseMode('creative'))
+    this.modeBack.className = 'mode-back'
+    this.modeBack.type = 'button'
+    this.modeBack.innerHTML = '<span class="mode-back-arrow">&#9664;</span><i class="mode-icon"></i><span class="mode-back-name">Survival</span><small>Change mode</small>'
+    this.modeBack.addEventListener('click', () => this.setMenuStep('mode'))
+    this.modeIcons = modeIcons
+    this.multiplayer?.before(this.modePick, this.modeBack)
+    this.chooseMode('survival')
+    this.setMenuStep('mode')
 
     // multiplayer: the menu (Continue, My Worlds, Browse, Create, Join by Code, Join Friend)
     this.multiplayer?.addEventListener('click', () => this.openMultiplayer())
@@ -439,6 +481,17 @@ export default class UI {
     // ---- farming: hoe and bone meal
     control.onUse = (x, y, z) => world.useOn(x, y, z)
     control.onTrample = (x, y, z) => world.trample(x, y, z)
+    // chairs: how to get up, the first few times
+    let sitTips = 0
+    control.onSit = on => {
+      if (on && sitTips++ < 3) this.toast('Jump or Sneak to stand up')
+    }
+    // creative flight: say how it works the first few times
+    let flyTips = 0
+    control.onFly = on => {
+      if (on && flyTips++ < 3)
+        this.toast(document.body.classList.contains('mobile') ? 'Flying: hold Jump to rise, Sneak to go down. Double-tap Jump to drop' : 'Flying: hold Space to rise, Shift or V to go down, double-tap W to fly fast. Double-tap Space to drop')
+    }
 
     // ---- beds: respawn point, sleeping through the night
     this.toastEl.className = 'toast'
@@ -480,8 +533,21 @@ export default class UI {
     }
     // world chat (T): lines from the server; what this player types goes to everyone in the world
     this.chat.onClose = relock
+    // signs: written when put up, or with a right-click on one
+    this.signEditor.onClose = relock
+    this.signEditor.onDone = (x, y, z, lines) => world.writeSign(x, y, z, lines)
+    control.onEditSign = (x, y, z) => {
+      if (!this.playing || this.anyScreenOpen()) return
+      this.signEditor.open(x, y, z, world.signLines(x, y, z))
+      boxity.screen('panel')
+      !isMobile && control.control.unlock()
+    }
     this.chat.onSend = text => {
       if (!network.sendChat(text)) this.toast('Chat works in multiplayer worlds')
+    }
+    // survival multiplayer: the server picks where we come back after dying (apart from the others)
+    network.onSpawnSpot = (x, y, z) => {
+      this.spawn = { x, y, z }
     }
     network.onChat = (line, own) => {
       if (!options.get().chat || !network.connected) return
@@ -661,6 +727,7 @@ export default class UI {
   joystick: Joystick
   /** world chat (T) */
   chat = new ChatBox()
+  signEditor = new SignEditor()
   mapTiles: MapTiles
   waypoints: Waypoints
   minimap: Minimap
@@ -719,6 +786,32 @@ export default class UI {
   save = document.querySelector('#save')
   multiplayer = document.querySelector('#multiplayer')
   privateBtn = document.querySelector('#private-server')
+  /** the game modes on the title (Survival; Creative coming soon) */
+  private modePick = document.createElement('div')
+  /** step two's header: the chosen mode, back to the modes */
+  private modeBack = document.createElement('button')
+
+  private modeIcons: (string | undefined)[] = []
+  /** the game mode chosen on the title: online lists show this mode's worlds; My World makes new ones in it */
+  gameMode: GameMode = 'survival'
+
+  /** the title's step: the game modes, or the play buttons of the chosen mode */
+  setMenuStep(step: 'mode' | 'play') {
+    this.menu?.classList.toggle('pick-mode', step === 'mode')
+  }
+
+  /** a mode card on the title: its play buttons (Multiplayer, My World, Private Server of that mode) */
+  chooseMode(mode: GameMode) {
+    this.gameMode = mode
+    this.menu?.classList.toggle('creative-mode', mode === 'creative')
+    const name = this.modeBack.querySelector('.mode-back-name')
+    if (name) name.textContent = mode === 'creative' ? 'Creative' : 'Survival'
+    const icon = this.modeBack.querySelector('.mode-icon') as HTMLElement | null
+    const url = this.modeIcons[mode === 'creative' ? 1 : 0]
+    if (icon && url) icon.style.backgroundImage = `url(${url})`
+    this.modeBack.classList.toggle('creative', mode === 'creative')
+    this.setMenuStep('play')
+  }
   addressEl = document.querySelector('#server-address')
 
   // player badge (Boxity identity)
@@ -852,6 +945,8 @@ export default class UI {
       const spawn = w?.spawn ?? findWorldSpawn(snap.seed, snap.gen)
       this.enterWorld(w?.pos ?? spawn, spawn)
       if (w?.survival) this.control.survival.load(w.survival)
+      // the world's game mode (creative: the server runs it so too)
+      this.world.setCreative(snap.mode === 'creative')
       if (w && !w.persistent) console.log('[multiplayer] playing as a guest: progress on this server is not saved')
       // the creator is sent the address; whoever came in with it (a guest host too) has it already
       this.setAddress(w?.private ? w.invite || (target.invite && w.world ? `${w.world}-${target.invite}` : '') : '')
@@ -914,7 +1009,7 @@ export default class UI {
     for (let attempt = 0; attempt < 3; attempt++) {
       let pick: Awaited<ReturnType<typeof quickPlay>>
       try {
-        pick = await quickPlay(this.queue.active ? [this.queue.worldId] : [])
+        pick = await quickPlay(this.queue.active ? [this.queue.worldId] : [], this.gameMode)
       } catch (e) {
         this.mpScreen.setStatus(e instanceof ApiError && e.kind === 'offline' ? 'Could not reach the server' : 'Quick Play is not available right now', true)
         return 'failed'
@@ -922,7 +1017,7 @@ export default class UI {
       const user = boxity.getUser()
       const target: WorldTarget = pick.worldId
         ? { worldId: pick.worldId }
-        : { create: true, publicName: user ? `${user.displayName || user.username}'s World`.slice(0, 32) : 'New World' }
+        : { create: true, mode: this.gameMode, publicName: user ? `${user.displayName || user.username}'s World`.slice(0, 32) : 'New World' }
       this.mpScreen.setStatus(pick.worldId ? `Joining ${pick.publicName || pick.worldId}...` : 'Every world is full: making a new one...')
       const r = await this.joinWorld(target, { quick: true, label: pick.publicName || pick.worldId || '' })
       if (r !== 'full') return r
@@ -952,6 +1047,10 @@ export default class UI {
   /** the Private Server screen (title screen only) */
   openPrivate() {
     if (this.playing || this.joining) return
+    if (!navigator.onLine) {
+      this.openWorlds()
+      return
+    }
     this.privateScreen.open()
     boxity.screen('panel')
   }
@@ -988,6 +1087,13 @@ export default class UI {
   /** the multiplayer menu (title screen only) */
   openMultiplayer() {
     if (this.playing || this.joining) return
+    // no internet: online play cannot start; My World can (its note says so)
+    if (!navigator.onLine) {
+      this.openWorlds()
+      return
+    }
+    // (also opened after a kick: back on the title, the play buttons of the mode are behind it)
+    this.chooseMode(this.gameMode)
     this.mpScreen.open()
     boxity.screen('panel')
   }
@@ -1030,7 +1136,8 @@ export default class UI {
     const devSeed = import.meta.env.DEV ? (window as unknown as { __seed?: number }).__seed : undefined
     const seed = typeof devSeed === 'number' ? devSeed : seedFrom(seedText)
     const now = Date.now()
-    this.current = { id: newWorldId(), owner: scopeOf(boxity.getUser()?._id), name, mode: 'survival', seed, created: now, lastPlayed: now, playTime: 0, thumb: '' }
+    const mode = this.gameMode
+    this.current = { id: newWorldId(), owner: scopeOf(boxity.getUser()?._id), name, mode, seed, created: now, lastPlayed: now, playTime: 0, thumb: '' }
     this.unsavedPlay = 0
     // new worlds get the newest generation (finer biomes, structures)
     this.terrain.newWorld(seed, [], false, GEN_LATEST)
@@ -1039,6 +1146,10 @@ export default class UI {
     this.bed = null
     this.world.startLocal()
     this.control.inventory.clear()
+    this.world.setCreative(mode === 'creative')
+    // creative: a hotbar of building blocks to start with (everything else is in the inventory, E)
+    if (mode === 'creative') CREATIVE_HOTBAR.forEach((id, i) => getItem(id) && (this.control.inventory.slots[i] = { id, count: getItem(id)!.maxStack }))
+    this.control.inventory.changed()
     const spawn = findWorldSpawn(seed, GEN_LATEST)
     this.enterWorld(spawn, spawn)
     void this.saveGame()
@@ -1064,11 +1175,12 @@ export default class UI {
     this.mapTiles.clear()
     this.waypoints.set(d.waypoints ?? [])
     this.bed = d.bed ?? null
-    this.world.startLocal({ time: d.time, furnaces: d.furnaces, chests: d.chests, mobs: d.mobs })
+    this.world.startLocal({ time: d.time, furnaces: d.furnaces, chests: d.chests, mobs: d.mobs, signs: d.signs })
     this.control.inventory.clear()
     this.control.inventory.load(d.inventory)
     this.enterWorld(d.pos ?? findWorldSpawn(d.seed, gen), d.spawn ?? findWorldSpawn(d.seed, gen))
     this.control.survival.load(d.survival)
+    this.world.setCreative(modeOf(meta) === 'creative')
     this.flash(this.loadModal)
     return true
   }
@@ -1098,6 +1210,7 @@ export default class UI {
       furnaces: live.furnaces,
       chests: live.chests ?? [],
       mobs: live.mobs ?? [],
+      signs: live.signs ?? [],
       waypoints: live.waypoints,
       bed: this.bed ? { ...this.bed } : null
     }
@@ -1156,6 +1269,7 @@ export default class UI {
   anyScreenOpen() {
     return (
       this.chat.isOpen ||
+      this.signEditor.isOpen ||
       this.inventoryScreen.isOpen ||
       this.furnaceScreen.isOpen ||
       this.stonecutterScreen.isOpen ||
@@ -1176,6 +1290,7 @@ export default class UI {
 
   closeScreens() {
     this.chat.close(false)
+    this.signEditor.close(false)
     this.inventoryScreen.close()
     this.furnaceScreen.close()
     this.stonecutterScreen.close()
@@ -1373,7 +1488,9 @@ export default class UI {
     this.playing = false
     this.menu?.classList.remove('hidden')
     this.menu?.classList.add('start')
-    this.play && (this.play.innerHTML = 'Singleplayer')
+    // the title starts again from the game modes
+    this.setMenuStep('mode')
+    this.play && (this.play.innerHTML = 'My World')
     this.current = null
     this.feature?.classList.remove('hidden')
     this.multiplayer?.classList.remove('hidden')

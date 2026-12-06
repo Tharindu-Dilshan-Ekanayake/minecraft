@@ -29,6 +29,8 @@ export type Options = {
   invert: boolean
   /** the hand bobs while walking */
   bobbing: boolean
+  /** sprinting and fast flight widen the view a little */
+  speedFov: boolean
   minimap: boolean
   nameTags: boolean
   bubbles: boolean
@@ -51,6 +53,7 @@ export const DEFAULTS: Options = {
   sensitivity: 100,
   invert: false,
   bobbing: true,
+  speedFov: true,
   minimap: true,
   nameTags: true,
   bubbles: true,

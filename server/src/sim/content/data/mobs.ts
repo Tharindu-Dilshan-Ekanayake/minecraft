@@ -61,6 +61,10 @@ export const MOBS: MobData[] = [
     spawn: { dark: false, weight: 8, ground: ['grass_block', 'snowy_grass', 'moss_block'], biomes: ['forest', 'snowy', 'mountains', 'autumn_forest', 'redwood_grove'], group: [2, 3] } },
   { type: 8, name: 'Wolf', hostile: false, health: 8, speed: 3.6, width: 0.6, height: 0.85, attack: 4, undead: false, loot: 'mobs/wolf', ai: 'wolf', breed: MEATS,
     tame: { item: 'bone', chance: 1 / 3 }, spawn: { dark: false, weight: 4, ground: ['grass_block', 'snowy_grass', 'moss_block', 'snow_block'], biomes: ['forest', 'snowy', 'redwood_grove', 'glacier'], group: [2, 4] } },
+  // cat: shy, slips about the grass (a player holding raw chicken draws one closer); raw chicken tames one (by
+  // chance); a tamed one follows its owner or sits, and boomers will not come near it
+  { type: 34, name: 'Cat', hostile: false, health: 10, speed: 3.2, width: 0.5, height: 0.7, attack: 0, undead: false, loot: 'mobs/cat', ai: 'cat', breed: ['raw_chicken', 'cooked_chicken'],
+    tame: { item: 'raw_chicken', chance: 1 / 3 }, spawn: { dark: false, weight: 3, ground: ['grass_block'], biomes: ['plains', 'forest', 'meadow'], group: [1, 2] } },
   // horse: herds on open grass in eight coats; apples tame one (by chance), a saddle on a tamed one and it is ridden
   { type: 33, name: 'Horse', hostile: false, health: 22, speed: 2.6, width: 1.3, height: 1.6, attack: 0, undead: false, loot: 'mobs/horse', ai: 'passive', breed: ['wheat', 'sugar', 'gilded_apple'],
     tame: { item: 'apple', chance: 1 / 3 }, spawn: { dark: false, weight: 6, ground: ['grass_block'], biomes: ['plains', 'meadow'], group: [2, 5] } },

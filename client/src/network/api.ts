@@ -20,7 +20,9 @@ export const localServerUrl = () => {
 export const apiBase = () => (HOSTING_ID ? `https://${HOSTING_ID}.host.bloxity.io` : localServerUrl().replace(/^ws/, 'http'))
 
 /** a world as everyone sees it */
-export type WorldInfo = { worldId: string; publicName: string; online: number }
+export type WorldInfo = { worldId: string; publicName: string; online: number; mode?: 'survival' | 'creative' }
+/** a listed world's game mode (servers from before creative send none: survival) */
+export const modeOfWorld = (w: { mode?: string }) => (w.mode === 'creative' ? 'creative' : 'survival')
 /** one of the player's worlds, with what only they see */
 export type MyWorld = WorldInfo & {
   nickname: string
@@ -121,15 +123,15 @@ export const roomWorlds = (roomIds: string[]) =>
   call<{ maxOnline: number; rooms: (WorldInfo & { roomId: string })[] }>(`/api/rooms/worlds?ids=${encodeURIComponent(roomIds.join(','))}`, { auth: true })
 
 /** the busiest active world with a free public seat (no queue), or create: a new one is needed */
-export const quickPlay = (exclude: string[] = []) =>
+export const quickPlay = (exclude: string[] = [], mode: 'survival' | 'creative' = 'survival') =>
   call<{ maxOnline: number; publicSeats: number; worldId?: string; publicName?: string; online?: number; create?: true }>(
-    `/api/quickplay${exclude.length ? `?exclude=${encodeURIComponent(exclude.join(','))}` : ''}`
+    `/api/quickplay?mode=${mode}${exclude.length ? `&exclude=${encodeURIComponent(exclude.join(','))}` : ''}`
   )
 
 /** wait for a seat in a full world (call every few seconds while waiting) */
 /** a new private server, saved now: its address can be shown before it starts (signed in: you are its creator) */
-export const reserveWorld = (publicName: string) =>
-  call<{ worldId: string; invite: string; publicName: string }>('/api/worlds/reserve', { auth: 'optional', body: { publicName } })
+export const reserveWorld = (publicName: string, mode: 'survival' | 'creative' = 'survival') =>
+  call<{ worldId: string; invite: string; publicName: string }>('/api/worlds/reserve', { auth: 'optional', body: { publicName, mode } })
 
 export const queueJoin = (worldId: string, invite?: string) => call<QueueStatus>('/api/queue', { auth: true, body: { worldId, ...(invite ? { invite } : {}) } })
 

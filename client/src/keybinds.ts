@@ -13,6 +13,7 @@ export type Action =
   | 'jump'
   | 'sneak'
   | 'sprint'
+  | 'flyDown'
   | 'inventory'
   | 'chat'
   | 'map'
@@ -40,6 +41,8 @@ export const ACTIONS: ActionInfo[] = [
   { id: 'jump', name: 'Jump', group: 'Movement', def: 'Space' },
   { id: 'sneak', name: 'Sneak', group: 'Movement', def: 'KeyC' },
   { id: 'sprint', name: 'Sprint', group: 'Movement', def: 'Shift' },
+  // creative flight: Space up, this (or Shift / Sneak, like the classic games) down
+  { id: 'flyDown', name: 'Fly Down (creative)', group: 'Movement', def: 'KeyV' },
   { id: 'inventory', name: 'Inventory', group: 'Game', def: 'KeyE' },
   { id: 'chat', name: 'Chat (multiplayer)', group: 'Game', def: 'KeyT' },
   { id: 'map', name: 'World Map', group: 'Game', def: 'KeyM' },

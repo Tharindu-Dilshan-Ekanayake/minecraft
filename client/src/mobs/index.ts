@@ -106,6 +106,17 @@ const white = new THREE.Color(1, 1, 1)
 const red = new THREE.Color(1, 0.3, 0.3)
 const flash = new THREE.Color(2, 2, 2)
 const fire = new THREE.Color(1.6, 0.8, 0.3)
+/** a mob's colour times its light (no new colour per frame) */
+const litColor = new THREE.Color()
+/** a mob deep under rock with no lamp near looks this bright (of full light; a cave is dark, the mob just seen), day or night */
+const CAVE_LIT = 0.2
+/** near a lamp in a cave it can look brighter than the entity lights alone (a torch at night), up to this */
+const LAMP_LIT_MAX = 1.5
+/** block light 0-15 to the share of full light (the terrain's curve, voxel/material.ts) */
+const lampShare = (level: number) => {
+  const l = Math.min(1, level / 15)
+  return (l / (4 - 3 * l)) * 0.45 + l * 0.55
+}
 
 type Smoothed = {
   /** the snapshots it moved through: drawn a little in the past, evenly between two (network/interp.ts) */
@@ -133,6 +144,10 @@ type Smoothed = {
   k: number
   /** when it died (ms; 0: alive) */
   dieAt: number
+  /** its light (1: the entity lights as they are; under rock: CAVE_LIT, more near a lamp), eased; where it heads; seconds to the next check */
+  lit: number
+  litTo: number
+  litT: number
   /** a grazing sheep's head: 0 up .. 1 down (eased) */
   head: number
 }
@@ -240,6 +255,7 @@ export default class MobRenderer {
       this.walks[key] = walk
       this.ids[key] = new Array(MAX_PER_TYPE).fill('')
       this.counts[key] = 0
+      this.modelKeys.push(key)
       return mesh
     }
   }
@@ -279,6 +295,9 @@ export default class MobRenderer {
   /** mob id per instance slot, for attack raycasts */
   ids: Record<string, string[]> = {}
   counts: Record<string, number> = {}
+  /** the models built so far (an array to walk each frame: for...in over ~50 keys twice a frame cost
+   *  ~0.4 ms on a slow phone) */
+  private readonly modelKeys: string[] = []
   /** a mob in love: hearts rise from (x, y, z) */
   onHearts: ((x: number, y: number, z: number) => void) | null = null
   /** a mob makes its sound at (x, y, z) */
@@ -309,6 +328,12 @@ export default class MobRenderer {
   private blockDraw!: DroppedBlocks
   /** open sky over a place (world/index.ts sets it: the terrain's height cache); lights dropped blocks */
   openSky: (x: number, y: number, z: number) => boolean = () => true
+  /** how strong the entity lights are now (ambient + sun intensity; main.ts sets it after the sky): a cave mob's light is divided by it */
+  entityLight = 1.5
+  /** how deep under rock a place is: 0 (open, under a tree or a roof) .. 1 (10+ blocks under the land's top; world/index.ts sets it) */
+  underRock: (x: number, y: number, z: number) => number = () => 0
+  /** the strongest block light reaching a place from lamps near it (0-15; world/index.ts sets it) */
+  lampAt: (x: number, y: number, z: number) => number = () => 0
   // content phase 9: fireballs and splash potions in flight
   private flights: Flight[] = []
   private flightPool: THREE.Sprite[] = []
@@ -363,13 +388,15 @@ export default class MobRenderer {
     // (the farthest view the preset allows: the Options may set it past the preset's own)
     const far = quality.get().maxDistance * 16 + 8
     this.farSq = far * far
-    for (const t in this.counts) this.counts[t] = 0
+    const keys = this.modelKeys
+    for (let k = 0; k < keys.length; k++) this.counts[keys[k]] = 0
 
     mobs?.forEach(this.updateMob)
 
     // (forEach, not for...of: that makes a little [id, value] array per mob, every frame)
     if (this.smoothed.size > 0) this.smoothed.forEach(this.sweepMob)
-    for (const t in this.meshes) {
+    for (let k = 0; k < keys.length; k++) {
+      const t = keys[k]
       const mesh = this.meshes[t]
       mesh.count = this.counts[t]
       // models with no mob this frame are skipped entirely (three still sets up an empty mesh per frame)
@@ -470,7 +497,8 @@ export default class MobRenderer {
     if (!s) {
       s = {
         track: new Track(this.now, m.x, m.y, m.z, m.ry), x: m.x, y: m.y, z: m.z, ry: m.ry, seen: 0, type, phase: 0, speed: 0, vy: 0,
-        soundT: 3 + Math.random() * 10, heartT: 0, hurt: false, fusing: false, hurtAt: 0, burning: false, mk, col: 0, k: 1, dieAt: 0, head: 0
+        soundT: 3 + Math.random() * 10, heartT: 0, hurt: false, fusing: false, hurtAt: 0, burning: false, mk, col: 0, k: 1, dieAt: 0, head: 0,
+        lit: 1, litTo: 1, litT: 0
       }
       this.smoothed.set(id, s)
     }
@@ -512,7 +540,7 @@ export default class MobRenderer {
     walk[i * 4 + 1] = flags & FLAG_SITTING ? 0 : Math.min(1, s.speed / 2.5)
     // a grazing sheep, cow, pig, deer or horse (or a wolf at its meat) bows its head (eased down and up) and chews (a little nod while it is down);
     // a chicken pecks instead: quick dips to the grass and half way back up, each bird to its own beat
-    const grazing = (type === 5 || type === 3 || type === 4 || type === 6 || type === 7 || type === 8 || type === 33) && variant & VARIANT_GRAZE ? 1 : 0
+    const grazing = (type === 5 || type === 3 || type === 4 || type === 6 || type === 7 || type === 8 || type === 33 || type === 34) && variant & VARIANT_GRAZE ? 1 : 0
     if (type === 6) {
       const peck = grazing && Math.sin(this.now * 0.014 + (s.x + s.z) * 7) > -0.3 ? 1 : grazing * 0.35
       s.head += (peck - s.head) * Math.min(1, dt * 20)
@@ -539,7 +567,18 @@ export default class MobRenderer {
     const hurt = this.hurtRecent(m)
     if (hurt) s.hurtAt = this.now
     const blink = Math.floor(this.now / 120) % 2 === 0
-    mesh.setColorAt(i, hurt ? red : m.burning && blink ? fire : m.fuse > 0 && blink ? flash : white)
+    // deep under rock it is as dark as the cave round it (a lamp near lights it; under a tree or a roof
+    // hardly darker): checked 3x a second
+    if ((s.litT -= this.dt) <= 0) {
+      s.litT = 0.3 + Math.random() * 0.1
+      const under = this.underRock(s.x, s.y + 1, s.z)
+      const cave = under > 0 ? Math.min(LAMP_LIT_MAX, Math.max(CAVE_LIT, lampShare(this.lampAt(s.x, s.y + 0.5, s.z))) / this.entityLight) : 1
+      s.litTo = 1 + (cave - 1) * under
+    }
+    s.lit += (s.litTo - s.lit) * Math.min(1, this.dt * 5)
+    if (m.burning && blink) mesh.setColorAt(i, fire)
+    else if (m.fuse > 0 && blink) mesh.setColorAt(i, flash)
+    else mesh.setColorAt(i, s.lit > 0.995 ? (hurt ? red : white) : litColor.copy(hurt ? red : white).multiplyScalar(s.lit))
     this.ids[mk][i] = id
     this.counts[mk] = i + 1
 

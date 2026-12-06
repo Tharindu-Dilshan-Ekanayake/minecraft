@@ -276,6 +276,32 @@ if (vTex.z > 0.5) {
     if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true
   }
 
+  /** a block put down at (x, y, z): a little dust puffs out round its foot (MEDIUM / HIGH, as the sparks) */
+  settle(x: number, y: number, z: number, id: number) {
+    const n = this.perBreak() > 0 ? 6 : 0
+    if (!n) return
+    const cols = this.colorsOf(id)
+    for (let k = 0; k < n; k++) {
+      const i = this.slot()
+      const a = (k / n) * Math.PI * 2 + Math.random() * 0.7
+      const ca = Math.cos(a)
+      const sa = Math.sin(a)
+      this.pos[i * 3] = x + 0.5 + ca * 0.6
+      this.pos[i * 3 + 1] = y + 0.05
+      this.pos[i * 3 + 2] = z + 0.5 + sa * 0.6
+      const sp = 0.9 + Math.random() * 0.7
+      this.vel[i * 3] = ca * sp
+      this.vel[i * 3 + 1] = 0.6 + Math.random() * 0.7
+      this.vel[i * 3 + 2] = sa * sp
+      this.life[i] = 0.3 + Math.random() * 0.25
+      this.size[i] = 0.04 + Math.random() * 0.03
+      if (!this.textured(i, id, 0)) this.mesh.setColorAt(i, cols[(Math.random() * cols.length) | 0])
+      this.grav[i] = 0.5
+    }
+    this.alive = MAX
+    if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true
+  }
+
   /**
    * a block broke at (x, y, z): crumbs through it, one in each of `pieces()` cells of a 4 x 4 x 4 grid
    * (all 64, or a spread-out part of them), drifting out from its middle and a little up; the top

@@ -10,6 +10,8 @@ export const BALANCE = {
     /** most wandering monsters / animals at a time (kept animals, townsfolk, bosses and raids do not count) */
     maxHostile: 12,
     maxPassive: 16,
+    /** monsters in the whole world at most (maxHostile is each player's share round them) */
+    hostilePerWorld: 36,
     /** wanderers further than this from every player vanish (blocks) */
     despawnDistance: 72,
     /** most kept animals (fed, bred, tamed) and townsfolk per world */
@@ -110,6 +112,8 @@ export const checkBalance = (): string[] => {
   if (BALANCE.circuits.step < 0.02 || BALANCE.circuits.step > 1) errors.push('balance: circuits.step must be within 0.02..1 s')
   if (BALANCE.carts.maxSpeed > 20) errors.push('balance: carts.maxSpeed above 20 outruns chunk loading')
   if (BALANCE.creatures.maxHostile + BALANCE.creatures.maxPassive > 64) errors.push('balance: more than 64 wandering creatures breaks the per-model instance budget')
+  if (BALANCE.creatures.hostilePerWorld + BALANCE.creatures.maxPassive > 64) errors.push('balance: more than 64 creatures in a world breaks the per-model instance budget')
+  if (BALANCE.creatures.hostilePerWorld < BALANCE.creatures.maxHostile) errors.push('balance: hostilePerWorld must be at least maxHostile')
   if (BALANCE.townsfolk.heroDiscount + 4 * BALANCE.townsfolk.heroDiscountPerLevel >= 1) errors.push('balance: a hero discount of 100 % or more makes trades free')
   return errors
 }

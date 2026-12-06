@@ -31,6 +31,7 @@ import {
   furnaceFacing,
   chestFacing,
   isBed,
+  bedFoot,
   isFarmland,
   lookFacing,
   bedPartner,
@@ -43,7 +44,7 @@ import {
   PARTNER_DY,
   TOGGLE
 } from '../../../server/src/sim/blocks.ts'
-import { SHAPE_KIND, SHAPE_OPEN, SHAPE_TOP, shapeVariant } from '../../../server/src/sim/shapes.ts'
+import { BIG_PART, KIND_CODE, SHAPE_FACING, SHAPE_KIND, SHAPE_OPEN, SHAPE_TOP, WALL_ONLY, bigPaintingParts, isSign, shapeVariant } from '../../../server/src/sim/shapes.ts'
 import { CIRCUIT_KIND, circuitPlace } from '../../../server/src/sim/circuits.ts'
 import { isRail } from '../../../server/src/sim/rails.ts'
 import { enchLevel, protectionFactor, wornLevel } from '../../../server/src/sim/enchant.ts'
@@ -100,6 +101,8 @@ const CENTER = new THREE.Vector2(0, 0)
 /** touch aim assist: the view turns towards the creature struck (reused, no allocation) */
 const turnEuler = new THREE.Euler(0, 0, 0, 'YXZ')
 const look = new THREE.Vector3()
+/** a 2 x 2 painting's other parts (bigPaintingParts) */
+const partsTmp: number[] = []
 
 export type BlockAction = (x: number, y: number, z: number, id: number, tool: string | null) => void
 
@@ -135,7 +138,7 @@ export default class Control {
   body: Body = { x: 8, y: 80, z: 8, vx: 0, vy: 0, vz: 0, onGround: false, hitWall: false, hitCeiling: false }
 
   // input state
-  keys = { forward: false, back: false, left: false, right: false, jump: false, sneak: false, sprint: false }
+  keys = { forward: false, back: false, left: false, right: false, jump: false, sneak: false, sprint: false, flyDown: false }
   /** touch thumbstick: x right, y forward, -1..1 (used while `active`) */
   stick = { x: 0, y: 0, active: false }
   private lastForwardTap = 0
@@ -187,6 +190,10 @@ export default class Control {
   private useId = ''
   private biteTimer = 0
   private baseFov = 70
+  /** the speed FOV: a little wider while sprinting or flying fast (eased in and out; a share of the FOV) */
+  private speedFov = 0
+  /** Options: Speed FOV */
+  speedFovOn = true
   /** when the arm last swung (ms): the next hit charges up from there */
   private swungAt = 0
   // a worn tool / armour piece about to break (its going plays a snap)
@@ -198,6 +205,10 @@ export default class Control {
   onBreak: BlockAction | null = null
   /** a block the player mined broke (bits fly: particles) */
   onBroken: ((x: number, y: number, z: number, id: number) => void) | null = null
+  /** a block was put down (the dust round its foot) */
+  onPlaced: ((x: number, y: number, z: number, id: number) => void) | null = null
+  /** creative: the middle mouse button on a block (its item into the hotbar) */
+  onPickBlock: ((id: number) => void) | null = null
   private stepDist = 0
   private digTimer = 0
   onPlace: BlockAction | null = null
@@ -206,6 +217,8 @@ export default class Control {
   /** an enchanting altar, anvil or grindstone was right-clicked */
   onOpenStation: ((kind: 'altar' | 'anvil' | 'grindstone' | 'smithing', x: number, y: number, z: number) => void) | null = null
   onOpenFurnace: ((x: number, y: number, z: number) => void) | null = null
+  /** a sign to write on (put up, or right-clicked) */
+  onEditSign: ((x: number, y: number, z: number) => void) | null = null
   onOpenBackpack: (() => void) | null = null
   onOpenChest: ((x: number, y: number, z: number) => void) | null = null
   /** content phase 11: a cart item used on a rail; riding a cart (where it is: the world sets it each frame) */
@@ -287,11 +300,21 @@ export default class Control {
       case 'right':
         this.keys.right = true
         break
-      case 'jump':
+      case 'jump': {
+        // creative: jump twice quickly to fly, twice again to drop (landing also ends it)
+        const t = performance.now()
+        if (this.inventory.infinite && this.active && !this.survival.dead && t - this.jumpTapAt < 320) {
+          this.setFlying(this.player.mode !== Mode.flying)
+          this.jumpTapAt = 0
+        } else this.jumpTapAt = t
         this.keys.jump = true
         break
+      }
       case 'sneak':
         this.keys.sneak = true
+        break
+      case 'flyDown':
+        this.keys.flyDown = true
         break
       case 'sprint':
         this.sprintHeld = true
@@ -302,6 +325,48 @@ export default class Control {
         break
     }
   }
+
+  /** sitting on a chair: the chair's cell (null: not sitting); jump or sneak stands up */
+  sitting: { x: number; y: number; z: number } | null = null
+  /** sat down / stood up (the screen says how to get up) */
+  onSit: ((on: boolean) => void) | null = null
+
+  /** sit on the chair at (x, y, z): not while flying or riding, nor with something solid over the seat */
+  sit(x: number, y: number, z: number) {
+    if (this.flying || this.riding || this.survival.dead || SOLID[this.terrain.getBlock(x, y + 1, z)]) return
+    this.sitting = { x, y, z }
+    this.keys.jump = this.keys.sneak = false
+    this.audio.playSound('wood')
+    this.onSit?.(true)
+  }
+
+  /** get up: in front of the chair when there is room, else on top of it */
+  standUp() {
+    const s = this.sitting
+    if (!s) return
+    this.sitting = null
+    const [dx, dz] = DIRS[SHAPE_FACING[this.terrain.getBlock(s.x, s.y, s.z)] ?? 0]
+    const fx = s.x - dx
+    const fz = s.z - dz
+    const free = (x: number, y: number, z: number) => !SOLID[this.terrain.getBlock(x, y, z)]
+    if (free(fx, s.y, fz) && free(fx, s.y + 1, fz)) this.teleport(fx + 0.5, s.y, fz + 0.5)
+    else this.teleport(s.x + 0.5, s.y + 1, s.z + 0.5)
+    this.onSit?.(false)
+  }
+
+  /** creative flight on or off (jump rises, sneak goes down; see update) */
+  setFlying(on: boolean) {
+    if ((this.player.mode === Mode.flying) === on) return
+    this.player.setMode(on ? Mode.flying : Mode.walking)
+    this.fallStart = this.body.y
+    this.onFly?.(on)
+  }
+  get flying() {
+    return this.player.mode === Mode.flying
+  }
+  /** flight started or ended (the screen says so) */
+  onFly: ((on: boolean) => void) | null = null
+  private jumpTapAt = 0
 
   /** X / the touch button: the held item goes to the off hand and the off-hand one into the hand */
   swapHands() {
@@ -335,6 +400,9 @@ export default class Control {
       case 'sneak':
         this.keys.sneak = false
         break
+      case 'flyDown':
+        this.keys.flyDown = false
+        break
       // Shift is held to run: letting go walks again
       case 'sprint':
         this.sprintHeld = false
@@ -366,6 +434,9 @@ export default class Control {
       this.mining = true
       this.miningProgress = 0
       this.miningKey = ''
+    } else if (e.button === 1) {
+      // creative: the middle button picks the targeted block into the hotbar
+      if (this.survival.creative && this.target.valid) this.onPickBlock?.(this.target.id)
     } else if (e.button === 2) {
       if (isMobile && this.using) {
         // touch: the next tap lets the bow go / lowers the shield (eating finishes by itself)
@@ -550,7 +621,8 @@ export default class Control {
 
   private hasArrows() {
     const inv = this.inventory
-    if (inv.offhand?.id === 'arrow') return true
+    // creative: the bow needs no arrows
+    if (inv.infinite || inv.offhand?.id === 'arrow') return true
     // a plain loop: checked every frame while drawing
     for (let i = 0; i < inv.slots.length; i++) if (inv.slots[i]?.id === 'arrow') return true
     return false
@@ -605,7 +677,7 @@ export default class Control {
     this.biteTimer = 0.25
     this.mining = false
     if (kind === 'bow') {
-      this.baseFov = this.camera.fov
+      this.baseFov = this.camera.fov / (1 + this.speedFov)
       this.audio.playEffect('draw')
     }
     if (kind === 'shield') this.onGuard?.(true)
@@ -615,7 +687,7 @@ export default class Control {
   setFov(fov: number) {
     this.baseFov = fov
     if (this.using === 'bow') return
-    this.camera.fov = fov
+    this.camera.fov = fov * (1 + this.speedFov)
     this.camera.updateProjectionMatrix()
   }
 
@@ -625,7 +697,7 @@ export default class Control {
     if (!kind) return
     this.using = ''
     if (kind === 'bow') {
-      this.camera.fov = this.baseFov
+      this.camera.fov = this.baseFov * (1 + this.speedFov)
       this.camera.updateProjectionMatrix()
       const power = bowPower(this.useTime)
       if (release && power >= 0.1 && !this.survival.dead) {
@@ -640,6 +712,23 @@ export default class Control {
   /** stop whatever the right-click was doing (a screen opened, the world closed) */
   cancelUse() {
     this.endUse(false)
+  }
+
+  /**
+   * sprinting widens the view a little (7 %), fast flight more (14 %), eased in and out so speed is felt,
+   * not jolted (Options: Speed FOV). The projection is touched only while it changes.
+   */
+  private updateSpeedFov(dt: number) {
+    const b = this.body
+    const moving = b.vx * b.vx + b.vz * b.vz > 9
+    const want = this.speedFovOn && moving && this.sprinting ? (this.player.mode === Mode.flying ? 0.14 : 0.07) : 0
+    if (want === this.speedFov) return
+    this.speedFov += (want - this.speedFov) * (1 - Math.exp(-dt * 6))
+    if (Math.abs(want - this.speedFov) < 0.001) this.speedFov = want
+    // a drawn bow sets its own zoom
+    if (this.using === 'bow') return
+    this.camera.fov = this.baseFov * (1 + this.speedFov)
+    this.camera.updateProjectionMatrix()
   }
 
   private updateUse(dt: number) {
@@ -705,6 +794,16 @@ export default class Control {
     // containers open unless sneaking with a block in hand (Java)
     const placingBlock = !!def && ITEM_TO_BLOCK.has(def.id)
     if (t.valid && !(this.keys.sneak && placingBlock)) {
+      // a chair: sit on it (sneak + right-click places instead)
+      if (SHAPE_KIND[t.id] === KIND_CODE.chair && !this.keys.sneak) {
+        this.sit(t.x, t.y, t.z)
+        return
+      }
+      // a sign: write on it
+      if (isSign(t.id)) {
+        this.onEditSign?.(t.x, t.y, t.z)
+        return
+      }
       if (t.id === B.crafting_table) {
         this.onOpenCrafting?.()
         return
@@ -831,6 +930,26 @@ export default class Control {
     } else if (pdef.id === 'lantern' && t.ny < 0) {
       id = B.hanging_lantern
       hung = true
+    } else if (pdef.id === 'sign' || WALL_ONLY[id]) {
+      // a sign on the side of a block goes on the wall, on top it stands facing the player; paintings and
+      // banners only hang on walls
+      if (t.ny === 0) {
+        const f = DIRS.findIndex(([dx, dz]) => dx === -t.nx && dz === -t.nz)
+        id = pdef.id === 'sign' ? B.wall_sign_n + f : id - SHAPE_FACING[id] + f
+        hung = true
+        // a 2 x 2 painting: the clicked cell is its bottom left; the other three free, a wall behind each
+        if (BIG_PART[id] >= 0) {
+          bigPaintingParts(id, x, y, z, partsTmp)
+          for (let k = 0; k < partsTmp.length; k += 4) {
+            const [px, py, pz, pid] = [partsTmp[k], partsTmp[k + 1], partsTmp[k + 2], partsTmp[k + 3]]
+            if (!REPLACEABLE[get(px, py, pz)] || !canStand(pid, px, py, pz, get)) return
+          }
+        }
+      } else if (pdef.id === 'sign' && t.ny > 0) {
+        this.camera.getWorldDirection(look)
+        id = B.sign_0 + lookFacing(look.x, look.z)
+        hung = true
+      } else return
     }
     const kind = hung ? 0 : SHAPE_KIND[id]
     if (kind) {
@@ -874,7 +993,7 @@ export default class Control {
     if (isBed(id)) {
       // the head goes the way the player looks; both cells free, ground under both
       this.camera.getWorldDirection(look)
-      id = B.bed_foot_n + lookFacing(look.x, look.z)
+      id = bedFoot(id, lookFacing(look.x, look.z))
       const [hx, hz] = bedPartner(id, x, z)
       if (!REPLACEABLE[this.terrain.getBlock(hx, y, hz)] || !SOLID[below] || !SOLID[this.terrain.getBlock(hx, y - 1, hz)]) return
       if (this.blockOverlapsPlayer(hx, y, hz)) return
@@ -883,8 +1002,11 @@ export default class Control {
     if (SOLID[id] && !merging && this.blockOverlapsPlayer(x, y, z)) return
     // the world uses up the held block (server-side in multiplayer)
     this.onPlace?.(x, y, z, id, null)
+    this.onPlaced?.(x, y, z, id)
     this.audio.playSound(BLOCK_DEFS[id].sound)
     this.onSwing?.()
+    // a sign just put up: write on it
+    if (isSign(id)) this.onEditSign?.(x, y, z)
   }
 
   private blockOverlapsPlayer(x: number, y: number, z: number) {
@@ -931,8 +1053,10 @@ export default class Control {
       this.miningProgress = 0
     }
     const tool = this.inventory.held?.id ?? null
-    const seconds = breakSeconds(t.id, tool, enchLevel(this.inventory.held, 'swiftcut')) / miningFactor(this.inventory.effects, this.now())
-    if (!Number.isFinite(seconds)) return
+    const base = breakSeconds(t.id, tool, enchLevel(this.inventory.held, 'swiftcut'))
+    if (!Number.isFinite(base)) return
+    // creative: every block (that can be broken at all) goes at once
+    const seconds = this.survival.creative ? 0 : base / miningFactor(this.inventory.effects, this.now())
     // every block takes its time to break (flying too), the same in single player and multiplayer
     this.miningProgress += seconds === 0 ? 1 : dt / seconds
     this.highlight.setProgress(Math.min(0.999, this.miningProgress))
@@ -960,7 +1084,8 @@ export default class Control {
     this.miningProgress = 0
     this.miningKey = ''
     this.highlight.setProgress(0)
-    this.breakCooldown = 0.25
+    // creative: a little quicker one after another (still one at a time while held)
+    this.breakCooldown = this.survival.creative ? 0.18 : 0.25
   }
 
   // ------------------------------------------------------------ physics
@@ -979,8 +1104,62 @@ export default class Control {
     this.player.setMode(Mode.walking)
   }
 
+  /**
+   * After a (re)spawn, once the ground there is loaded: the player stands on a real block. Inside the
+   * ground (a trunk, a hill the map's estimate missed): up to the first two free cells with footing;
+   * in the air: down onto the first block below (no fall, so no fall damage); a cave stays a cave. No
+   * safe footing in this column (water, lava, cactus, fire, nothing at all): the nearest column round it
+   * that has one (out to 8 blocks), else the column's top.
+   */
+  private settle() {
+    const b = this.body
+    const t = this.terrain
+    const get = (x: number, y: number, z: number) => t.getBlock(x, y, z)
+    const bad = (id: number) => id === B.unloaded || !!LIQUID[id] || /cactus|magma|fire|lava/.test(BLOCK_DEFS[id]?.name ?? '')
+    // two free cells (no liquid either) over a solid, safe block
+    const ok = (x: number, y: number, z: number) => {
+      const below = get(x, y - 1, z)
+      const feet = get(x, y, z)
+      const head = get(x, y + 1, z)
+      return SOLID[below] && !bad(below) && !SOLID[feet] && !SOLID[head] && !bad(feet) && !bad(head)
+    }
+    const footing = (x: number, z: number, y0: number) => {
+      if (SOLID[get(x, y0, z)] || SOLID[get(x, y0 + 1, z)]) {
+        for (let y = y0 + 1; y <= y0 + 64; y++) if (ok(x, y, z)) return y
+        return -1
+      }
+      for (let y = y0; y >= Math.max(1, y0 - 64); y--) {
+        if (ok(x, y, z)) return y
+        // something unsafe on the way down (water, lava): not this column
+        if (SOLID[get(x, y - 1, z)] || bad(get(x, y, z))) return -1
+      }
+      return -1
+    }
+    const fx = Math.floor(b.x)
+    const fz = Math.floor(b.z)
+    const y0 = Math.floor(b.y + 0.01)
+    const here = footing(fx, fz, y0)
+    if (here >= 0) {
+      if (here !== y0 || b.y - y0 > 0.05) this.teleport(b.x, here, b.z)
+      return
+    }
+    for (let r = 1; r <= 8; r++)
+      for (let dx = -r; dx <= r; dx++)
+        for (let dz = -r; dz <= r; dz++) {
+          if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue
+          const y = footing(fx + dx, fz + dz, y0)
+          if (y >= 0) {
+            this.teleport(fx + dx + 0.5, y, fz + dz + 0.5)
+            return
+          }
+        }
+    // nothing near: the top of this column
+    this.teleport(b.x, t.world.topY(fx, fz) + 1, b.z)
+  }
+
   teleport(x: number, y: number, z: number) {
     const b = this.body
+    this.sitting = null
     b.x = x
     b.y = y
     b.z = z
@@ -1013,7 +1192,9 @@ export default class Control {
     this.eyeInLava = eyeLiquid === 2
 
     // sprint needs food and forward movement
-    this.sprinting = !dead && k.sprint && k.forward && !k.sneak && !this.using && (this.survival.hunger > 6 || flying)
+    // flying, Shift goes down (as in the classic games): a double-tapped forward (or the touch stick's
+    // double push) flies fast
+    this.sprinting = !dead && (flying ? k.sprint && !this.sprintHeld : k.sprint) && k.forward && !k.sneak && !this.using && (this.survival.hunger > 6 || flying)
     const sneaking = k.sneak && !flying
     let speed = flying ? (this.sprinting ? FLY_SPRINT : FLY) : sneaking ? SNEAK * (1 + 0.5 * wornLevel(this.inventory.equip, 'hushstep')) : this.sprinting ? SPRINT : WALK
     if (this.using && !flying) speed *= USE_SLOW
@@ -1045,7 +1226,8 @@ export default class Control {
       wx += px * WATER_CURRENT
       wz += pz * WATER_CURRENT
     }
-    const accel = flying ? 10 : this.inWater || this.inLava ? 8 : b.onGround ? 18 : 2.5
+    // flying: fast flight builds up over a moment (a glide, not a jolt); slowing and turning stay quick
+    const accel = flying ? (this.sprinting && wx * wx + wz * wz > b.vx * b.vx + b.vz * b.vz ? 3.5 : 9) : this.inWater || this.inLava ? 8 : b.onGround ? 18 : 2.5
     const a = 1 - Math.exp(-dt * accel)
     // content phase 12: glider wings: jump again while falling to glide (landing or water ends it)
     const wings = this.inventory.equip[1]?.id === 'glider_wings'
@@ -1059,7 +1241,9 @@ export default class Control {
     // vertical (a ladder holds the player: no falling)
     const ladder = !flying && this.onLadder()
     if (flying) {
-      const target = ((k.jump ? 1 : 0) - (k.sneak ? 1 : 0)) * (this.sprinting ? 12 : 7.5)
+      // up: Space (held); down: Shift, the Fly Down key (V) or Sneak
+      const down = k.sneak || k.flyDown || this.sprintHeld
+      const target = ((k.jump ? 1 : 0) - (down ? 1 : 0)) * (this.sprinting ? 12 : 7.5)
       b.vy += (target - b.vy) * (1 - Math.exp(-dt * 10))
     } else if (ladder) {
       // climbing: forward or jump goes up, sneaking holds on, else a slow slide down
@@ -1117,6 +1301,8 @@ export default class Control {
     // on the ground and not jumping or climbing: any rise in this move is a step up
     const grounded = b.onGround && b.vy <= 0
     moveBody(this.terrain, b, dt, sneaking && b.onGround)
+    // flying down onto the ground lands
+    if (flying && b.onGround && b.vy <= 0) this.setFlying(false)
     if (grounded && b.y > y0 + 1e-4 && b.y - y0 <= 0.61) this.stepOffset = Math.max(-1, this.stepOffset - (b.y - y0))
     // footsteps on the block underfoot (quieter when sneaking: none)
     if (b.onGround && !flying && !this.inWater && !sneaking) {
@@ -1261,10 +1447,39 @@ export default class Control {
     if (this.spawnWait) {
       // boot timeline: the player can move (read by the load-time test)
       this.spawnWait = false
+      // on a real block: never in the air (a fall that could kill) or inside the ground
+      this.settle()
       performance.clearMarks('mb:playable')
       performance.mark('mb:playable')
     }
 
+    // sitting on a chair: the body rests on the seat (feet a quarter block below the chair's cell, the eye
+    // 0.87 over the seat); jump or sneak gets up; the chair gone, the player is up too
+    if (this.sitting && SHAPE_KIND[this.terrain.getBlock(this.sitting.x, this.sitting.y, this.sitting.z)] !== KIND_CODE.chair) this.standUp()
+    if (this.sitting) {
+      const b = this.body
+      const s = this.sitting
+      b.x = s.x + 0.5
+      b.y = s.y - 0.25
+      b.z = s.z + 0.5
+      b.vx = b.vy = b.vz = 0
+      b.onGround = true
+      this.fallStart = b.y
+      this.stepOffset = 0
+      this.syncCamera()
+      if (this.keys.jump || this.keys.sneak) {
+        this.keys.jump = this.keys.sneak = false
+        this.standUp()
+      }
+      this.updateTarget()
+      this.updateMining(dt)
+      this.updateUse(dt)
+      this.updateSpeedFov(dt)
+      this.watchBreaks()
+      if (this.attackCd > 0) this.attackCd -= dt
+      this.survival.tick(dt)
+      return
+    }
     // riding a cart: the body goes with it; forward pushes it the way the player looks, sneak gets off
     if (this.riding) {
       const b = this.body
@@ -1286,6 +1501,7 @@ export default class Control {
       this.updateTarget()
       this.updateMining(dt)
       this.updateUse(dt)
+      this.updateSpeedFov(dt)
       this.watchBreaks()
       if (this.attackCd > 0) this.attackCd -= dt
       this.survival.tick(dt)
@@ -1299,6 +1515,7 @@ export default class Control {
     this.updateTarget()
     this.updateMining(dt)
     this.updateUse(dt)
+    this.updateSpeedFov(dt)
     this.watchBreaks()
     if (this.attackCd > 0) this.attackCd -= dt
     this.updateTurn(dt)

@@ -22,6 +22,7 @@ import {
   type WorldRecord,
   type WorldSummary
 } from './types.ts'
+import { worldModeOf } from './types.ts'
 
 type ChunkDoc = { _id: string; w: string; x: number; z: number; e: Binary }
 type ChestDoc = { _id: string; w: string; k: string; s: unknown[] }
@@ -33,6 +34,7 @@ type WorldDoc = {
   gen?: number
   time?: number
   furnaces?: WorldRecord['furnaces']
+  signs?: WorldRecord['signs']
   mobs?: WorldRecord['mobs']
   updatedAt?: number
   publicName?: string
@@ -41,6 +43,7 @@ type WorldDoc = {
   lastActiveAt?: number
   inviteCode?: string
   private?: boolean
+  mode?: string
   version?: 1 | 2
   leaseOwner?: string
   leaseUntil?: number
@@ -57,7 +60,7 @@ const queueEntryOf = (d: QueueDoc): QueueEntry => ({ worldId: d.w, key: d.k, mem
 /** w / k: world id and player key, so a player's worlds can be listed */
 type PlayerDoc = PlayerRecord & { _id: string; w?: string; k?: string }
 
-const SUMMARY_FIELDS = { _id: 1, seed: 1, publicName: 1, creator: 1, inviteCode: 1, private: 1, lastActiveAt: 1, updatedAt: 1, leaseUntil: 1, online: 1, leaves: 1 } as const
+const SUMMARY_FIELDS = { _id: 1, seed: 1, publicName: 1, creator: 1, inviteCode: 1, private: 1, mode: 1, lastActiveAt: 1, updatedAt: 1, leaseUntil: 1, online: 1, leaves: 1 } as const
 const summaryOf = (d: WorldDoc, now: number): WorldSummary => ({
   worldId: d._id,
   publicName: d.publicName || d._id,
@@ -65,6 +68,7 @@ const summaryOf = (d: WorldDoc, now: number): WorldSummary => ({
   creator: d.creator ?? null,
   inviteCode: d.inviteCode ?? '',
   private: !!d.private,
+  mode: worldModeOf(d.mode),
   lastActiveAt: d.lastActiveAt ?? d.updatedAt ?? 0,
   leaves: d.leaves ?? []
 })
@@ -172,6 +176,7 @@ export class MongoStore implements Store {
       gen: typeof d.gen === 'number' ? d.gen : 1,
       time: d.time ?? 0,
       furnaces: d.furnaces ?? [],
+      signs: d.signs ?? [],
       mobs: d.mobs ?? [],
       updatedAt: d.updatedAt ?? 0,
       version: 2,
@@ -180,7 +185,8 @@ export class MongoStore implements Store {
       createdAt: d.createdAt,
       lastActiveAt: d.lastActiveAt,
       inviteCode: d.inviteCode,
-      private: !!d.private
+      private: !!d.private,
+      mode: worldModeOf(d.mode)
     }
     return rec
   }
@@ -194,6 +200,7 @@ export class MongoStore implements Store {
           gen: rec.gen ?? 1,
           time: rec.time,
           furnaces: rec.furnaces,
+          signs: rec.signs ?? [],
           mobs: rec.mobs ?? [],
           updatedAt: rec.updatedAt,
           version: 2,
@@ -202,7 +209,8 @@ export class MongoStore implements Store {
           createdAt: rec.createdAt,
           lastActiveAt: rec.lastActiveAt,
           inviteCode: rec.inviteCode,
-          private: !!rec.private
+          private: !!rec.private,
+          mode: worldModeOf(rec.mode)
         }
       }
     )

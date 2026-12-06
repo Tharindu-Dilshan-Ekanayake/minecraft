@@ -15,6 +15,8 @@ export default class Survival {
   dead = false
   /** extra health from Absorption (golden hearts): taken first */
   absorb = 0
+  /** a creative world: nothing hurts, hunger never drops (the world sets it) */
+  creative = false
 
   private regenTimer = 0
   private starveTimer = 0
@@ -35,11 +37,12 @@ export default class Survival {
 
   /** Java exhaustion costs */
   exhaust(amount: number) {
+    if (this.creative) return
     this.exhaustion += amount
   }
 
   damage(amount: number) {
-    if (this.dead || amount <= 0) return
+    if (this.dead || amount <= 0 || this.creative) return
     // brief invulnerability like Java's hurt cooldown (0.5 s)
     if (this.hurtTimer > 0) return
     this.hurtTimer = 0.5
@@ -60,6 +63,17 @@ export default class Survival {
   heal(amount: number) {
     if (this.dead) return
     this.health = Math.min(MAX_HEALTH, this.health + amount)
+    this.changed()
+  }
+
+  /** creative on / off: full health and hunger */
+  setCreative(on: boolean) {
+    this.creative = on
+    if (!on) return
+    this.health = MAX_HEALTH
+    this.hunger = MAX_HUNGER
+    this.saturation = 5
+    this.exhaustion = 0
     this.changed()
   }
 

@@ -28,6 +28,7 @@ export type EffectName =
   | 'snort'
   | 'neigh'
   | 'bark'
+  | 'meow'
   | 'growl'
   | 'groan'
   | 'rattle'
@@ -517,6 +518,17 @@ const RECIPES: Record<EffectName, (ctx: BaseAudioContext) => AudioBuffer> = {
       if (k < 0) return 0
       ph += (TWO_PI * (520 - k * 1600)) / ctx.sampleRate
       return (Math.sin(ph) + 0.4 * Math.sin(2 * ph) + (r() - 0.5) * 0.5) * Math.min(1, k / 0.006) * Math.exp(-k * 20)
+    })
+  },
+  // a cat: a nasal "mi-aow", the pitch rising then falling while the vowel opens and closes
+  meow: ctx => {
+    let ph = 0
+    return make(ctx, 0.5, 0.45, 941, t => {
+      const k = t / 0.5
+      ph += (TWO_PI * (560 + 340 * Math.sin(Math.PI * Math.min(1, k * 1.3)) - 120 * k)) / ctx.sampleRate
+      const open = Math.sin(Math.PI * k)
+      const env = Math.min(1, t / 0.03) * Math.min(1, (0.5 - t) / 0.12)
+      return (0.6 * Math.sin(ph) + 0.5 * open * Math.sin(2 * ph) + 0.35 * open * Math.sin(3 * ph) + 0.15 * Math.sin(5 * ph)) * env
     })
   },
   // an angry wolf: a low rough growl

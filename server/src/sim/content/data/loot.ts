@@ -76,6 +76,7 @@ export const LOOT: LootTable[] = [
   { id: 'mobs/chicken', entries: [{ item: 'raw_chicken' }, { item: 'feather', min: 0, max: 2 }] },
   { id: 'mobs/deer', entries: [{ item: 'venison', min: 1, max: 3 }, { item: 'leather', min: 0, max: 1 }] },
   { id: 'mobs/wolf', entries: [{ item: 'bone', min: 0, max: 1, chance: 0.2 }] },
+  { id: 'mobs/cat', entries: [{ item: 'string', min: 0, max: 2 }] },
   { id: 'mobs/horse', entries: [{ item: 'leather', min: 0, max: 2 }] },
   { id: 'mobs/spider', entries: [{ item: 'string', min: 0, max: 2 }, { item: 'spider_eye', chance: 0.33 }] },
   { id: 'mobs/gloop', entries: [{ item: 'gel', min: 0, max: 1, chance: 0.5 }] },

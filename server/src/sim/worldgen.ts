@@ -1033,7 +1033,7 @@ const treesAround = (seed: number, x: number, z: number, r: number) => {
 }
 
 /** a dry, open, green spot at (x, z) or null; `woods`: in thick green woodland with trees all round */
-const spawnSpot = (seed: number, x: number, z: number, gen: number, woods: boolean) => {
+export const spawnSpot = (seed: number, x: number, z: number, gen: number, woods: boolean) => {
   const b = biomeAt(seed, x, z, gen)
   if (woods ? !WOODLAND.has(b) : !GREEN.has(b)) return null
   const h = terrainHeight(seed, x, z)

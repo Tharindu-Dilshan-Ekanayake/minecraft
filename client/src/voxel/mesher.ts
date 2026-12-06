@@ -644,6 +644,12 @@ const emitCube = (id: number, ri: number, lx: number, y: number, lz: number, cel
     if (cull && n === id) continue
     if (far) flatCorners(f, ri, cells)
     else sampleCorners(f, ri, cells, true)
+    // a block giving the strongest light (lamps, glimmer lamps, jack o'lanterns) glows: its own faces at
+    // full block light, no corner shading (furnaces, 13, keep the light around them)
+    if (LIGHT_EMIT[id] >= 15) for (let k = 0; k < 4; k++) {
+      vBlk[k] = 255
+      occ[k] = 0
+    }
     const tint = tintFor(id, f, lx, lz, tintTmp)
     // even light and AO on all four corners: merged later (greedy); otherwise drawn now
     if (occ[0] === occ[1] && occ[0] === occ[2] && occ[0] === occ[3] && vSky[0] === vSky[1] && vSky[0] === vSky[2] && vSky[0] === vSky[3] && vBlk[0] === vBlk[1] && vBlk[0] === vBlk[2] && vBlk[0] === vBlk[3]) {

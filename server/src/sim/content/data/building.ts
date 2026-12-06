@@ -27,7 +27,16 @@ export const STONE_FAMILIES: StoneFamily[] = [
   { slot: 18, base: 'mud_bricks', prefix: 'mud_brick', stairs: true, slab: true, wall: true },
   { slot: 19, base: 'quartz_block', prefix: 'quartz', stairs: true, slab: true, wall: false },
   // content phase 9
-  { slot: 20, base: 'cinder_bricks', prefix: 'cinder_brick', stairs: true, slab: true, wall: true }
+  { slot: 20, base: 'cinder_bricks', prefix: 'cinder_brick', stairs: true, slab: true, wall: true },
+  // decoration (2026-12): modern building (the base blocks sit at offset 12 of their own slot: data/decor.ts)
+  { slot: 21, base: 'white_plaster', prefix: 'white_plaster', stairs: true, slab: true, wall: false },
+  { slot: 22, base: 'concrete_panels', prefix: 'concrete_panel', stairs: true, slab: true, wall: false },
+  { slot: 23, base: 'dark_metal_panels', prefix: 'dark_metal', stairs: true, slab: true, wall: false },
+  { slot: 24, base: 'wood_slats', prefix: 'wood_slat', stairs: true, slab: true, wall: false },
+  { slot: 25, base: 'marble_tiles', prefix: 'marble_tile', stairs: true, slab: true, wall: false },
+  { slot: 26, base: 'terrazzo', prefix: 'terrazzo', stairs: true, slab: true, wall: false },
+  { slot: 27, base: 'slate_tiles', prefix: 'slate_tile', stairs: true, slab: true, wall: false },
+  { slot: 28, base: 'travertine', prefix: 'travertine', stairs: true, slab: true, wall: false }
 ]
 
 /** the 16 colours: dye sources come from flowers, minerals and mixing (recipes in building-templates.ts) */

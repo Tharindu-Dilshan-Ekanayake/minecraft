@@ -8,13 +8,13 @@ import {
 import { sanitizeEquipped, sanitizeProportions } from '../bloxity/equipped.ts'
 import { VoxelWorld, chunkKey, chunkOf, packChunkSet } from '../sim/voxel.ts'
 import { GameSession } from '../sim/session.ts'
-import { GEN_LATEST, findWorldSpawn } from '../sim/worldgen.ts'
+import { GEN_LATEST, findWorldSpawn, spawnSpot } from '../sim/worldgen.ts'
 import Inventory, { applyInvOp, type InvOp } from '../sim/inventory.ts'
 import { ACT_MASK, CHUNK, EYE_HEIGHT, HEIGHT } from '../sim/constants.ts'
 import { mobFlags, mobVariant, type SimPlayer } from '../sim/mobs.ts'
 import type { FurnaceData, FurnaceSlot } from '../sim/furnace.ts'
 import { cleanWaypoints, type Waypoint } from '../sim/waypoints.ts'
-import { DEFAULT_WORLD, getStore, newInviteCode, WORLD_ID_RE, type ChestRecord, type ChunkEdits, type PlayerRecord, type Store, type WorldRecord } from '../persist/index.ts'
+import { DEFAULT_WORLD, getStore, newInviteCode, worldModeOf, WORLD_ID_RE, type ChestRecord, type ChunkEdits, type PlayerRecord, type Store, type WorldRecord } from '../persist/index.ts'
 import { StateView } from '@colyseus/schema'
 import type { ChestView } from '../sim/session.ts'
 import { isDaytime } from '../sim/time.ts'
@@ -22,6 +22,7 @@ import { hostname } from 'node:os'
 import { ACTIVE_MS, AFK_MS, MAX_ONLINE, isMember, mayTakeSeat } from './seats.ts'
 import { roomStats, statsEnabled, type RoomStats } from '../api/stats.ts'
 import { ChatLimiter, cleanChat, type ChatLine } from '../sim/chat.ts'
+import { packSign } from '../sim/signs.ts'
 
 /** tick times kept for load tests (GET /api/stats): the last TICK_RING ticks */
 const TICK_RING = 1200
@@ -70,6 +71,7 @@ type PlaceMessage = { seq?: number; x: number; y: number; z: number; id: number 
 type AvatarMessage = { equipped?: unknown; proportions?: unknown }
 type EmoteMessage = { id?: string }
 type AttackMessage = { seq?: number; mobId?: number; crit?: boolean }
+type AttackPlayerMessage = { seq?: number; target?: string; crit?: boolean }
 type TradeMessage = { seq?: number; mobId?: number; index?: number }
 type RideMessage = { push?: unknown }
 /** a bow shot: the look direction and how far the bow was drawn (0..1) */
@@ -105,6 +107,8 @@ export type JoinOptions = {
   publicName?: string
   /** a new world is a private server (with createWorld) */
   privateWorld?: boolean
+  /** a new world's game mode (with createWorld): 'creative', else survival */
+  mode?: string
   /** secret part of the creator's invite code ("W05-7KQ" -> "7KQ"); a wrong one is refused, a right one makes a member */
   invite?: string
   /** a visit while waiting for another world: the world played last stays the same */
@@ -150,9 +154,29 @@ type PlayerData = {
   afkWarned: boolean
   /** the inventory's seenVersion last sent to the browser (Recipe Book unlocks) */
   seenSent: number
+  /** survival: where this player (re)starts without a bed (picked apart from the others), else the world spawn */
+  spawn?: { x: number; y: number; z: number } | null
+  /** just (re)spawned: other players' blows do nothing until then (ms; hitting someone ends it) */
+  protectUntil?: number
+  /** the last player who hit them and when (ms): named if they die soon after */
+  lastHit?: { name: string; at: number } | null
 }
 
+/** survival spawns: a spot this far from the world spawn (blocks, picked at random), as far from everyone
+ *  else alive as it can find (at least SPAWN_APART when it can, in SPAWN_TRIES tries) */
+const SPAWN_MIN = 24
+const SPAWN_SPREAD = 220
+const SPAWN_APART = 64
+const SPAWN_TRIES = 60
+/** after a (re)spawn other players cannot hurt you for this long (ms) */
+const SPAWN_GUARD_MS = 4000
+/** a death this soon after another player's blow names them (ms) */
+const KILL_CREDIT_MS = 10000
+
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+const isInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && Math.abs(v) < 1e7
+/** how far from a player's eye a sign they write on may be (blocks) */
+const SIGN_REACH = 8
 const cleanBed = (v: unknown): PlayerData['bed'] => {
   const b = v as { x?: unknown; y?: unknown; z?: unknown } | null
   return b && Number.isInteger(b.x) && Number.isInteger(b.y) && Number.isInteger(b.z) ? { x: b.x as number, y: b.y as number, z: b.z as number } : null
@@ -223,7 +247,11 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
   /** the player whose own chest action is being applied (they get it with their ack) */
   private chestActor = ''
   /** the world's lasting details (saved with it) */
-  private meta: Pick<WorldRecord, 'publicName' | 'creator' | 'createdAt' | 'lastActiveAt' | 'inviteCode' | 'private'> = {}
+  private meta: Pick<WorldRecord, 'publicName' | 'creator' | 'createdAt' | 'lastActiveAt' | 'inviteCode' | 'private' | 'mode'> = {}
+  /** a creative world: nothing runs out or wears, no drops, monsters leave players alone */
+  private get creative() {
+    return this.meta.mode === 'creative'
+  }
   /** the session that made this world (its first join): it is let into its own private server and told the address */
   private creatorSession = ''
   /** this room made the world: its first player with an account becomes the creator */
@@ -273,7 +301,7 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
   private simPlayer(client: Client): SimPlayer | null {
     const p = this.state.players.get(client.sessionId)
     const pd = this.players.get(client.sessionId)
-    return p ? { id: client.sessionId, x: p.x, y: p.y, z: p.z, dead: p.dead, ry: p.ry, key: pd?.key ?? undefined, held: pd?.inv.held?.id } : null
+    return p ? { id: client.sessionId, x: p.x, y: p.y, z: p.z, dead: p.dead, ry: p.ry, key: pd?.key ?? undefined, held: pd?.inv.held?.id, creative: this.creative } : null
   }
 
   /** tell one client the real block (their optimistic edit was refused) */
@@ -359,8 +387,40 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
     this.broadcast('sleepers', { n, total: this.clients.length })
   }
 
+  /**
+   * Survival: where a player (re)starts without a bed: open green land SPAWN_MIN..SPAWN_SPREAD blocks
+   * from the world spawn, as far from everyone else alive as it can find (it stops looking once a spot
+   * is SPAWN_APART clear), so players start apart, never next to one another. Creative: the world spawn.
+   * The browser then puts the player on the real ground there (control: settle).
+   */
+  private pickSpawn(selfId: string) {
+    if (this.creative) return this.spawn
+    const others: { x: number; z: number }[] = []
+    this.state.players.forEach((q, id) => {
+      if (id !== selfId && !q.dead) others.push({ x: q.x, z: q.z })
+    })
+    let best = this.spawn
+    let bestGap = -1
+    for (let i = 0; i < SPAWN_TRIES; i++) {
+      const a = Math.random() * Math.PI * 2
+      const r = SPAWN_MIN + Math.random() * (SPAWN_SPREAD - SPAWN_MIN)
+      const spot = spawnSpot(this.state.seed, Math.round(this.spawn.x + Math.cos(a) * r), Math.round(this.spawn.z + Math.sin(a) * r), this.state.gen, false)
+      if (!spot) continue
+      let gap = Infinity
+      for (const o of others) gap = Math.min(gap, Math.hypot(o.x - spot.x, o.z - spot.z))
+      if (gap > bestGap) {
+        best = spot
+        bestGap = gap
+      }
+      if (gap >= SPAWN_APART) break
+    }
+    return best
+  }
+
   /** world chat: how fast each player may talk */
   private chatLimit = new ChatLimiter()
+  /** each player's last sign written (ms) */
+  private signAt = new Map<string, number>()
 
   messages = {
     // world chat (T): cleaned, rate limited, passed to everyone in this world (nothing is kept)
@@ -375,6 +435,18 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
         return
       }
       this.broadcast('chat', { from: client.sessionId, name: p.displayName || p.username || 'Player', text } satisfies ChatLine)
+    },
+
+    // writing on a sign within reach (a few times a second at most)
+    sign: (client: Client, msg: { x?: unknown; y?: unknown; z?: unknown; lines?: unknown }) => {
+      const p = this.state.players.get(client.sessionId)
+      if (!p || p.dead || !msg || !isInt(msg.x) || !isInt(msg.y) || !isInt(msg.z)) return
+      if ((msg.x + 0.5 - p.x) ** 2 + (msg.y + 0.5 - p.y) ** 2 + (msg.z + 0.5 - p.z) ** 2 > SIGN_REACH * SIGN_REACH) return
+      const now = Date.now()
+      if (now - (this.signAt.get(client.sessionId) ?? 0) < 250) return
+      this.signAt.set(client.sessionId, now)
+      this.active(client)
+      this.session.writeSign(msg.x, msg.y, msg.z, msg.lines)
     },
 
     move: (client: Client, msg: MoveMessage) => {
@@ -400,7 +472,7 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
       if (!p || !pd) return
       client.send('welcome', {
         pos: { x: p.x, y: p.y - EYE_HEIGHT, z: p.z },
-        spawn: this.spawn,
+        spawn: pd.spawn ?? this.spawn,
         survival: pd.survival,
         persistent: !!pd.key && this.persistent,
         world: this.worldId,
@@ -448,8 +520,8 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
       pd.chunkTokens -= n
       const pcx = Math.floor(p.x / CHUNK)
       const pcz = Math.floor(p.z / CHUNK)
-      const scx = Math.floor(this.spawn.x / CHUNK)
-      const scz = Math.floor(this.spawn.z / CHUNK)
+      const scx = Math.floor((pd.spawn ?? this.spawn).x / CHUNK)
+      const scz = Math.floor((pd.spawn ?? this.spawn).z / CHUNK)
       const parts: ChunkEdits[] = []
       for (let i = 0; i < n; i++) {
         const cx = flat[i * 2]
@@ -457,7 +529,7 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
         if (!Number.isInteger(cx) || !Number.isInteger(cz)) continue
         const x = cx as number
         const z = cz as number
-        // near the player, or near spawn (a respawn asks before its first position update)
+        // near the player, or near their spawn (a respawn asks before its first position update)
         const near =
           Math.max(Math.abs(x - pcx), Math.abs(z - pcz)) <= CHUNK_REQUEST_RANGE ||
           Math.max(Math.abs(x - scx), Math.abs(z - scz)) <= CHUNK_REQUEST_RANGE
@@ -584,6 +656,19 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
       this.ack(client, pd, msg.seq)
     },
 
+    // survival: a blow on another player (the server checks reach, the swing's charge and the spawn guard)
+    attack_player: (client: Client, msg: AttackPlayerMessage) => {
+      this.active(client)
+      const p = this.simPlayer(client)
+      const pd = this.players.get(client.sessionId)
+      if (!p || !pd || !msg || typeof msg.target !== 'string') return
+      // striking ends your own spawn guard
+      pd.protectUntil = 0
+      // (the session checks reach, the swing and the spawn guard; a hit names the striker: onPvpHit)
+      if (!this.creative && this.state.players.has(msg.target)) this.session.attackPlayer(p, msg.target, pd.inv, msg.crit === true)
+      this.ack(client, pd, msg.seq)
+    },
+
     attack: (client: Client, msg: AttackMessage) => {
       this.active(client)
       const p = this.simPlayer(client)
@@ -693,7 +778,20 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
       const pd = this.players.get(client.sessionId)
       if (!p || !pd || !msg) return
       const dead = !!msg.dead
-      if (dead && !p.dead) this.session.playerDied({ id: client.sessionId, x: p.x, y: p.y, z: p.z, dead: false }, pd.inv)
+      // (creative: nobody dies; a stray message drops nothing)
+      if (dead && !p.dead && !this.creative) {
+        this.session.playerDied({ id: client.sessionId, x: p.x, y: p.y, z: p.z, dead: false }, pd.inv)
+        // killed by another player (hit in the last seconds): everyone hears who did it
+        const hit = pd.lastHit
+        if (hit && Date.now() - hit.at < KILL_CREDIT_MS)
+          this.broadcast('chat', { from: '', name: '', text: `${(p.displayName || p.username || '').trim() || 'A player'} was slain by ${hit.name}` } satisfies ChatLine)
+        pd.lastHit = null
+        // where they come back (without a bed): a new spot, away from everyone else
+        pd.spawn = this.pickSpawn(client.sessionId)
+        client.send('spawn', pd.spawn)
+      }
+      // back from the dead: a few seconds nobody can hurt them
+      if (!dead && p.dead) pd.protectUntil = Date.now() + SPAWN_GUARD_MS
       p.dead = dead
       this.ack(client, pd, msg.seq)
     },
@@ -756,6 +854,7 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
     let chunks: ChunkEdits[] = []
     let chests: ChestRecord[] = []
     let furnaces: [string, FurnaceData][] = []
+    let signs: unknown = null
     let savedMobs: unknown = null
     const wanted = typeof options.worldId === 'string' && WORLD_ID_RE.test(options.worldId) ? options.worldId : null
     if (typeof options.worldId === 'string' && !wanted) throw new WorldUnavailable('no such world')
@@ -800,10 +899,11 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
         gen = rec.gen ?? 1
         time = rec.time
         furnaces = rec.furnaces
+        signs = rec.signs ?? null
         savedMobs = rec.mobs ?? null
         chunks = await this.store.loadChunks(id)
         chests = await this.store.loadChests(id)
-        this.meta = { publicName: rec.publicName || id, creator: rec.creator ?? null, createdAt: rec.createdAt ?? rec.updatedAt, lastActiveAt: rec.lastActiveAt ?? rec.updatedAt, inviteCode: rec.inviteCode, private: !!rec.private }
+        this.meta = { publicName: rec.publicName || id, creator: rec.creator ?? null, createdAt: rec.createdAt ?? rec.updatedAt, lastActiveAt: rec.lastActiveAt ?? rec.updatedAt, inviteCode: rec.inviteCode, private: !!rec.private, mode: worldModeOf(rec.mode) }
         // worlds made before invite codes get theirs now
         if (!this.meta.inviteCode) {
           this.meta.inviteCode = newInviteCode()
@@ -812,7 +912,7 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
       } else {
         // a brand-new world: saved straight away
         const name = typeof options.publicName === 'string' ? options.publicName.replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 32) : ''
-        this.meta = { publicName: name || id, creator: null, createdAt: Date.now(), lastActiveAt: Date.now(), inviteCode: newInviteCode(), private: !!options.createWorld && !!options.privateWorld }
+        this.meta = { publicName: name || id, creator: null, createdAt: Date.now(), lastActiveAt: Date.now(), inviteCode: newInviteCode(), private: !!options.createWorld && !!options.privateWorld, mode: worldModeOf(options.createWorld ? options.mode : undefined) }
         // a world made with Create World gets its first player as creator; the default world is the server's
         this.creating = !!options.createWorld
         this.worldDirty = true
@@ -827,6 +927,7 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
 
     this.state.seed = seed
     this.state.gen = gen
+    this.state.mode = this.creative ? 1 : 0
     this.world = new VoxelWorld(seed, { generate: true, maxChunks: 1024, gen: { version: gen } })
     for (const c of chunks) this.world.setChunkEdits(c.cx, c.cz, c.packed)
     // edits reach players as 'block' messages (session onBlock) and as chunk replies, not as room state
@@ -849,6 +950,15 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
             pd.saveDirty = true
           }
           this.clients.find(c => c.sessionId === playerId)?.send('hurt', { amount, x, z, blocked: !!blocked })
+        },
+        // a player's blow or arrow hurt another: named if they die soon; landing a hit ends the striker's spawn guard
+        onPvpHit: (attackerId, targetId) => {
+          const tpd = this.players.get(targetId)
+          const apd = this.players.get(attackerId)
+          if (apd) apd.protectUntil = 0
+          if (!tpd) return
+          const me = this.state.players.get(attackerId)
+          tpd.lastHit = { name: (me?.displayName || me?.username || '').trim() || 'a player', at: Date.now() }
         },
         onPickup: (playerId, item, count) => {
           const pd = this.players.get(playerId)
@@ -909,6 +1019,9 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
       playerId => this.players.get(playerId)?.inv ?? null
     )
     if (time !== null) this.session.time = time
+    this.session.creative = this.creative
+    // the spawn guard: a player who just (re)spawned cannot be hurt by other players for a moment
+    this.session.canBeHit = id => Date.now() >= (this.players.get(id)?.protectUntil ?? 0)
     if (chests.length) this.session.chests.load(chests.map(c => [c.key, c.slots]))
     this.session.resumeBrewing()
     // planted crops keep growing after a restart
@@ -918,6 +1031,14 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
     if (furnaces.length) {
       this.session.furnaces.load(furnaces)
       for (const [key, data] of this.session.furnaces.furnaces) this.mirrorFurnace(key, data)
+    }
+    // signs: in the room state for everyone; a change is saved with the world record
+    if (signs) this.session.signs.load(signs)
+    for (const [key, lines] of this.session.signs.signs) this.state.signs.set(key, packSign(lines))
+    this.session.signs.onChange = (key, lines) => {
+      if (lines) this.state.signs.set(key, packSign(lines))
+      else this.state.signs.delete(key)
+      this.worldDirty = true
     }
     this.state.time = this.session.time
     // the world id in the listing: joinOrCreate({ worldId }) finds this room (filterBy), Browse lists it
@@ -983,6 +1104,7 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
           gen: this.state.gen || 1,
           time: this.session.time,
           furnaces: this.session.furnaces.toJSON(),
+          signs: this.session.signs.toJSON(),
           mobs: this.session.sim.toJSON(),
           updatedAt: Date.now(),
           version: 2,
@@ -1112,7 +1234,7 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
       // key: owners of tamed wolves (guests: their session); held: animals follow their food
       // hidden: invisible players go unnoticed by monsters
       const hidden = !!pd && (pd.inv.effects.invisibility?.t ?? 0) > this.session.time
-      this.simPlayers.push({ id, x: p.x, y: p.y, z: p.z, dead: p.dead, ry: p.ry, key: pd?.key ?? undefined, held: pd?.inv.held?.id, hidden, push: pd?.push })
+      this.simPlayers.push({ id, x: p.x, y: p.y, z: p.z, dead: p.dead, ry: p.ry, key: pd?.key ?? undefined, held: pd?.inv.held?.id, hidden, push: pd?.push, creative: this.creative })
     })
     this.session.tick(dt, this.simPlayers)
     this.tickSleep(dt)
@@ -1381,6 +1503,7 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
     if (!pd) {
       const inv = new Inventory()
       if (rec) inv.load(rec.inventory)
+      inv.infinite = this.creative
       pd = {
         key,
         inv,
@@ -1414,7 +1537,13 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
     }
 
     const p = new PlayerState()
-    const pos = livePos ?? (rec?.pos && rec.pos.y > 0 && rec.pos.y < HEIGHT ? { x: rec.pos.x, y: rec.pos.y + EYE_HEIGHT, z: rec.pos.z } : null)
+    let pos = livePos ?? (rec?.pos && rec.pos.y > 0 && rec.pos.y < HEIGHT ? { x: rec.pos.x, y: rec.pos.y + EYE_HEIGHT, z: rec.pos.z } : null)
+    // survival, first time here: a spot of their own, away from the players already in
+    if (!pos && !this.creative) {
+      pd.spawn = this.pickSpawn(client.sessionId)
+      pos = { x: pd.spawn.x, y: pd.spawn.y + EYE_HEIGHT, z: pd.spawn.z }
+    }
+    if (!livePos) pd.protectUntil = Date.now() + SPAWN_GUARD_MS
     p.x = pos?.x ?? this.spawn.x
     p.y = pos?.y ?? this.spawn.y + EYE_HEIGHT
     p.z = pos?.z ?? this.spawn.z

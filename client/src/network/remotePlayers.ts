@@ -48,6 +48,9 @@ const headMaterial = new THREE.MeshLambertMaterial({ color: 0xe0b48a })
 const dummy = new THREE.Object3D()
 const hidden = new THREE.Matrix4().makeScale(0, 0, 0)
 const ndc = new THREE.Vector3()
+// scratch for picking a player under the crosshair
+const pickBox = new THREE.Box3()
+const pickHit = new THREE.Vector3()
 /** where a player is drawn this frame (reused) */
 const drawn: Pose = { x: 0, y: 0, z: 0, ry: 0 }
 
@@ -379,6 +382,28 @@ export default class RemotePlayers {
     const s = this.tracked.get(sessionId)
     if (!s) return
     boxity.attachBubble(THREE, s.root, { userId: '', username: name, text, isGif: false, at: Date.now(), isLocalPlayer: false })
+  }
+
+  /** how far along the ray the last pick hit (blocks) */
+  pickedDistance = Infinity
+
+  /** the player whose body (a box round where they are drawn) the ray hits first within maxDistance; null none */
+  pick(ray: THREE.Ray, maxDistance: number): string | null {
+    let best: string | null = null
+    let bestD = maxDistance
+    for (const [id, s] of this.tracked) {
+      const feet = s.y - EYE_HEIGHT
+      pickBox.min.set(s.x - 0.4, feet, s.z - 0.4)
+      pickBox.max.set(s.x + 0.4, feet + 1.9, s.z + 0.4)
+      if (!ray.intersectBox(pickBox, pickHit)) continue
+      const d = pickHit.distanceTo(ray.origin)
+      if (d < bestD) {
+        bestD = d
+        best = id
+      }
+    }
+    this.pickedDistance = best ? bestD : Infinity
+    return best
   }
 
   private remove(id: string, s: Tracked) {

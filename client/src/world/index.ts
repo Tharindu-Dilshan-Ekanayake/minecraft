@@ -18,23 +18,26 @@ import { GameSession, removalResult, type SessionWorld } from '../../../server/s
 import { FLAG_BABY, FLAG_SHEARED, FLAG_TAMED, MOB_DEFS, mobFlags, mobVariant, type RaidInfo, type SimPlayer } from '../../../server/src/sim/mobs.ts'
 import type { TradeView } from '../../../server/src/sim/session.ts'
 import type { FurnaceData, FurnaceSlot, Stack } from '../../../server/src/sim/furnace.ts'
-import { B, SOLID } from '../../../server/src/sim/blocks.ts'
+import { B, LIGHT_EMIT, SOLID } from '../../../server/src/sim/blocks.ts'
 import { FOOD } from '../../../server/src/sim/items.ts'
 import { countShelves } from '../../../server/src/sim/enchant.ts'
 import { XP_ORB } from '../../../server/src/sim/xp.ts'
 import { ITEM_REGISTRY } from '../../../server/src/sim/content/index.ts'
 import { alembicAccepts, isAlembic } from '../../../server/src/sim/brewing.ts'
-import { VoxelWorld } from '../../../server/src/sim/voxel.ts'
+import { VoxelWorld, editKey } from '../../../server/src/sim/voxel.ts'
 import LocalEffects from '../effects'
+import SignText from '../voxel/signText'
+import { packSign, unpackSign } from '../../../server/src/sim/signs.ts'
 import Inventory, { applyInvOp, consumeForPlace, eatHeld, wearForAttack, wearForBreak, type InvOp, type Slots } from '../inventory'
 import { cleanSlots } from '../../../server/src/sim/chests.ts'
 import type { ChestView, SleepCheck } from '../../../server/src/sim/session.ts'
 import { STRIP, bedPartner, isBed, isBedHead, useAction, bucketUse, POTTED, POT_PLANT } from '../../../server/src/sim/blocks.ts'
-import { swapHeld } from '../inventory'
+import { swapHeld, pickItemFor, HOTBAR_SIZE } from '../inventory'
 
 const LOCAL_ID = 'local'
 // scratch
 const lookDir = new THREE.Vector3()
+const tmpV = new THREE.Vector3()
 const SIM_STEP = 0.1
 const STATS_EVERY = 5
 
@@ -47,7 +50,7 @@ export type FurnaceView = {
   cook: number
 }
 
-export type SaveData = { time: number; furnaces: unknown; chests?: unknown; mobs?: unknown }
+export type SaveData = { time: number; furnaces: unknown; chests?: unknown; mobs?: unknown; signs?: unknown }
 export type FurnaceOp = 'click' | 'right' | 'insert' | 'take'
 
 export default class GameWorld {
@@ -58,6 +61,22 @@ export default class GameWorld {
     this.network = network
     this.renderer = new MobRenderer(scene, camera)
     this.renderer.openSky = (x, y, z) => terrain.world.topY(Math.floor(x), Math.floor(z)) < y
+    this.renderer.underRock = (x, y, z) => Math.min(1, Math.max(0, (terrain.world.topY(Math.floor(x), Math.floor(z)) - y - 3) / 10))
+    // a mob in a cave: the light of the brightest lamp within 4 blocks (torches, lanterns, lava...), less the way to it
+    this.renderer.lampAt = (x, y, z) => {
+      const fx = Math.floor(x)
+      const fy = Math.floor(y)
+      const fz = Math.floor(z)
+      let best = 0
+      for (let dy = -4; dy <= 4; dy++)
+        for (let dz = -4; dz <= 4; dz++)
+          for (let dx = -4; dx <= 4; dx++) {
+            const e = LIGHT_EMIT[terrain.getBlock(fx + dx, fy + dy, fz + dz)]
+            if (e) best = Math.max(best, e - Math.abs(dx) - Math.abs(dy) - Math.abs(dz))
+          }
+      return best
+    }
+    this.signs = new SignText(scene, (x, y, z) => terrain.getBlock(x, y, z), this.renderer.openSky)
     // items picked up (multiplayer: the server says so) pop
     network.onPickup = item => this.pickupSound(item)
     // content phase 9: status effects at work on the local player
@@ -151,10 +170,22 @@ export default class GameWorld {
     network.onSleepers = (n, total) => this.onSleepers?.(n, total)
     network.onMorning = () => this.onMorning?.()
 
-    // attacks: mob under the crosshair within reach
+    // attacks: mob under the crosshair within reach (survival multiplayer: or another player, whichever is nearer)
     control.onAttack = (raycaster, maxDistance, crit, assist) => {
       // touch: a monster close to the crosshair counts as aimed at (aiming by dragging is hard)
       const id = this.renderer.pick(raycaster, maxDistance) ?? (assist ? this.assistTarget(raycaster.ray, maxDistance) : null)
+      const rp = this.network.remotePlayers
+      const player = this.online && !this.creative ? rp.pick(raycaster.ray, maxDistance) : null
+      if (player) {
+        const m = id ? this.renderer.smoothed.get(id) : undefined
+        const mobD = m ? raycaster.ray.origin.distanceTo(tmpV.set(m.x, m.y + 0.8, m.z)) : Infinity
+        if (rp.pickedDistance <= mobD) {
+          this.predict(inv => wearForAttack(inv), seq => this.network.sendAttackPlayer(seq, player, crit))
+          const s = rp.tracked.get(player)
+          if (s) this.onHitMob?.(s.x, s.y - 0.6, s.z, crit)
+          return true
+        }
+      }
       if (!id) return false
       this.attack(id, crit)
       const m = this.renderer.smoothed.get(id)
@@ -181,6 +212,7 @@ export default class GameWorld {
     // food put on a campfire (it cooks there and pops out)
     control.onCampfire = (x, y, z) => void this.furnace(`${x},${y},${z}`, 'insert', null, this.inventory.selected)
     control.onBreak = (x, y, z, id) => this.breakBlock(x, y, z, id)
+    control.onPickBlock = id => this.pickBlock(id)
     control.onPlace = (x, y, z, id) => this.placeBlock(x, y, z, id)
     control.onEat = () => this.eat()
     control.onThrow = (dx, dy, dz) => this.throwPotion(dx, dy, dz)
@@ -379,13 +411,52 @@ export default class GameWorld {
     if (saved?.chests) this.session.chests.load(saved.chests)
     this.session.resumeBrewing()
     if (saved?.mobs) this.session.sim.load(saved.mobs)
+    // signs: their writing drawn; a change shows at once
+    this.signs.clear()
+    this.session.signs.load(saved?.signs)
+    for (const [key, lines] of this.session.signs.signs) this.signs.set(key, lines)
+    this.session.signs.onChange = (key, lines) => this.signs.set(key, lines)
     // crops planted in this world keep growing
     this.session.loadCrops(this.terrain.world.chunkEdits)
     this.accumulator = 0
     this.paused = false
   }
 
+  /**
+   * The world's game mode (single player): creative = nothing is used up or wears, broken blocks drop
+   * nothing, no damage or hunger, monsters leave the player alone. Off again when a world stops.
+   */
+  setCreative(on: boolean) {
+    this.creative = on
+    if (this.session) this.session.creative = on
+    this.inventory.infinite = on
+    this.control.survival.setCreative(on)
+    if (!on) this.control.setFlying(false)
+    this.localPlayer.creative = on
+    document.body.classList.toggle('creative', on)
+  }
+  creative = false
+
+  /** creative pick block: the block's item selected in the hotbar (into a free slot, else the held one) */
+  pickBlock(blockId: number) {
+    if (!this.creative) return
+    const item = pickItemFor(blockId)
+    if (!item) return
+    const slots = this.inventory.slots
+    let empty = -1
+    for (let i = 0; i < HOTBAR_SIZE; i++) {
+      if (slots[i]?.id === item) {
+        this.invOp({ op: 'select', i })
+        return
+      }
+      if (empty < 0 && !slots[i]) empty = i
+    }
+    this.invOp({ op: 'creative', id: item, slot: empty >= 0 ? empty : this.inventory.selected })
+  }
+
   stop() {
+    if (this.creative) this.setCreative(false)
+    this.signs.clear()
     this.session = null
     this.chest = null
     this.wake()
@@ -397,7 +468,41 @@ export default class GameWorld {
 
   /** what single player saves besides blocks, position and inventory */
   saveData(): SaveData {
-    return { time: this.session?.time ?? 0, furnaces: this.session?.furnaces.toJSON() ?? [], chests: this.session?.chests.toJSON() ?? [], mobs: this.session?.sim.toJSON() ?? [] }
+    return {
+      time: this.session?.time ?? 0,
+      furnaces: this.session?.furnaces.toJSON() ?? [],
+      chests: this.session?.chests.toJSON() ?? [],
+      mobs: this.session?.sim.toJSON() ?? [],
+      signs: this.session?.signs.toJSON() ?? []
+    }
+  }
+
+  /** the writing drawn on signs */
+  signs: SignText
+  private signSync = 0
+
+  /** what is written on the sign at (x, y, z) (null: nothing) */
+  signLines(x: number, y: number, z: number) {
+    return this.signs.get(editKey(x, y, z))
+  }
+
+  /** write on the sign at (x, y, z): the server checks it (multiplayer), else the session */
+  writeSign(x: number, y: number, z: number, lines: string[]) {
+    const room = this.network.room
+    if (room) room.send('sign', { x, y, z, lines })
+    else this.session?.writeSign(x, y, z, lines)
+  }
+
+  /** multiplayer: the signs in the room state, twice a second (a few strings; nothing when unchanged) */
+  private syncRoomSigns(signs: { forEach(cb: (v: string, k: string) => void): void; has(k: string): boolean } | undefined, delta: number) {
+    this.signSync += delta
+    if (this.signSync < 0.5 || !signs) return
+    this.signSync = 0
+    signs.forEach((v, k) => {
+      const cur = this.signs.get(k)
+      if (!cur || packSign(cur) !== v) this.signs.set(k, unpackSign(v))
+    })
+    for (const k of this.signs.keys()) if (!signs.has(k)) this.signs.set(k, null)
   }
 
   // ------------------------------------------------------------ actions
@@ -835,6 +940,8 @@ export default class GameWorld {
   // ------------------------------------------------------------ frame
 
   update(delta: number) {
+    const cam = this.camera.position
+    this.signs.update(delta, cam.x, cam.y, cam.z)
     // riding: the body follows the cart as drawn (smoothed)
     if (this.riding !== null) {
       const s = this.renderer.smoothed.get(String(this.riding))
@@ -850,6 +957,7 @@ export default class GameWorld {
         this.network.sendStats(this.control.survival.toJSON())
       }
       this.renderer.hurtRecent = this.hurtNetwork
+      this.syncRoomSigns(room.state.signs, delta)
       this.renderer.update(room.state.mobs ?? null, room.state.items ?? null, delta)
       return
     }

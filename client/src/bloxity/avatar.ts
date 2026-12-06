@@ -21,7 +21,7 @@ import * as SkeletonUtilsModule from 'three/examples/jsm/utils/SkeletonUtils'
 // the r137 typings declare a namespace, the runtime exports `clone` directly
 const skeletonClone = (SkeletonUtilsModule as unknown as { clone(o: THREE.Object3D): THREE.Object3D }).clone
 import { avatarCdn } from './env'
-import { ACT_BOW, ACT_EAT, ACT_GUARD, ACT_MINE, ACT_SPRINT } from '../../../server/src/sim/constants.ts'
+import { ACT_BOW, ACT_EAT, ACT_GUARD, ACT_MINE, ACT_SIT, ACT_SPRINT } from '../../../server/src/sim/constants.ts'
 
 const sdk = () => window.Legion?.SDK ?? null
 
@@ -1124,10 +1124,12 @@ export class RemoteAvatar {
     const lean = 0.45 * st.crouch
     const pitch = Math.max(-1.2, Math.min(1.2, st.pitch))
 
-    this.turn('Spine1', lean, 0)
-    this.turn('Neck1', -pitch - lean, 0)
-    this.turn('LegR1', leg, 0)
-    this.turn('LegL1', -leg, 0)
+    // sitting on a chair: both legs out in front, resting on the seat (the body is lowered by the eye's height)
+    const sit = st.act & ACT_SIT
+    this.turn('Spine1', sit ? 0 : lean, 0)
+    this.turn('Neck1', -pitch - (sit ? 0 : lean), 0)
+    this.turn('LegR1', sit ? -1.45 : leg, 0)
+    this.turn('LegL1', sit ? -1.45 : -leg, 0)
 
     // arms: the walk's counter swing; the right one forwards a little when it holds something
     let rx = -leg * 0.8 + (st.held ? -0.3 : 0)
