@@ -22,6 +22,8 @@ export default class Beams {
     for (let i = 0; i < 8; i++) {
       const m = new THREE.Mesh(geometry, materials[0])
       m.visible = false
+      // its matrix is worked out only while it shows (matrixAutoUpdate follows visible)
+      m.matrixAutoUpdate = false
       m.frustumCulled = false
       m.renderOrder = 2
       scene.add(m)
@@ -48,7 +50,7 @@ export default class Beams {
     for (let i = 0; i < this.pool.length; i++) {
       const mesh = this.pool[i]
       const b = i < max ? this.found[i] : undefined
-      mesh.visible = !!b
+      mesh.visible = mesh.matrixAutoUpdate = !!b
       if (!b) continue
       mesh.position.set(b[0] + 0.5, b[1] + 1, b[2] + 0.5)
       mesh.scale.set(1, HEIGHT - b[1] - 1, 1)

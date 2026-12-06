@@ -1,10 +1,12 @@
+// first: the stand-ins older browsers need (before any other module runs)
+import './polyfills'
 import { boxity } from './bloxity'
-import { bootDone, bootStep } from './boot'
+import { bootDone, bootFail, bootStep } from './boot'
 import Core from './core'
 import Control from './control'
 import Player from './player'
 import VoxelTerrain from './voxel'
-import { blockIcon } from './voxel/atlas'
+import { blockIcon, paintAtlas, paintAtlasIdle } from './voxel/atlas'
 import { setWaterView, warmTerrain } from './voxel/material'
 import { addHeldLight, beginHeldLights, endHeldLights, heldGlow } from './voxel/heldLight'
 import Sky from './sky'
@@ -36,9 +38,9 @@ import { frameClock, isMobile } from './utils'
 
 // boot timeline (performance marks 'mb:*': read by the load-time test; a handful, once)
 performance.mark('mb:main')
-paintTitleBackground()
 // the title picture: a still photo of the most beautiful spot in the world (the game's own render);
-// the smaller one on phones, LOW and small screens
+// the smaller one on phones, LOW and small screens. (The picture painted in code for while it downloads
+// is painted after the menu first shows, and only if the photo is not in by then)
 showTitlePhoto(isMobile || quality.get().name === 'LOW' || Math.max(screen.width, screen.height) * devicePixelRatio < 1500)
 // block item icons: drawn from the atlas when first shown (none at boot)
 setBlockIconPainter(blockIcon)
@@ -62,7 +64,17 @@ bootStep('Starting engine...', 75)
 const nextTask = () => new Promise<void>(resolve => setTimeout(resolve, 0))
 await nextTask()
 
-const core = new Core()
+const core = (() => {
+  try {
+    return new Core()
+  } catch (e) {
+    // no 3D graphics (WebGL blocked or switched off, or a very old device): the boot screen says so and
+    // what to try, instead of a blank page
+    bootFail('webgl')
+    boxity.loadingEnd()
+    throw e
+  }
+})()
 const camera = core.camera
 const scene = core.scene
 const renderer = core.renderer
@@ -88,6 +100,8 @@ const titleWorld = liveTitle
   ? new (await import('./ui/titleworld')).default(terrain, camera, () => !ui.playing && !!ui.menu?.classList.contains('start') && !ui.menu.classList.contains('hidden'))
   : null
 if (titleWorld && !new URLSearchParams(location.search).get('roomId')) titleWorld.preload()
+// (that dev-only live world draws blocks behind the menu at once: their pictures painted now)
+if (titleWorld) paintAtlas()
 await nextTask()
 
 // multiplayer (Colyseus through the Boxity matchmaker)
@@ -183,12 +197,19 @@ const SPELLS: Record<string, [string, number, boolean, EffectName | null]> = {
   crystal: ['#f0a0ff', 16, true, 'shatter'],
   brush: ['#d8c890', 6, false, 'brush'],
   roar_wyrm: ['#a060ff', 0, false, 'roar'],
-  roar_revenant: ['#ff7a30', 12, true, 'roar']
+  roar_revenant: ['#ff7a30', 12, true, 'roar'],
+  // a monster gone in a puff where a player (re)spawns (its sound below: once for the lot)
+  poof: ['#d4d4d4', 12, true, null]
 }
+let poofAt = 0
 world.onSpell = (kind, x, y, z) => {
   if (kind === 'horn' || kind === 'victory') {
     audio.playEffect(kind === 'horn' ? 'horn' : 'fanfare')
     return
+  }
+  if (kind === 'poof' && performance.now() - poofAt > 250) {
+    poofAt = performance.now()
+    audio.playEffect('fizz')
   }
   const s = SPELLS[kind]
   if (!s) return
@@ -284,6 +305,9 @@ const guardTriangles = (dt: number) => {
 // all the shaders at once while a world is entered (the models were just built): compiled and linked
 // in the GPU process alongside the loading, instead of one stall per new kind of thing mid-play
 ui.warmShaders = () => {
+  // the block pictures finished first (normally long done in the menu's idle moments): the warm-up
+  // draws with them, so the GPU copy made here is the final one
+  paintAtlas()
   hand.setWarm(true)
   warmTerrain(renderer, scene, camera)
   hand.setWarm(false)
@@ -350,6 +374,9 @@ if (import.meta.env.DEV) {
 
 let loadingEnded = false
 let lastFrame = performance.now()
+/** the time between the screen's refreshes (ms), smoothed from the frames' timestamps */
+let refreshMs = 1000 / 60
+let lastTick = 0
 
 // animation
 ;(function animate(frameTime?: number) {
@@ -361,6 +388,14 @@ let lastFrame = performance.now()
   // the frame's own timestamp: frames are shown evenly, so moving by it keeps a walk smooth (the
   // moment this code runs varies by a few ms per frame)
   const now = frameTime ?? performance.now()
+  const tick = now - lastTick
+  lastTick = now
+  if (tick > 2 && tick < 50) refreshMs += (tick - refreshMs) * 0.1
+  // a phone with a fast screen (120 / 144 Hz): Android draws every refresh, twice the work of 60 Hz, so
+  // the phone heats up within minutes and then slows itself down (the lag that comes after a while).
+  // There at most every other refresh is drawn: 60 / 72 evenly spaced frames. A frame that took longer
+  // than one refresh is never held back; 90 Hz phones and computers draw every refresh.
+  if (isMobile && refreshMs < 10 && now - lastFrame < refreshMs * 1.5) return
   const delta = Math.max(0, Math.min(0.1, (now - lastFrame) / 1000))
   lastFrame = now
   frameClock.now = now
@@ -452,6 +487,15 @@ let lastFrame = performance.now()
   if (!loadingEnded) {
     loadingEnded = true
     performance.mark('mb:frame')
+    // the block textures: painted now that the menu shows, a few at a time in idle moments (entering a
+    // world first finishes them at once)
+    paintAtlasIdle()
+    // the sound system once the menu is up (the browser's audio engine held the menu back about 0.4 s
+    // on a slow phone, and it stays silent until the first tap anyway; a tap before this makes it)
+    setTimeout(() => audio.start(), 1000)
+    // the painted title picture, for a slow line or offline: it held the menu back a quarter second on a
+    // slow phone, mostly for a picture the photo covered at once
+    setTimeout(() => document.body.classList.contains('title-photo') || paintTitleBackground(), 0)
     // the icons and creature models nobody has shown yet: built in idle moments once the title has settled
     // in the menus (title, pause); in play only when a frame leaves plenty of idle time (a fast
     // computer): one model or a few icons take longer than a frame on a slow phone

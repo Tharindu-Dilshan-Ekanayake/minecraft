@@ -175,14 +175,19 @@ export default class GameWorld {
       // touch: a monster close to the crosshair counts as aimed at (aiming by dragging is hard)
       const id = this.renderer.pick(raycaster, maxDistance) ?? (assist ? this.assistTarget(raycaster.ray, maxDistance) : null)
       const rp = this.network.remotePlayers
-      const player = this.online && !this.creative ? rp.pick(raycaster.ray, maxDistance) : null
+      // (touch: another player close to the crosshair counts too, as monsters do)
+      const pvp = this.online && !this.creative
+      const player = pvp ? rp.pick(raycaster.ray, maxDistance) ?? (assist ? rp.pickNear(raycaster.ray, maxDistance, this.solidAt) : null) : null
       if (player) {
         const m = id ? this.renderer.smoothed.get(id) : undefined
         const mobD = m ? raycaster.ray.origin.distanceTo(tmpV.set(m.x, m.y + 0.8, m.z)) : Infinity
         if (rp.pickedDistance <= mobD) {
           this.predict(inv => wearForAttack(inv), seq => this.network.sendAttackPlayer(seq, player, crit))
           const s = rp.tracked.get(player)
-          if (s) this.onHitMob?.(s.x, s.y - 0.6, s.z, crit)
+          if (s) {
+            this.onHitMob?.(s.x, s.y - 0.6, s.z, crit)
+            if (assist) control.faceToward(s.x, s.y - 0.5, s.z)
+          }
           return true
         }
       }
@@ -368,10 +373,11 @@ export default class GameWorld {
     return this.control.inventory
   }
 
-  /** world seconds (day / night) */
+  /** world seconds (day / night), smooth from frame to frame: the sim steps a tenth of a second at a time,
+   *  the time not yet stepped (the accumulator) is added, so the sun, the light and the clouds glide */
   get time() {
     if (this.online) return this.network.worldTime
-    return this.session?.time ?? 0
+    return this.session ? this.session.time + this.accumulator : 0
   }
 
   // ------------------------------------------------------------ lifecycle
@@ -781,6 +787,9 @@ export default class GameWorld {
     this.session.placeBlock(this.localPlayer, x, y, z, id, this.inventory)
   }
 
+  /** is the block at (x, y, z) solid? (touch aim at other players: nothing in between) */
+  private solidAt = (x: number, y: number, z: number) => SOLID[this.terrain.getBlock(x, y, z)] === 1
+
   /**
    * touch aim assist: the hostile creature nearest the crosshair (within 25 degrees) and within reach,
    * with nothing solid in between; null when there is none. No allocation.
@@ -890,6 +899,15 @@ export default class GameWorld {
   respawned() {
     this.localPlayer.dead = false
     if (this.online) this.predict(() => {}, seq => this.network.sendDead(seq, false))
+  }
+
+  /**
+   * The local player came into the world, or back, at (x, z): no monster waits there and none comes
+   * for them for a few seconds (single player; in multiplayer the server does it when they join or respawn)
+   */
+  spawnedAt(x: number, z: number) {
+    if (this.online || !this.session) return
+    this.session.playerSpawned(LOCAL_ID, x, z)
   }
 
   // ------------------------------------------------------------ furnaces

@@ -1298,12 +1298,15 @@ export default class Control {
     const x0 = b.x
     const y0 = b.y
     const z0 = b.z
-    // on the ground and not jumping or climbing: any rise in this move is a step up
+    // on the ground and not jumping: any rise in this move is a step up; on a ladder, any rise past the climb
+    // (off the top rung onto the floor)
     const grounded = b.onGround && b.vy <= 0
-    moveBody(this.terrain, b, dt, sneaking && b.onGround)
+    const climbRise = ladder ? Math.max(0, b.vy) * dt : 0
+    moveBody(this.terrain, b, dt, sneaking && b.onGround, ladder && !dead)
     // flying down onto the ground lands
     if (flying && b.onGround && b.vy <= 0) this.setFlying(false)
-    if (grounded && b.y > y0 + 1e-4 && b.y - y0 <= 0.61) this.stepOffset = Math.max(-1, this.stepOffset - (b.y - y0))
+    const stepped = b.y - y0 - climbRise
+    if ((grounded || ladder) && stepped > 1e-4 && stepped <= 0.61) this.stepOffset = Math.max(-1, this.stepOffset - stepped)
     // footsteps on the block underfoot (quieter when sneaking: none)
     if (b.onGround && !flying && !this.inWater && !sneaking) {
       this.stepDist += Math.hypot(b.x - x0, b.z - z0)

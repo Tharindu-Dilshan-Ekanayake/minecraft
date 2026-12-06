@@ -13,6 +13,14 @@ export const bootStep = (text: string, percent: number) => {
   ;(b.querySelector('.bar > div') as HTMLElement).style.width = `${percent}%`
 }
 
+/**
+ * The game cannot start: the boot screen says why and what to try, instead of a blank page or a bar
+ * that never fills (index.html's __bootFail; it also catches a browser too old to read the game's code).
+ */
+export const bootFail = (why: 'webgl' | 'old') => {
+  ;(window as unknown as { __bootFail?: (why: string) => void }).__bootFail?.(why)
+}
+
 export const bootDone = () => {
   const b = root()
   document.body.classList.add('ready')

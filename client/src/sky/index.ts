@@ -246,7 +246,8 @@ export default class Sky {
   cloudsOn = true
   cloudMaterial: THREE.MeshBasicMaterial
   daylight = 1
-  private cloudKey = ''
+  private cloudCx = NaN
+  private cloudCz = NaN
   private cloudDummy = new THREE.Object3D()
 
   /** time = world seconds; radius = render distance in chunks */
@@ -444,10 +445,10 @@ export default class Sky {
     const cam = this.camera.position
     const ocx = Math.floor((cam.x - drift) / CLOUD_CELL)
     const ocz = Math.floor(cam.z / CLOUD_CELL)
-    const key = `${ocx},${ocz}`
     // re-layout when crossing a cell; in between only the drift moves
-    if (key !== this.cloudKey) {
-      this.cloudKey = key
+    if (ocx !== this.cloudCx || ocz !== this.cloudCz) {
+      this.cloudCx = ocx
+      this.cloudCz = ocz
       let n = 0
       const dummy = this.cloudDummy
       for (let gz = -CLOUD_RANGE; gz <= CLOUD_RANGE; gz++)

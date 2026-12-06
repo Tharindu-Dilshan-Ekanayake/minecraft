@@ -91,6 +91,31 @@ const MOB_SOUNDS = new Set<EffectName>(['moo', 'oink', 'baa', 'cluck', 'snort', 
 export default class Audio {
   constructor(camera: THREE.PerspectiveCamera) {
     this.camera = camera
+    // play / pause music and ambience (audio is only unlocked by a gesture); the first gesture also makes
+    // the sound system if the menu's quiet moment has not yet
+    document.addEventListener('pointerlockchange', () => this.syncBgm())
+    const unlock = () => {
+      this.start()
+      const ctx = this.listener.context
+      if (ctx.state === 'suspended') void ctx.resume()
+      this.syncBgm()
+    }
+    window.addEventListener('pointerdown', unlock, { passive: true })
+    window.addEventListener('touchend', unlock, { passive: true })
+    window.addEventListener('keydown', unlock, { passive: true })
+  }
+
+  /** the sound system is made (start): until then sounds are skipped and settings kept for it */
+  private ready = false
+
+  /**
+   * Make the sound system: the browser's audio engine (about 0.4 s on a slow phone, and silent until a
+   * tap anyway), the music, the ambience and the sounds (made in a worker). Called once the menu shows,
+   * or by the first tap / key if that comes sooner; nothing the second time.
+   */
+  start() {
+    if (this.ready) return
+    this.ready = true
     // not added to the camera: in the scene it re-schedules nine audio-position ramps every frame (three's
     // AudioListener), and nothing here uses its position (no panners: distance is worked out in play())
     const listener = new THREE.AudioListener()
@@ -107,16 +132,6 @@ export default class Audio {
       a.gain.connect(this.sfx)
       return a
     }
-
-    // play / pause music and ambience (audio is only unlocked by a gesture)
-    document.addEventListener('pointerlockchange', () => this.syncBgm())
-    const unlock = () => {
-      const ctx = listener.context
-      if (ctx.state === 'suspended') void ctx.resume()
-      this.syncBgm()
-    }
-    window.addEventListener('pointerdown', unlock, { passive: true })
-    window.addEventListener('touchend', unlock, { passive: true })
 
     // block sounds (4 variants per group, for breaking / placing and, quieter, for steps and digging)
     // and the effects: made in a worker (plain sample math), each installed as it arrives
@@ -177,14 +192,22 @@ export default class Audio {
       }
       idle(() => next(0))
     }
+    // what was set before it existed
+    this.sfx.gain.value = this.effectsVolume
+    this.applyMaster()
+    if (this.place) this.ambient.setPlace(this.place, this.light)
+    this.syncBgm()
   }
 
-  listener: THREE.AudioListener
+  listener!: THREE.AudioListener
   camera: THREE.PerspectiveCamera
-  music: Music
-  ambient: Ambient
+  music!: Music
+  ambient!: Ambient
   /** the Sound Effects volume: block sounds, effects, creatures and the ambience */
-  private sfx: GainNode
+  private sfx!: GainNode
+  private effectsVolume = 1
+  private place: Place | null = null
+  private light: number | undefined
 
   /** music slider in the game's own settings (0 = off) */
   disabled = false
@@ -208,6 +231,7 @@ export default class Audio {
 
   private syncBgm() {
     // desktop: while the game holds the pointer; phones: while in a world
+    if (!this.ready) return
     const inGame = this.playing && (isMobile || !!document.pointerLockElement)
     const ctx = this.listener.context
     if (inGame && !this.muted && ctx.state === 'suspended') void ctx.resume()
@@ -226,18 +250,20 @@ export default class Audio {
 
   /** where the player is: the ambience follows (birds by day, crickets at night, caves); light: the daylight 0..1 */
   setPlace(place: Place, light?: number) {
-    this.ambient.setPlace(place, light)
+    this.place = place
+    this.light = light
+    if (this.ready) this.ambient.setPlace(place, light)
   }
 
   /** the weather where the player is (twice a second): rain / snow / storm 0..1, a roof overhead */
   setWeather(rain: number, snow: number, storm: number, covered: boolean) {
-    if (this.disabled) return
+    if (this.disabled || !this.ready) return
     this.ambient.setWeather(rain, snow, storm, covered)
   }
 
   /** thunder after a lightning strike `distance` blocks away (later and quieter further off) */
   thunder(distance: number) {
-    if (this.disabled || this.muted) return
+    if (this.disabled || this.muted || !this.ready) return
     this.ambient.thunder(Math.min(3.5, distance / 45), Math.max(0.25, Math.min(1, 1.25 - distance / 110)))
   }
 
@@ -248,12 +274,13 @@ export default class Audio {
 
   setMusicVolume(v: number) {
     this.musicVolume = Math.max(0, Math.min(1, v))
-    this.music.setVolume(MUSIC_BASE * this.musicVolume)
+    if (this.ready) this.music.setVolume(MUSIC_BASE * this.musicVolume)
   }
 
   /** the Sound Effects volume (0..1) */
   setEffectsVolume(v: number) {
-    this.sfx.gain.value = Math.max(0, Math.min(1, v))
+    this.effectsVolume = Math.max(0, Math.min(1, v))
+    if (this.ready) this.sfx.gain.value = this.effectsVolume
   }
 
   /** ad break: mute everything; restore afterwards */
@@ -269,7 +296,7 @@ export default class Audio {
   }
 
   private applyMaster() {
-    this.listener.setMasterVolume(this.muted ? 0 : this.masterVolume)
+    if (this.ready) this.listener.setMasterVolume(this.muted ? 0 : this.masterVolume)
   }
 
   playSound(group: SoundGroup) {

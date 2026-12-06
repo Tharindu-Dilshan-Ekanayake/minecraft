@@ -197,6 +197,13 @@ export default class Joystick {
 
     // ---- buttons
     this.holdButton('tc-jump', 'jump')
+    // creative: Fly takes off, Land drops (as a double-tapped jump does: players never found that)
+    this.tapButton('tc-fly', () => {
+      const c = this.control
+      if (!c.inventory.infinite || c.survival.dead || c.riding || c.sitting) return
+      c.setFlying(!c.flying)
+      this.syncButtons()
+    })
     // Attack: held like the left mouse button; strikes again each time the swing is charged
     const attack = this.el('tc-attack')
     attack.addEventListener('pointerdown', e => {
@@ -357,10 +364,16 @@ export default class Joystick {
     this.syncButtons()
   }
 
-  /** sneak shows its toggle */
+  /** sneak shows its toggle; Fly says Land while flying */
   syncButtons() {
     if (!this.inited) return
-    this.el('tc-sneak').classList.toggle('on', this.sneakOn && this.control.player.mode !== Mode.flying)
+    const flying = this.control.player.mode === Mode.flying
+    this.el('tc-sneak').classList.toggle('on', this.sneakOn && !flying)
+    const fly = this.el('tc-fly')
+    fly.classList.toggle('on', flying)
+    fly.setAttribute('aria-label', flying ? 'Land' : 'Fly')
+    const label = fly.querySelector('.tc-fly-label')
+    if (label) label.textContent = flying ? 'Land' : 'Fly'
   }
 
   /** let go of the stick, every finger and every held button */
@@ -376,7 +389,7 @@ export default class Joystick {
     this.useRelease()
     this.control.release('jump')
     if (!this.sneakOn) this.control.release('sneak')
-    this.root.querySelectorAll('.tc-btn.on').forEach(b => b.id !== 'tc-sneak' && b.classList.remove('on'))
+    this.root.querySelectorAll('.tc-btn.on').forEach(b => b.id !== 'tc-sneak' && b.id !== 'tc-fly' && b.classList.remove('on'))
   }
 
   setVisible(v: boolean) {

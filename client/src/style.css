@@ -2388,6 +2388,35 @@ body:has(.inv-screen:not(.hidden)) #tc-inv {
   grid-row: 2;
   border-radius: 50%;
 }
+/* creative: Fly / Land, a pill over Attack (only in creative) */
+.tc-fly {
+  display: none;
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 12px * var(--tc));
+  width: auto;
+  height: calc(44px * var(--tc));
+  padding: 0 calc(16px * var(--tc)) 0 calc(12px * var(--tc));
+  border-radius: 999px;
+  grid-auto-flow: column;
+  gap: calc(6px * var(--tc));
+  background: rgba(40, 92, 150, 0.55);
+  border-color: rgba(201, 236, 255, 0.75);
+  font: inherit;
+  font-size: calc(17px * var(--tc));
+  letter-spacing: 0.03em;
+}
+body.creative .tc-fly {
+  display: grid;
+}
+.tc-fly svg {
+  width: calc(22px * var(--tc));
+  height: calc(22px * var(--tc));
+}
+.tc-fly-label {
+  pointer-events: none;
+  text-shadow: 0 1px 0 rgba(0, 0, 0, 0.5);
+}
 
 /* map, inventory, menu: top right */
 .tc-top {

@@ -116,6 +116,12 @@ import { WaterFlow, isWater, waterWants } from './water.ts'
 
 /** how far apart two players' eyes may be for a hit (the browser's reach, 3.5 to the body, and slack) */
 const PVP_REACH = 5.5
+/**
+ * Player against player: blows and arrows hit harder (BALANCE.combat.pvpDamage), but no single one does
+ * more than PVP_MOST before armour, so nobody falls to one hit from full health (20)
+ */
+const PVP_DAMAGE = BALANCE.combat.pvpDamage
+const PVP_MOST = 19
 /** written signs a world keeps at most (each is a few dozen bytes in the room state and the save) */
 export const MAX_SIGNS = 4000
 
@@ -222,7 +228,10 @@ export class GameSession {
     this.inventories = inventories
     this.random = random
     this.sim = new MobSim(world, {
-      onHurt: (p, a, x, z, kind, mobId) => this.defend(p, a, x, z, kind, mobId),
+      // nothing a creature does hurts a player in the calm after a (re)spawn (MobSim.safeSpawn)
+      onHurt: (p, a, x, z, kind, mobId) => {
+        if (!this.sim.isSafe(p)) this.defend(p, a, x, z, kind, mobId)
+      },
       onExplosion: (x, y, z, blocks) => {
         for (const b of blocks) {
           if (isContainer(b.type)) this.lootFill(b.x, b.y, b.z)
@@ -1207,6 +1216,8 @@ export class GameSession {
    * a fully charged hit while falling is critical (crit: the browser saw the player falling).
    */
   attack(p: SimPlayer, mobId: number, inv: Inventory, crit = false) {
+    // striking a creature ends the calm after a (re)spawn
+    this.sim.endSafe(p.id)
     const id = inv.held?.id ?? null
     // a little slack for the network (messages arrive in bunches)
     const charge = chargeOf(this.time - (this.lastSwing.get(p.id) ?? -1e9) + 0.1, id)
@@ -1250,8 +1261,10 @@ export class GameSession {
     const charge = chargeOf(this.time - (this.lastSwing.get(p.id) ?? -1e9) + 0.1, id)
     this.lastSwing.set(p.id, this.time)
     const strength = strengthOf(charge)
-    const damage = Math.max(0, weaponDamage(id) + meleeBonus(inv.held, false, false) + meleeEffectBonus(inv.effects, this.time)) * strength * (crit && charge >= CRIT_CHARGE ? CRIT : 1)
+    const blow = Math.max(0, weaponDamage(id) + meleeBonus(inv.held, false, false) + meleeEffectBonus(inv.effects, this.time)) * strength * (crit && charge >= CRIT_CHARGE ? CRIT : 1)
+    const damage = Math.min(PVP_MOST, blow * PVP_DAMAGE)
     if (damage <= 0) return 0
+    this.sim.endSafe(p.id)
     wearForAttack(inv)
     this.defend(target.id, damage, p.x, p.z, 'melee')
     this.petsJoin(p, target)
@@ -1271,6 +1284,7 @@ export class GameSession {
     // never more than the time since the last shot allows (a little slack for the network)
     power = Math.min(1, power, bowPower(this.time - (this.lastShot.get(p.id) ?? -1e9) + 0.15))
     this.lastShot.set(p.id, this.time)
+    this.sim.endSafe(p.id)
     const bow = inv.held
     // Endless Quiver: one arrow carried is enough (it is not used up, and cannot be picked up again)
     const endless = enchLevel(bow, 'endless') > 0
@@ -1300,7 +1314,7 @@ export class GameSession {
     if (path.mobId <= -2) {
       const target = this.arrowTargets[-path.mobId - 2]
       if (this.playerShots.length >= 64) this.playerShots.shift()
-      this.playerShots.push({ at: this.time + path.t, target: target.id, by: p.id, damage, x: target.x, z: target.z, fromX: p.x, fromZ: p.z, fire: kindle })
+      this.playerShots.push({ at: this.time + path.t, target: target.id, by: p.id, damage: Math.min(PVP_MOST, damage * PVP_DAMAGE), x: target.x, z: target.z, fromX: p.x, fromZ: p.z, fire: kindle })
       this.sim.shoot(p, fx, fy, fz, { ...path, hit: 'player', mobId: -1 }, 0, { keep: true })
       return true
     }
@@ -1895,6 +1909,15 @@ export class GameSession {
   private payFurnaceXp(p: SimPlayer, key: string) {
     const n = this.furnaces.takeXp(key, this.random)
     if (n > 0) for (const v of splitOrbs(n)) this.sim.spawnOrbs(p.x, p.y - 1.2, p.z, v)
+  }
+
+  /**
+   * A player came into the world, or back from the dead, at (x, z): no monster waits there for them,
+   * and for a few seconds none comes for them (MobSim.safeSpawn). Creative: monsters leave players be anyway.
+   */
+  playerSpawned(playerId: string, x: number, z: number) {
+    if (this.creative || !Number.isFinite(x) || !Number.isFinite(z)) return
+    this.sim.safeSpawn(playerId, x, z)
   }
 
   /** the player died: everything they carried falls where they stood */

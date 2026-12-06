@@ -406,6 +406,40 @@ export default class RemotePlayers {
     return best
   }
 
+  /**
+   * Touch: another player close to the crosshair (within about 25 degrees, in reach, nothing solid in
+   * between) counts as aimed at, as monsters do: aiming at someone on the move by dragging is hard.
+   * Sets pickedDistance like pick().
+   */
+  pickNear(ray: THREE.Ray, maxDistance: number, solidAt: (x: number, y: number, z: number) => boolean): string | null {
+    const o = ray.origin
+    const d = ray.direction
+    let best: string | null = null
+    let bestCos = 0.906
+    let bestD = Infinity
+    for (const [id, s] of this.tracked) {
+      const tx = s.x - o.x
+      // the middle of the body
+      const ty = s.y - EYE_HEIGHT + 0.95 - o.y
+      const tz = s.z - o.z
+      const dist = Math.hypot(tx, ty, tz)
+      if (dist > maxDistance + 0.4 || dist < 0.01) continue
+      const cos = (tx * d.x + ty * d.y + tz * d.z) / dist
+      if (cos < bestCos) continue
+      let clear = true
+      for (let k = 0.5; k < dist - 0.4 && clear; k += 0.5) {
+        const f = k / dist
+        if (solidAt(Math.floor(o.x + tx * f), Math.floor(o.y + ty * f), Math.floor(o.z + tz * f))) clear = false
+      }
+      if (!clear) continue
+      bestCos = cos
+      best = id
+      bestD = dist
+    }
+    this.pickedDistance = best ? bestD : Infinity
+    return best
+  }
+
   private remove(id: string, s: Tracked) {
     s.avatar?.dispose()
     this.tags.release(s.cell)

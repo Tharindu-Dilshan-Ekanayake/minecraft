@@ -23,7 +23,7 @@ export type QualityPreset = {
    * (LOW 4, MEDIUM 6, HIGH 8; each one the player can change, up to `maxDistance`)
    */
   renderDistance: number
-  /** LOW's short view (a slow phone at its lowest resolution): 3 chunks whatever the Options say */
+  /** LOW's short view (a slow phone, or a slow PC at its lowest resolution): 3 chunks whatever the Options say */
   short?: boolean
   /**
    * the longest render distance the Options may choose (its triangle budget; worst of 8 views on a
@@ -134,6 +134,13 @@ class QualityStore {
   private climbSince = 0
   private shortSince = 0
   private short = false
+  /** when the player last went into a world (a phone's short view waits out its first 10 s) */
+  private playSince = 0
+
+  /** a world was entered: its first seconds (chunks still being made) do not count as a slow device */
+  playStarted = () => {
+    this.playSince = performance.now()
+  }
 
   get = () => this.current
 
@@ -229,8 +236,11 @@ class QualityStore {
       this.slowSince = 0
       this.roomSince = 0
     }
-    // 2. LOW at its lowest resolution and still slow: a shorter view
-    if (this.current.name === 'LOW' && !this.short && this.scale <= floor + 0.011 && fps < 45) {
+    // 2. LOW at its lowest resolution and still slow: a shorter view. Phones never lower the resolution
+    // (their limit is the processor), so there being slow is enough: before, a slow phone could never get
+    // the shorter view meant for it. Not in a world's first 10 s (the land is still being made)
+    const lowest = isMobile ? this.playSince > 0 && now - this.playSince > 10000 : this.scale <= floor + 0.011
+    if (this.current.name === 'LOW' && !this.short && lowest && fps < 45) {
       if (!this.shortSince) this.shortSince = now
       if (now - this.shortSince > 4000) {
         this.short = true
