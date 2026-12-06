@@ -9,7 +9,7 @@ import * as THREE from 'three'
 import { BLOCK_DEFS, FACE_TILES, PARTNER_ID, TEXTURE_NAMES, TINT, TINT_BIRCH, TINT_FOLIAGE, TINT_GRASS, TINT_PLANT, TINT_SPRUCE, RENDER, RENDER_CROSS, RENDER_SHAPE, RENDER_TORCH } from '../../../server/src/sim/blocks.ts'
 import { KIND_CODE, SHAPE_KIND, shapeBoxes } from '../../../server/src/sim/shapes.ts'
 import { ATLAS_TILES } from './mesher'
-import { Tile, paintTexture } from './textures'
+import { COLOR_RGB, Tile, paintTexture } from './textures'
 
 
 export const ATLAS_SIZE = ATLAS_TILES * 16
@@ -228,8 +228,9 @@ const drawChest = (ox: number, oy: number, name: string) => {
 const BED_RED: Rgb = [178, 36, 36]
 const BED_WOOD: Rgb = [142, 96, 52]
 const BED_WHITE: Rgb = [236, 236, 230]
-/** bed textures; tops are drawn facing north (head end at the top) and turned for each facing */
-const BED_TEX: Record<string, (x: number, y: number) => Rgb> = {
+/** bed textures in a blanket colour (the first bed: red); tops are drawn facing north (head end at the top)
+ *  and turned for each facing */
+const bedTex = (BED_RED: Rgb): Record<string, (x: number, y: number) => Rgb> => ({
   bed_top_head: (x, y) => {
     if (x === 0 || x === 15 || y === 0) return shade(BED_WOOD, 0.8)
     if (y >= 2 && y <= 5 && x >= 2 && x <= 13) return shade(BED_WHITE, x === 2 || y === 5 ? 0.86 : 1) // pillow
@@ -253,12 +254,21 @@ const BED_TEX: Record<string, (x: number, y: number) => Rgb> = {
     const curl = noise(x >> 1, y >> 1, 13) > 0.75 && n > 0.4
     return shade(BED_WHITE, curl ? 0.84 : 0.95 + n * 0.06)
   }
-}
+})
+const BED_TEX = new Map<string, ReturnType<typeof bedTex>>()
 const FACINGS = ['n', 'e', 's', 'w']
+/** is this tile drawn by drawBedTex? (bed_..., <colour>_bed_..., white_wool) */
+const isBedTile = (name: string) => name.startsWith('bed_') || name === 'white_wool' || /^[a-z_]+_bed_(?:top|side|end)_/.test(name)
 const drawBedTex = (ox: number, oy: number, name: string) => {
+  // <colour>_bed_...: a coloured bed (data/decor.ts); a white blanket a shade under the sheet
+  const cm = /^([a-z_]+?)_(bed_.+)$/.exec(name)
+  const colour = cm && COLOR_RGB[cm[1]] ? cm[1] : 'red'
+  if (colour !== 'red') name = cm![2]
+  let set = BED_TEX.get(colour)
+  if (!set) BED_TEX.set(colour, (set = bedTex(colour === 'red' ? BED_RED : colour === 'white' ? [214, 214, 206] : COLOR_RGB[colour])))
   // bed_top_<part>_<facing>: the north drawing turned 0 / 90 / 180 / 270 degrees clockwise
   const m = /^(bed_top_(?:head|foot))_([nesw])$/.exec(name)
-  const paint = BED_TEX[m ? m[1] : name]
+  const paint = set[m ? m[1] : name]
   if (!paint) return false
   const rot = m ? FACINGS.indexOf(m[2]) : 0
   const img = ctx.createImageData(16, 16)
@@ -289,7 +299,7 @@ export const atlasReady: Promise<void> = (async () => {
     else if (name.startsWith('basalt_') && ORE_SHADES[name.slice(7)]) drawOre(x, y, ORE_SHADES[name.slice(7)], 'basalt')
     else if (BLOCK_SHADES[name]) drawStorage(x, y, name, BLOCK_SHADES[name])
     else if (CHEST_TEX.has(name)) drawChest(x, y, name)
-    else if (name.startsWith('bed_') || name === 'white_wool') drawBedTex(x, y, name)
+    else if (isBedTile(name)) drawBedTex(x, y, name)
   })
   atlasTexture.needsUpdate = true
 })()

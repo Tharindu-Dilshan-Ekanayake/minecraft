@@ -55,7 +55,8 @@ import {
   containerSize,
   canBoneMeal
 } from './blocks.ts'
-import { DIRS } from './shapes.ts'
+import { BIG_PART, DIRS, bigPaintingParts, isSign } from './shapes.ts'
+import { SignStore, cleanSign } from './signs.ts'
 import { DIR6 } from './circuits.ts'
 import { EFFECT_REGISTRY, FLOWERS, ITEM_REGISTRY, MOB_DATA, WOODS, rollLoot } from './content/index.ts'
 import { buildTree } from './trees.ts'
@@ -113,6 +114,11 @@ import { weatherAt, type Weather } from './weather.ts'
 import { chunkOf, editKey, parseEditKey } from './voxel.ts'
 import { WaterFlow, isWater, waterWants } from './water.ts'
 
+/** how far apart two players' eyes may be for a hit (the browser's reach, 3.5 to the body, and slack) */
+const PVP_REACH = 5.5
+/** written signs a world keeps at most (each is a few dozen bytes in the room state and the save) */
+export const MAX_SIGNS = 4000
+
 export type SessionWorld = SimWorld & {
   /** reads any block, generating it if need be (an Ember Gate's far side); missing = getBlock */
   probe?(x: number, y: number, z: number): number
@@ -143,6 +149,8 @@ export type SessionEvents = {
   onBlock(x: number, y: number, z: number, id: number): void
   /** a player was hit from (x, z) (after armour; blocked = a raised shield stopped it, amount 0) */
   onHurt(playerId: string, amount: number, x: number, z: number, blocked?: boolean): void
+  /** survival multiplayer: a player's blow or arrow hurt another player (the kill message names them) */
+  onPvpHit?(attackerId: string, targetId: string): void
   /** a player picked items up (already added to their inventory) */
   onPickup(playerId: string, item: string, count: number): void
   onExplosion(x: number, y: number, z: number, blocks: { x: number; y: number; z: number; type: number }[]): void
@@ -182,7 +190,7 @@ export type InventoryLookup = (playerId: string) => Inventory | null
 const PLACEABLE = new Uint8Array(BLOCK_LIMIT)
 for (const d of BLOCK_DEFS) if (d && (d.item || (isFurnace(d.id) && !isLitFurnace(d.id)) || isChest(d.id) || PLACE_VARIANT[d.id])) PLACEABLE[d.id] = 1
 for (const it of ITEM_REGISTRY.values()) if (it.block !== undefined) PLACEABLE[it.block] = 1
-for (let f = 0; f < 4; f++) PLACEABLE[B.bed_foot_n + f] = 1
+for (const d of BLOCK_DEFS) if (d && isBed(d.id) && !isBedHead(d.id)) PLACEABLE[d.id] = 1
 
 /** wood type by id (saplings grow its tree) */
 const WOOD_BY_ID = new Map(WOODS.map(w => [w.id, w]))
@@ -284,6 +292,8 @@ export class GameSession {
       this.circuits.containerChanged(cx, cy, cz)
     }
     this.circuits = new Circuits(this.circuitHost())
+    // tamed wolves bite only players open to a hit (not just spawned)
+    this.sim.canBite = id => this.canBeHit(id)
     this.water = new WaterFlow(this.world, (x, y, z, id) => this.setBlock(x, y, z, id))
     this.furnaces.onLit = (key, lit) => {
       const [x, y, z] = parseEditKey(key)
@@ -303,6 +313,10 @@ export class GameSession {
   water: WaterFlow
   furnaces = new FurnaceStore()
   chests = new ChestStore()
+  /** what is written on signs ("x,y,z" -> lines) */
+  signs = new SignStore()
+  /** a creative world: broken blocks drop nothing and give no experience (the inventories are `infinite`) */
+  creative = false
   /** planted things ("x,y,z") that may still grow: crops, stems, bushes, saplings, reeds, cacti */
   crops = new Set<string>()
   private cropTimer = 0
@@ -325,6 +339,13 @@ export class GameSession {
   /** each player's last bow shot (world time): a bow cannot be drawn further than the time since */
   private lastShot = new Map<string, number>()
   private arrowPath: ArrowPath = { hit: 'none', x: 0, y: 0, z: 0, t: 0, mobId: -1 }
+  /** survival multiplayer: may this player be hurt by other players now? (the room's spawn guard) */
+  canBeHit: (playerId: string) => boolean = () => true
+  /** the players an arrow may hit (their boxes go to the trace with ids -2, -3...), reused per shot */
+  private arrowTargets: SimPlayer[] = []
+  private targetBoxes: { id: number; x: number; y: number; z: number; w: number; h: number }[] = []
+  /** arrows flying at players: the blow lands when the arrow arrives (if they are still about there) */
+  private playerShots: { at: number; target: string; by: string; damage: number; x: number; z: number; fromX: number; fromZ: number; fire: boolean }[] = []
 
   tick(dt: number, players: SimPlayer[]) {
     this.time += dt
@@ -334,6 +355,7 @@ export class GameSession {
     if (seed !== undefined) weatherAt(seed, this.time, this.weather)
     this.sim.wet = this.weather.rain
     this.sim.tick(dt, players, isDaytime(this.time) && this.weather.storm <= 0.5)
+    if (this.playerShots.length) this.landPlayerShots()
     this.circuits.update(dt)
     this.water.tick(dt)
     this.funnelCarts(dt)
@@ -366,7 +388,27 @@ export class GameSession {
     const key = editKey(x, y, z)
     if (GROW[id]) this.crops.add(key)
     else this.crops.delete(key)
+    // a sign that goes takes its writing with it
+    if (old !== id && isSign(old)) this.signs.remove(key)
+    // a 2 x 2 painting comes down whole (only the part broken drops the painting)
+    if (old !== id && BIG_PART[old] >= 0) {
+      const parts: number[] = []
+      bigPaintingParts(old, x, y, z, parts)
+      for (let k = 0; k < parts.length; k += 4) if (this.world.getBlock(parts[k], parts[k + 1], parts[k + 2]) === parts[k + 3]) this.setBlock(parts[k], parts[k + 1], parts[k + 2], 0)
+    }
     if (!silent) this.events.onBlock(x, y, z, id)
+  }
+
+  /** write on the sign at (x, y, z) (all lines empty: rubbed out); false when there is no sign there or the text is not lines */
+  writeSign(x: number, y: number, z: number, lines: unknown): boolean {
+    if (!isSign(this.world.getBlock(x, y, z))) return false
+    const clean = cleanSign(lines)
+    if (!clean) return false
+    const key = editKey(x, y, z)
+    // a world keeps at most MAX_SIGNS written signs
+    if (!this.signs.get(key) && this.signs.signs.size >= MAX_SIGNS) return false
+    this.signs.set(key, clean)
+    return true
   }
 
   /** find the crops of a loaded world (they are always edits): call once after loading */
@@ -871,7 +913,7 @@ export class GameSession {
       return true
     }
     if (action === 'meal') {
-      inv.take(1)
+      inv.use(1)
       if (id === B.grass_block) this.bloom(x, y, z)
       else this.boneMeal(x, y, z, id)
       return true
@@ -884,14 +926,14 @@ export class GameSession {
         return true
       }
       const chance = COMPOST[held!.id]
-      inv.take(1)
+      inv.use(1)
       if (this.random() < chance) this.setBlock(x, y, z, id + 1)
       return true
     }
     if (action === 'pot') {
       if (id === B.flower_pot) {
         this.setBlock(x, y, z, POTTED.get(held!.id)!)
-        inv.take(1)
+        inv.use(1)
       } else {
         // the plant comes back out
         const plant = POT_PLANT[id]!
@@ -1011,16 +1053,17 @@ export class GameSession {
     this.setBlock(x, y, z, result)
     const held = inv.held
     const gentle = enchLevel(held, 'featherhand') > 0
-    const drops: ItemStack[] = blockDrops(id, held?.id ?? null, this.random, { bounty: enchLevel(held, 'bounty'), gentle })
+    const creative = this.creative
+    const drops: ItemStack[] = creative ? [] : blockDrops(id, held?.id ?? null, this.random, { bounty: enchLevel(held, 'bounty'), gentle })
     // gems and minerals give experience (not when they drop as their ore block)
     const oreXp = ORE_XP[id]
-    if (oreXp && !gentle && canHarvest(id, held?.id)) this.sim.spawnOrbs(x + 0.5, y + 0.5, z + 0.5, oreXp[0] + Math.floor(this.random() * (oreXp[1] - oreXp[0] + 1)))
+    if (oreXp && !creative && !gentle && canHarvest(id, held?.id)) this.sim.spawnOrbs(x + 0.5, y + 0.5, z + 0.5, oreXp[0] + Math.floor(this.random() * (oreXp[1] - oreXp[0] + 1)))
     // a potted plant drops its plant too
-    if (POT_PLANT[id]) drops.push({ id: POT_PLANT[id]!, count: 1 })
+    if (POT_PLANT[id] && !creative) drops.push({ id: POT_PLANT[id]!, count: 1 })
     if (isBed(id)) {
       // either half: both go, one bed drops
       this.removeBedPartner(x, y, z, id)
-      drops.push({ id: 'bed', count: 1 })
+      if (!creative) drops.push({ id: BLOCK_DEFS[id].name, count: 1 })
     }
     wearForBreak(inv, id)
     if (drops.length) this.sim.spawnItems(x + 0.5, y + 0.25, z + 0.5, drops, 0.25)
@@ -1070,6 +1113,17 @@ export class GameSession {
     const pdy = PARTNER_DY[id]
     if (pdy > 0 && (y + pdy >= HEIGHT || !REPLACEABLE[this.world.getBlock(x, y + pdy, z)])) return false
     if (!canStand(id, x, y, z, (bx, by, bz) => this.world.getBlock(bx, by, bz))) return false
+    // a 2 x 2 painting goes up from its bottom left part: the other three cells free, a wall behind each
+    let bigParts: number[] | null = null
+    if (BIG_PART[id] >= 0) {
+      if (BIG_PART[id] !== 0) return false
+      bigParts = []
+      bigPaintingParts(id, x, y, z, bigParts)
+      for (let k = 0; k < bigParts.length; k += 4) {
+        const [px, py, pz, pid] = [bigParts[k], bigParts[k + 1], bigParts[k + 2], bigParts[k + 3]]
+        if (py >= HEIGHT || !REPLACEABLE[this.world.getBlock(px, py, pz)] || !canStand(pid, px, py, pz, (bx, by, bz) => this.world.getBlock(bx, by, bz))) return false
+      }
+    }
     // a bed needs its head cell free too, and ground under both halves
     let head: [number, number] | null = null
     if (isBed(id)) {
@@ -1082,6 +1136,7 @@ export class GameSession {
     this.setBlock(x, y, z, HARDENS[id] && this.touchesWater(x, y, z) ? HARDENS[id] : id)
     if (pdy > 0) this.setBlock(x, y + pdy, z, PARTNER_ID[id])
     if (head) this.setBlock(head[0], y, head[1], id + (B.bed_head_n - B.bed_foot_n))
+    if (bigParts) for (let k = 0; k < bigParts.length; k += 4) this.setBlock(bigParts[k], bigParts[k + 1], bigParts[k + 2], bigParts[k + 3])
     if (isFurnace(id) || isCampfire(id)) this.furnaces.ensure(editKey(x, y, z), furnaceKindOf(id) ?? 'furnace')
     if (isChest(id)) this.joinChest(x, y, z, id)
     if (id === B.husk_skull) this.summonRevenant(x, y, z)
@@ -1180,6 +1235,31 @@ export class GameSession {
   }
 
   /**
+   * A player strikes another (survival multiplayer): the same swing rules as a hit on a creature (the
+   * swing's charge, the held weapon and its enchantments, a critical blow while falling); the one hit
+   * takes it as any blow (a shield, armour, Ward), and is pushed back from the striker. Returns the
+   * damage before armour (0: no hit: out of reach, dead, creative, hidden).
+   */
+  attackPlayer(p: SimPlayer, targetId: string, inv: Inventory, crit = false) {
+    if (p.dead || p.creative || this.creative || targetId === p.id) return 0
+    const target = this.players.find(q => q.id === targetId)
+    if (!target || target.dead || target.hidden || target.creative || !this.canBeHit(targetId)) return 0
+    // within reach (eye to eye: the client's reach to the body plus slack for the network)
+    if ((target.x - p.x) ** 2 + (target.y - p.y) ** 2 + (target.z - p.z) ** 2 > PVP_REACH * PVP_REACH) return 0
+    const id = inv.held?.id ?? null
+    const charge = chargeOf(this.time - (this.lastSwing.get(p.id) ?? -1e9) + 0.1, id)
+    this.lastSwing.set(p.id, this.time)
+    const strength = strengthOf(charge)
+    const damage = Math.max(0, weaponDamage(id) + meleeBonus(inv.held, false, false) + meleeEffectBonus(inv.effects, this.time)) * strength * (crit && charge >= CRIT_CHARGE ? CRIT : 1)
+    if (damage <= 0) return 0
+    wearForAttack(inv)
+    this.defend(target.id, damage, p.x, p.z, 'melee')
+    this.petsJoin(p, target)
+    this.events.onPvpHit?.(p.id, target.id)
+    return damage
+  }
+
+  /**
    * Shoot the held bow along (dx, dy, dz) at `power` (0..1, from how long it was drawn): one arrow
    * is used (the off hand's first), the bow wears 1. The server traces the flight at once.
    */
@@ -1195,14 +1275,15 @@ export class GameSession {
     // Endless Quiver: one arrow carried is enough (it is not used up, and cannot be picked up again)
     const endless = enchLevel(bow, 'endless') > 0
     if (inv.offhand?.id === 'arrow') {
-      if (!endless) {
+      if (!endless && !inv.infinite) {
         inv.offhand.count--
         if (inv.offhand.count <= 0) inv.equip[OFFHAND] = null
       }
     } else {
+      // creative: no arrow needed
       const at = inv.slots.findIndex(s => s?.id === 'arrow')
-      if (at < 0) return false
-      if (!endless) inv.take(1, at)
+      if (at < 0 && !inv.infinite) return false
+      if (!endless && at >= 0) inv.use(1, at)
     }
     const longshot = enchLevel(bow, 'longshot')
     const thrust = enchLevel(bow, 'thrust')
@@ -1213,7 +1294,16 @@ export class GameSession {
     const fx = p.x + ux * 0.4
     const fy = p.y - 0.1 + uy * 0.4
     const fz = p.z + uz * 0.4
-    const path = traceArrow(fx, fy, fz, ux, uy, uz, power, (x, y, z) => SOLID[this.world.getBlock(x, y, z)] === 1, this.sim.boxes(), this.arrowPath)
+    const path = traceArrow(fx, fy, fz, ux, uy, uz, power, (x, y, z) => SOLID[this.world.getBlock(x, y, z)] === 1, this.arrowBoxes(p), this.arrowPath)
+    const damage = arrowDamage(power, this.random) * longshotFactor(longshot)
+    // survival multiplayer: it flies into another player (it lands when it gets there)
+    if (path.mobId <= -2) {
+      const target = this.arrowTargets[-path.mobId - 2]
+      if (this.playerShots.length >= 64) this.playerShots.shift()
+      this.playerShots.push({ at: this.time + path.t, target: target.id, by: p.id, damage, x: target.x, z: target.z, fromX: p.x, fromZ: p.z, fire: kindle })
+      this.sim.shoot(p, fx, fy, fz, { ...path, hit: 'player', mobId: -1 }, 0, { keep: true })
+      return true
+    }
     // content phase 12: an arrow bursts a heart crystal
     if (path.hit === 'block') {
       const bx = Math.floor(path.x + ux * 0.05)
@@ -1224,8 +1314,52 @@ export class GameSession {
         this.burstCrystal(bx, by, bz)
       }
     }
-    this.sim.shoot(p, fx, fy, fz, path, arrowDamage(power, this.random) * longshotFactor(longshot), { fire: kindle, knock: 0.8 * thrust, keep: endless })
+    this.sim.shoot(p, fx, fy, fz, path, damage, { fire: kindle, knock: 0.8 * thrust, keep: endless })
     return true
+  }
+
+  /**
+   * What a player's arrow may hit: the creatures, and in a survival world the other players who can be
+   * hurt now (alive, not hidden, not creative, not spawn-guarded), each a 0.6 x 1.8 box at their feet
+   */
+  private arrowBoxes(shooter: SimPlayer) {
+    const boxes = this.targetBoxes
+    boxes.length = 0
+    for (const b of this.sim.boxes()) boxes.push(b)
+    this.arrowTargets.length = 0
+    if (this.creative || shooter.creative) return boxes
+    for (const q of this.players) {
+      if (q.id === shooter.id || q.dead || q.hidden || q.creative || !this.canBeHit(q.id)) continue
+      boxes.push({ id: -2 - this.arrowTargets.length, x: q.x, y: q.y - EYE_HEIGHT, z: q.z, w: 0.6, h: 1.8 })
+      this.arrowTargets.push(q)
+    }
+    return boxes
+  }
+
+  /** arrows that reached a player: the blow (a shield, armour and Ward as for any arrow), a flaming one sets them alight */
+  private landPlayerShots() {
+    for (let i = this.playerShots.length - 1; i >= 0; i--) {
+      const s = this.playerShots[i]
+      if (this.time < s.at) continue
+      this.playerShots.splice(i, 1)
+      const q = this.players.find(o => o.id === s.target)
+      // it flew for a while: they must still be about where it was aimed, alive and open to a hit
+      if (!q || q.dead || Math.abs(q.x - s.x) > 1.5 || Math.abs(q.z - s.z) > 1.5 || !this.canBeHit(q.id)) continue
+      this.defend(q.id, s.damage, s.fromX, s.fromZ, 'arrow')
+      if (s.fire) {
+        const inv = this.inventories(q.id)
+        if (inv && !effectLevel(inv.effects, 'fire_resistance', this.time)) addEffect(inv.effects, 'burning', 0, 5, this.time)
+      }
+      const by = this.players.find(o => o.id === s.by)
+      if (by) this.petsJoin(by, q)
+      this.events.onPvpHit?.(s.by, q.id)
+    }
+  }
+
+  /** a player hit another: each one's tamed wolves go for the other */
+  private petsJoin(attacker: SimPlayer, target: SimPlayer) {
+    this.sim.petFoe(attacker.key ?? attacker.id, target.id)
+    this.sim.petFoe(target.key ?? target.id, attacker.id)
   }
 
   /**
@@ -1235,7 +1369,7 @@ export class GameSession {
   useMob(p: SimPlayer, mobId: number, inv: Inventory) {
     if (p.dead) return false
     const r = this.sim.interact({ ...p, held: inv.held?.id }, mobId, inv.held?.id)
-    if (r === 'take') inv.take(1)
+    if (r === 'take') inv.use(1)
     else if (r === 'wear') inv.damageHeld(1)
     else if (r === 'milk') this.spill(p, swapHeld(inv, 'milk_bucket'))
     else if (r === 'trade') {
@@ -1414,7 +1548,7 @@ export class GameSession {
     if (def?.use !== 'throw' || (!def.effects && def.id !== 'egg')) return false
     const len = Math.hypot(dx, dy, dz)
     if (len < 0.5 || len > 1.5) return false
-    inv.take(1)
+    inv.use(1)
     const [ux, uy, uz] = [dx / len, dy / len, dz / len]
     const fx = p.x + ux * 0.4
     const fy = p.y - 0.1 + uy * 0.4
@@ -1509,7 +1643,7 @@ export class GameSession {
     if (carts >= BALANCE.carts.limit) return false
     const m = this.sim.spawnMob(type, x + 0.5, y, z + 0.5)
     m.ry = Math.atan2(x + 0.5 - p.x, z + 0.5 - p.z)
-    inv.take(1)
+    inv.use(1)
     return true
   }
 

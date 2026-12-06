@@ -7,9 +7,10 @@
  * (it trembles at full draw), a shield comes up in front, food goes to the mouth and bobs with each
  * bite. The off hand's item (a shield, a torch...) shows at the lower left, raised when blocking.
  *
- * Drawn in its own small scene after the world (depth cleared) with a fixed field of view, lit like
- * the world (daylight, darker in caves). Cost: 2 extra draw calls, a few hundred triangles; no
- * allocation per frame (item meshes are built once per item and cached).
+ * Drawn in the world's own pass (a second render call cost ~1.8 ms a frame on a slow phone for its one
+ * or two draws): held in front of the eye and scaled so it keeps its own fixed field of view, drawn last
+ * over a cleared depth buffer, lit by the world's lights (daylight, darker in caves). Cost: 1-2 draw
+ * calls, a few hundred triangles; no allocation per frame (item meshes are built once per item and cached).
  */
 import * as THREE from 'three'
 import { RemoteAvatar, RIG_SCALE } from '../bloxity/avatar'
@@ -102,7 +103,9 @@ export type HandState = {
 export default class FirstPersonHand {
   /** the pose in use (dev tools tune it, then call applyPose) */
   readonly pose = HAND_POSE
-  readonly scene = new THREE.Scene()
+  /** in the world's scene: follows the world camera, scaled to this camera's view (prepare) */
+  readonly anchor = new THREE.Group()
+  /** the hand's own view (never rendered with: its field of view and aspect shape the pose) */
   readonly camera = new THREE.PerspectiveCamera(70, 1, 0.01, 10)
   private readonly root = new THREE.Group()
   /** at the shoulder: swings turn the arm and the item about it */
@@ -122,8 +125,11 @@ export default class FirstPersonHand {
   /** 0..1 into the pose of a held right-click, and which one (kept while it blends out) */
   private useBlend = 0
   private useKind = ''
-  private readonly ambient = new THREE.AmbientLight(0xffffff, 0.6)
-  private readonly sun = new THREE.DirectionalLight(0xffffff, 0.6)
+  /** the world's lights scale by this on the hand (a bit softer: it is right in front of the eye) */
+  private shade = 0.64
+  private shownShade = -1
+  private frame = 0
+  private clearedAt = -1
   private arm: THREE.Mesh | null = null
   /** the arm's length (mesh units, before its scale) */
   private armLen = 0.15
@@ -159,10 +165,10 @@ export default class FirstPersonHand {
   constructor(
     private readonly renderer: THREE.WebGLRenderer,
     private readonly getBlock: (x: number, y: number, z: number) => number,
-    private readonly worldLights: { ambient: THREE.AmbientLight; sun: THREE.DirectionalLight }
+    private readonly worldCamera: THREE.PerspectiveCamera
   ) {
-    this.sun.position.set(-0.6, 1, 0.8)
-    this.scene.add(this.ambient, this.sun, this.root, this.offRoot)
+    this.anchor.matrixAutoUpdate = false
+    this.anchor.add(this.root, this.offRoot)
     this.root.add(this.pivot)
     this.offRoot.add(this.offHolder)
     this.pivot.add(this.armHolder, this.itemHolder)
@@ -604,8 +610,7 @@ export default class FirstPersonHand {
     }
     this.exposure += (this.exposureTarget - this.exposure) * Math.min(1, dt * 4)
     // a bit softer than the mobs' lights: the arm is right in front of the eye
-    this.ambient.intensity = this.worldLights.ambient.intensity * 0.72 * this.exposure
-    this.sun.intensity = this.worldLights.sun.intensity * 0.55 * this.exposure
+    this.shade = 0.64 * this.exposure
 
     // swing: mining keeps it going
     if (s.mining && this.swing >= 1) this.swing = 0
@@ -690,9 +695,16 @@ export default class FirstPersonHand {
   }
 
 
-  /** draw over the world (the world's depth is cleared first) */
-  render() {
-    if (!this.root.visible) return
+  /** shown for a moment so the world's shader warm-up compiles the hand's materials too */
+  setWarm(on: boolean) {
+    if (on) this.prepare(true)
+    this.root.visible = this.offRoot.visible = on
+  }
+
+  /** before the world is drawn: in front of the world camera, drawn last over a cleared depth buffer */
+  prepare(force = false) {
+    if (!this.root.visible && !force) return
+    this.frame++
     const size = this.renderer.getSize(TMP_SIZE)
     const aspect = size.x / Math.max(1, size.y)
     if (Math.abs(this.camera.aspect - aspect) > 1e-3) {
@@ -701,13 +713,54 @@ export default class FirstPersonHand {
       this.fit = Math.min(1, aspect / WIDE)
       this.applyPose()
     }
-    const auto = this.renderer.autoClear
-    this.renderer.autoClear = false
+    // the world camera's view, then x / y scaled so the hand looks as through its own 70 degree view
+    // (same aspect, so one factor: the ratio of the two focal lengths)
+    const cam = this.worldCamera
+    cam.updateMatrixWorld()
+    const k = Math.tan((cam.fov * Math.PI) / 360) / Math.tan((this.camera.fov * Math.PI) / 360)
+    this.anchor.matrix.copy(cam.matrixWorld).multiply(TMP_M.makeScale(k, k, 1))
+    this.anchor.matrixWorldNeedsUpdate = true
+    const shadeChanged = Math.abs(this.shade - this.shownShade) > 0.004
+    if (shadeChanged) this.shownShade = this.shade
+    this.shadeNow = shadeChanged
+    this.root.traverse(this.dress)
+    this.offRoot.traverse(this.dress)
+  }
+
+  private shadeNow = false
+  /** every mesh of the hand: last in the frame, over cleared depth, no fog, the world's light scaled */
+  private readonly dress = (o: THREE.Object3D) => {
+    const m = o as THREE.Mesh
+    if (!m.isMesh) return
+    if (m.renderOrder !== HAND_ORDER) {
+      // the transparent list is drawn after everything else (world, water, glass, particles); with no
+      // blending it looks just as opaque
+      m.renderOrder = HAND_ORDER
+      m.frustumCulled = false
+      m.onBeforeRender = this.clearDepth
+    }
+    const mat = m.material as THREE.MeshLambertMaterial
+    if (!mat.userData.hand) {
+      mat.userData.hand = true
+      mat.transparent = true
+      mat.blending = THREE.NoBlending
+      mat.fog = false
+      mat.needsUpdate = true
+      mat.color.setScalar(this.shownShade)
+    } else if (this.shadeNow) mat.color.setScalar(this.shownShade)
+  }
+
+  /** the first hand mesh drawn in a frame clears the world's depth (the hand never sinks into a wall) */
+  private readonly clearDepth = () => {
+    if (this.clearedAt === this.frame) return
+    this.clearedAt = this.frame
+    this.renderer.state.buffers.depth.setMask(true)
     this.renderer.clearDepth()
-    this.renderer.render(this.scene, this.camera)
-    this.renderer.autoClear = auto
   }
 }
+
+const HAND_ORDER = 1e9
+const TMP_M = new THREE.Matrix4()
 
 const TMP_SIZE = new THREE.Vector2()
 const TMP_V = new THREE.Vector3()

@@ -10,6 +10,7 @@ import {
   roomWorlds,
   updateMyWorld,
   worldInfo,
+  modeOfWorld,
   type MyWorld,
   type WorldInfo
 } from '../../network/api'
@@ -64,7 +65,7 @@ export default class MultiplayerScreen {
         <div class="mp-panel mp-create hidden">
           <div class="worlds-title small">Create World</div>
           <label>World Name<input class="mp-create-name" maxlength="${MAX_NAME}" /></label>
-          <div class="worlds-mode">Game Mode: Survival. Everyone sees this name; you get an invite code to share.</div>
+          <div class="worlds-mode mp-create-mode">Game Mode: Survival. Everyone sees this name; you get an invite code to share.</div>
         </div>
         <div class="mp-panel mp-code hidden">
           <div class="worlds-title small">Join by Code</div>
@@ -162,10 +163,20 @@ export default class MultiplayerScreen {
   /** Quick Play (the UI picks the world with the server and joins it) */
   onQuickPlay: (() => Promise<unknown>) | null = null
   onBack: (() => void) | null = null
+  /** the game mode chosen on the title: the lists show its worlds, Create makes one of it */
+  gameMode: () => 'survival' | 'creative' = () => 'survival'
+  /** the lists, only the worlds of the chosen mode */
+  private ofMode<T extends { mode?: string }>(list: T[]) {
+    const m = this.gameMode()
+    return list.filter(w => modeOfWorld(w) === m)
+  }
 
   open() {
     this.isOpen = true
     this.root.classList.remove('hidden')
+    const creative = this.gameMode() === 'creative'
+    this.root.classList.toggle('creative', creative)
+    ;(this.root.querySelector('.worlds-title') as HTMLElement).textContent = creative ? 'Multiplayer: Creative' : 'Multiplayer'
     this.setStatus('')
     // Continue works once the server said which world was played last
     if (!this.continueTarget) {
@@ -289,6 +300,10 @@ export default class MultiplayerScreen {
     this.setStatus('')
     if (p === 'create') {
       this.createInput.value = 'New World'
+      ;(this.root.querySelector('.mp-create-mode') as HTMLElement).textContent =
+        this.gameMode() === 'creative'
+          ? 'Game Mode: Creative (every block, nothing runs out, no damage). Everyone sees this name; you get an invite code to share.'
+          : 'Game Mode: Survival. Everyone sees this name; you get an invite code to share.'
       this.focus(this.createInput)
     } else if (p === 'code') {
       this.codeInput.value = ''
@@ -319,7 +334,7 @@ export default class MultiplayerScreen {
       }
     } else if (this.panel === 'create') {
       const name = this.createInput.value.replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, MAX_NAME) || 'New World'
-      void this.join({ create: true, publicName: name }, name)
+      void this.join({ create: true, publicName: name, mode: this.gameMode() }, name)
     } else if (this.panel === 'code') {
       const code = parseWorldCode(this.codeInput.value)
       if (!code) {
@@ -405,16 +420,24 @@ export default class MultiplayerScreen {
     }
     if (this.tab === 'mine') {
       if (!this.signedIn) {
-        if (!this.guestWorlds.length) return this.empty('No worlds on this device yet. Quick Play, Browse Worlds, create one, or join by code: the worlds you play show up here.')
-        for (const w of this.guestWorlds) this.list.appendChild(this.guestRow(w))
+        const guest = this.ofMode(this.guestWorlds)
+        if (!guest.length) return this.empty(`No ${this.modeWord()}worlds on this device yet. Quick Play, Browse Worlds, create one, or join by code: the worlds you play show up here.`)
+        for (const w of guest) this.list.appendChild(this.guestRow(w))
         return
       }
-      if (!this.mine.length) return this.empty('No worlds yet. Browse Worlds, create one, or join a friend.')
-      for (const w of this.mine) this.list.appendChild(this.myRow(w))
+      const mine = this.ofMode(this.mine)
+      if (!mine.length) return this.empty(`No ${this.modeWord()}worlds yet. Browse Worlds, create one, or join a friend.`)
+      for (const w of mine) this.list.appendChild(this.myRow(w))
     } else {
-      if (!this.browse.length) return this.empty('No active worlds right now. Create one!')
-      for (const w of this.browse) this.list.appendChild(this.browseRow(w))
+      const browse = this.ofMode(this.browse)
+      if (!browse.length) return this.empty(`No active ${this.modeWord()}worlds right now. Create one!`)
+      for (const w of browse) this.list.appendChild(this.browseRow(w))
     }
+  }
+
+  /** 'Creative ' in creative (for the empty-list lines) */
+  private modeWord() {
+    return this.gameMode() === 'creative' ? 'Creative ' : ''
   }
 
   private empty(text: string) {

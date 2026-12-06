@@ -546,6 +546,70 @@ const horseOf = (c: Coat): Painter => (part, face, x, y, w, h) => {
   return body(1717 + part)
 }
 
+/** cat coats (sim/mobs.ts CAT_COATS): fur, its stripes (tabby), a pale or dark pattern, eye colour */
+type CatCoat = { fur: Rgb; stripe?: Rgb; pattern?: 'points' | 'calico' | 'tuxedo' | 'white'; eyes: Rgb }
+const CAT_COATS: CatCoat[] = [
+  { fur: [150, 144, 134], stripe: [78, 72, 66], eyes: [120, 196, 80] },
+  { fur: [226, 146, 64], stripe: [178, 96, 36], eyes: [226, 190, 60] },
+  { fur: [38, 36, 42], eyes: [236, 200, 40] },
+  { fur: [238, 236, 230], eyes: [90, 160, 230] },
+  { fur: [228, 214, 190], pattern: 'points', eyes: [80, 150, 236] },
+  { fur: [240, 236, 228], pattern: 'calico', eyes: [200, 170, 60] },
+  { fur: [34, 32, 36], pattern: 'tuxedo', eyes: [140, 210, 90] },
+  { fur: [120, 128, 142], eyes: [226, 170, 60] }
+]
+/** a cat in its coat: parts 0 head, 1 nose, 2-3 ears, 4 body, 5-8 legs, 9 tail, 10 the collar (tamed) */
+const catOf = (c: CatCoat): Painter => (part, face, x, y, w, h) => {
+  const pale: Rgb = [244, 240, 234]
+  const dark: Rgb = [84, 60, 48]
+  const fur = (seed: number): Rgb => {
+    if (c.pattern === 'calico') {
+      const blob = hash(Math.floor(x / 2) + part * 7, Math.floor(y / 2), 1801)
+      if (blob > 0.72) return noisy([214, 128, 52], x, y, seed)
+      if (blob < 0.2) return noisy([46, 40, 40], x, y, seed)
+    }
+    if (c.stripe && (y % 4 === 0 || (y % 4 === 1 && hash(x, y + part * 16, 1802) < 0.35))) return noisy(c.stripe, x, y, seed, 0.08)
+    return noisy(c.fur, x, y, seed, c.fur[0] < 60 ? 0.2 : 0.1)
+  }
+  if (part === 10) {
+    if (face === 'front' && y === 1 && x === Math.floor(w / 2)) return [236, 196, 70]
+    return noisy([60, 120, 210], x, y, 1803)
+  }
+  if (part === 0) {
+    if (face === 'front') {
+      if (y === 1 && (x === 1 || x === w - 2)) return c.eyes
+      if (y === 1 && (x === 0 || x === w - 1) && c.pattern === 'points') return noisy(dark, x, y, 1804)
+      if (c.pattern === 'points') return noisy(dark, x, y, 1805)
+      if (c.pattern === 'tuxedo' && y >= 2) return noisy(pale, x, y, 1806, 0.05)
+    }
+    return fur(1807)
+  }
+  if (part === 1) {
+    if (face === 'front' && y === 0 && x === 1) return [214, 130, 140]
+    if (c.pattern === 'points') return noisy(dark, x, y, 1808)
+    if (c.pattern === 'tuxedo' || c.pattern === 'calico') return noisy(pale, x, y, 1809, 0.05)
+    return noisy(shade(c.fur, c.fur[0] < 60 ? 1.15 : 1.08), x, y, 1810)
+  }
+  if (part === 2 || part === 3) {
+    if (face === 'front') return noisy([214, 150, 156], x, y, 1811)
+    return c.pattern === 'points' ? noisy(dark, x, y, 1812) : fur(1813)
+  }
+  if (part >= 5 && part <= 8) {
+    if (y >= h - 1 && (c.pattern === 'tuxedo' || c.pattern === 'calico')) return noisy(pale, x, y, 1814, 0.05)
+    if (c.pattern === 'points' && y >= 2) return noisy(dark, x, y, 1815)
+    return fur(1816 + part)
+  }
+  if (part === 9) {
+    if (c.pattern === 'points') return noisy(dark, x, y, 1821)
+    if (c.stripe && y % 3 === 0) return noisy(c.stripe, x, y, 1822, 0.08)
+    if (c.pattern === 'tuxedo' && y >= h - 1) return noisy(pale, x, y, 1823, 0.05)
+    return fur(1824)
+  }
+  // the body: a pale chest and belly on a tuxedo cat (its box's back face is the chest, bottom the belly)
+  if (c.pattern === 'tuxedo' && (face === 'back' || (face === 'top' && y >= 1))) return noisy(pale, x, y, 1825, 0.05)
+  return fur(1826)
+}
+
 /** painters that come in skin columns (townsfolk: one per profession) */
 const VARIANT_PAINTERS: Record<string, (col: number) => Painter> = {
   19: col => townsfolk(LOOKS[col] ?? LOOKS[0]),
@@ -553,7 +617,9 @@ const VARIANT_PAINTERS: Record<string, (col: number) => Painter> = {
   // sheep: one wool colour per cell (8 x 2: the atlas stays 512 wide)
   5: col => sheepOf(col === 0 ? SHEEP_WHITE : (COLOR_RGB[COLORS[col]] ?? SHEEP_WHITE)),
   // horses: one coat per cell (4 x 2)
-  33: col => horseOf(HORSE_COATS[col] ?? HORSE_COATS[0])
+  33: col => horseOf(HORSE_COATS[col] ?? HORSE_COATS[0]),
+  // cats: one coat per cell (4 x 2)
+  34: col => catOf(CAT_COATS[col] ?? CAT_COATS[0])
 }
 
 const PAINTERS: Record<string, Painter> = {

@@ -1,5 +1,5 @@
 import type Saves from '../../saves'
-import { cleanWorldName, type WorldMeta } from '../../saves'
+import { cleanWorldName, modeOf, type GameMode, type WorldMeta } from '../../saves'
 
 const MAX_NAME = 32
 
@@ -11,27 +11,36 @@ const playTime = (s: number) => {
 }
 
 /**
- * Select World (single player): the player's own worlds on this device (per
- * Bloxity account; guests have their own) with picture, last played date and
- * play time; play, create (name + optional seed), rename or delete (asks first).
+ * My World (Select World, single player): the player's own worlds on this device (per Bloxity account;
+ * guests have their own), Survival and Creative together, newest first, each with its picture, last
+ * played date, mode and play time; play, create (name, optional seed, the mode), rename or delete (asks
+ * first). Everything is on the device (IndexedDB): it all works with no internet.
  */
 export default class WorldsScreen {
   /** scope: whose worlds ("user:<id>" / "guest"); who: a name for the subtitle (null = guest) */
-  constructor(saves: Saves, scope: () => string, who: () => string | null) {
+  /** gameMode: the mode chosen on the title (a new world starts in it unless the player picks the other) */
+  constructor(saves: Saves, scope: () => string, who: () => string | null, gameMode: () => GameMode = () => 'survival') {
     this.saves = saves
     this.scope = scope
     this.who = who
+    this.gameMode = gameMode
     this.root.className = 'worlds-screen hidden'
     this.root.innerHTML = `
       <div class="worlds-title">Select World</div>
       <div class="worlds-sub">Your worlds are saved on this device</div>
+      <div class="worlds-offline hidden">You are offline. Your worlds still work: play on!</div>
       <div class="worlds-box">
         <div class="worlds-list"></div>
         <div class="worlds-create hidden">
           <div class="worlds-title small">Create New World</div>
           <label>World Name<input class="worlds-name" maxlength="${MAX_NAME}" /></label>
           <label>Seed (optional)<input class="worlds-seed" maxlength="40" placeholder="Leave empty for a random world" /></label>
-          <div class="worlds-mode">Game Mode: Survival</div>
+          <div class="worlds-mode-label">Game Mode</div>
+          <div class="worlds-mode-pick">
+            <button class="button w-mode survival" type="button">Survival</button>
+            <button class="button w-mode creative" type="button">Creative</button>
+          </div>
+          <div class="worlds-mode"></div>
         </div>
         <div class="worlds-confirm hidden">
           <div class="worlds-title small">Delete this world?</div>
@@ -87,6 +96,13 @@ export default class WorldsScreen {
     q('.w-rename').addEventListener('click', () => this.showRename())
     q('.w-rename-ok').addEventListener('click', () => void this.renameSelected())
     q('.w-rename-back').addEventListener('click', () => this.showList())
+    q('.w-mode.survival').addEventListener('click', () => this.pickMode('survival'))
+    q('.w-mode.creative').addEventListener('click', () => this.pickMode('creative'))
+    // online or not: a note that the worlds here never need the internet
+    const net = () => q('.worlds-offline').classList.toggle('hidden', navigator.onLine)
+    window.addEventListener('online', net)
+    window.addEventListener('offline', net)
+    net()
     this.renameInput.addEventListener('keydown', e => e.key === 'Enter' && void this.renameSelected())
     for (const input of [this.nameInput, this.seedInput]) input.addEventListener('keydown', e => e.key === 'Enter' && this.create())
   }
@@ -94,6 +110,7 @@ export default class WorldsScreen {
   saves: Saves
   scope: () => string
   who: () => string | null
+  gameMode: () => GameMode
   renameBtn: HTMLButtonElement
   renameInput: HTMLInputElement
   subEl: HTMLElement
@@ -107,11 +124,15 @@ export default class WorldsScreen {
   worlds: WorldMeta[] = []
   selected = ''
   onPlay: ((meta: WorldMeta) => void) | null = null
-  onCreate: ((name: string, seed: string) => void) | null = null
+  onCreate: ((name: string, seed: string, mode: GameMode) => void) | null = null
+  /** the mode a new world is made in (Create New World: the title's, or the one picked) */
+  newMode: GameMode = 'survival'
   onCancel: (() => void) | null = null
 
   async open() {
     this.isOpen = true
+    // it opens on the world played last (the top one)
+    this.selected = ''
     this.root.classList.remove('hidden')
     this.showList()
     await this.refresh()
@@ -122,7 +143,7 @@ export default class WorldsScreen {
     if (!this.isOpen) return
     const scope = this.scope()
     const who = this.who()
-    this.subEl.textContent = who ? `${who}'s worlds, saved on this device` : 'Guest worlds, saved on this device (sign in to Bloxity to keep your own)'
+    this.subEl.textContent = who ? `Your worlds are saved on this device (${who})` : 'Your worlds are saved on this device'
     this.list.textContent = 'Loading...'
     const worlds = await this.saves.list(scope)
     // the account may have changed while loading: only the latest answer counts
@@ -160,9 +181,18 @@ export default class WorldsScreen {
     const names = new Set(this.worlds.map(w => w.name))
     while (names.has(n === 1 ? 'New World' : `New World (${n})`)) n++
     this.nameInput.value = n === 1 ? 'New World' : `New World (${n})`
+    this.pickMode(this.gameMode())
     this.seedInput.value = ''
     this.nameInput.focus()
     this.nameInput.select()
+  }
+
+  /** the mode for the new world: its button lit, a line on what it means */
+  private pickMode(mode: GameMode) {
+    this.newMode = mode
+    this.root.querySelectorAll('.w-mode').forEach(b => b.classList.toggle('selected', b.classList.contains(mode)))
+    ;(this.root.querySelector('.worlds-mode') as HTMLElement).textContent =
+      mode === 'creative' ? 'Every block, nothing runs out, no damage, and you can fly' : 'Gather, craft and build; keep fed and survive the night'
   }
 
   private showConfirm() {
@@ -192,7 +222,7 @@ export default class WorldsScreen {
   private create() {
     const name = cleanWorldName(this.nameInput.value)
     this.close()
-    this.onCreate?.(name, this.seedInput.value)
+    this.onCreate?.(name, this.seedInput.value, this.newMode)
   }
 
   private playSelected() {
@@ -236,7 +266,7 @@ export default class WorldsScreen {
       const played = document.createElement('div')
       played.textContent = `Last played: ${new Date(w.lastPlayed).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}`
       const mode = document.createElement('div')
-      mode.textContent = `Survival Mode · Total time: ${playTime(w.playTime)}`
+      mode.textContent = `${modeOf(w) === 'creative' ? 'Creative' : 'Survival'} Mode · Total time: ${playTime(w.playTime)}`
       text.append(name, played, mode)
       row.append(img, text)
       row.addEventListener('click', () => {

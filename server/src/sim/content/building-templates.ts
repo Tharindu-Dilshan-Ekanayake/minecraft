@@ -8,7 +8,8 @@
  *   stone family:  256 + slot * 16  : stairs 0-7 (facing * 2 + top), slab 8, top slab 9, double 10, wall 11
  *   wood type:     768 + slot * 64  : stairs 0-7, slab 8-10, fence 11, gate 12-19 (facing * 2 + open),
  *                                     door 20-35 (facing * 4 + upper * 2 + open), trapdoor 36-51 (facing * 4 + top * 2 + open)
- *   colour:       1408 + index * 16 : wool 0, carpet 1, stained glass 2, pane 3, terracotta 4, glazed 5, concrete 6, powder 7
+ *   colour:       1408 + index * 16 : wool 0, carpet 1, stained glass 2, pane 3, terracotta 4, glazed 5, concrete 6, powder 7,
+ *                                     paper lantern 8, glow lamp 9, tiles 10, quilted wool 11, candle 12
  *   copper stage: 1664 + stage * 16 : block 0, cut 1, cut stairs 2-9, cut slab 10-12
  */
 import { B, RENDER_SHAPE } from './ids.ts'
@@ -146,7 +147,26 @@ export const colorBlocks = (): BlockData[] =>
       { id: colorId(i, 4), name: `${c}_terracotta`, faces: cube(`${c}_terracotta`), hardness: 1.25, tool: 'pickaxe', requires: 'wood' },
       { id: colorId(i, 5), name: `${c}_glazed_terracotta`, faces: cube(`${c}_glazed_terracotta`), hardness: 1.4, tool: 'pickaxe', requires: 'wood' },
       { id: colorId(i, 6), name: `${c}_concrete`, faces: cube(`${c}_concrete`), hardness: 1.8, tool: 'pickaxe', requires: 'wood' },
-      { id: colorId(i, 7), name: `${c}_concrete_powder`, faces: cube(`${c}_concrete_powder`), hardness: 0.5, tool: 'shovel', sound: 'sand', hardensTo: colorId(i, 6) }
+      { id: colorId(i, 7), name: `${c}_concrete_powder`, faces: cube(`${c}_concrete_powder`), hardness: 0.5, tool: 'shovel', sound: 'sand', hardensTo: colorId(i, 6) },
+      // decoration (2026-12): glowing lamps, glossy checker tiles, quilted wool (slot 8 is the paper lantern)
+      { id: colorId(i, 9), name: `${c}_glow_lamp`, faces: cube(`${c}_glow_lamp`), light: 15, hardness: 0.3, sound: 'glass' },
+      { id: colorId(i, 10), name: `${c}_tiles`, faces: cube(`${c}_tiles`), hardness: 1.5, tool: 'pickaxe', requires: 'wood' },
+      { id: colorId(i, 11), name: `${c}_quilted_wool`, faces: cube(`${c}_quilted_wool`), hardness: 0.8, sound: 'leaf' },
+      // a candle: a little wax stick with a flame on top (warm light, softer than a torch)
+      {
+        id: colorId(i, 12),
+        name: `${c}_candle`,
+        faces: [`${c}_candle_side`, `${c}_candle_side`, `${c}_candle_top`, `${c}_candle_top`, `${c}_candle_side`, `${c}_candle_side`],
+        ...shaped,
+        solid: false,
+        shape: { kind: 'candle' },
+        cross: { texture: 'candle_flame', inset: 5.5, y0: 7, y1: 12.5 },
+        light: 12,
+        support: 'solid',
+        hardness: 0.1,
+        sound: 'leaf',
+        category: 'misc'
+      }
     )
     return out
   })
@@ -164,7 +184,11 @@ export const colorRecipes = (): RecipeData[] => [
     { id: `${c}_stained_glass_pane`, type: 'shaped', pattern: ['GGG', 'GGG'], key: { G: `${c}_stained_glass` }, result: { item: `${c}_stained_glass_pane`, count: 16 } },
     { id: `${c}_terracotta`, type: 'shaped', pattern: ['TTT', 'TDT', 'TTT'], key: { T: 'terracotta', D: `${c}_dye` }, result: { item: `${c}_terracotta`, count: 8 } },
     { id: `${c}_glazed_terracotta`, type: 'smelting', input: `${c}_terracotta`, result: { item: `${c}_glazed_terracotta` } },
-    { id: `${c}_concrete_powder`, type: 'shapeless', ingredients: [`${c}_dye`, 'sand', 'sand', 'sand', 'sand', 'gravel', 'gravel', 'gravel', 'gravel'], result: { item: `${c}_concrete_powder`, count: 8 } }
+    { id: `${c}_concrete_powder`, type: 'shapeless', ingredients: [`${c}_dye`, 'sand', 'sand', 'sand', 'sand', 'gravel', 'gravel', 'gravel', 'gravel'], result: { item: `${c}_concrete_powder`, count: 8 } },
+    { id: `${c}_glow_lamp`, type: 'shapeless', ingredients: [`${c}_stained_glass`, 'glimmer_dust'], result: { item: `${c}_glow_lamp` } },
+    { id: `${c}_tiles`, type: 'shaped', pattern: ['CC', 'CC'], key: { C: `${c}_concrete` }, result: { item: `${c}_tiles`, count: 4 } },
+    { id: `${c}_quilted_wool`, type: 'shaped', pattern: ['WW', 'WW'], key: { W: `${c}_wool` }, result: { item: `${c}_quilted_wool`, count: 4 } },
+    { id: `${c}_candle`, type: 'shapeless', ingredients: ['string', `${c}_dye`, 'bone_meal'], result: { item: `${c}_candle`, count: 2 } }
   ])
 ]
 

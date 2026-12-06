@@ -27,8 +27,20 @@ const CINDER_AMBIENT = new THREE.Color(0.4, 0.25, 0.2)
 const VISION_AMBIENT = new THREE.Color(0.6, 0.62, 0.7)
 const BLACK = new THREE.Color(0x050505)
 /** what the realm and the player's eyes change about the sky (content phase 9) */
-export type SkyMood = { cinder: boolean; vision: boolean; dark: boolean; drift?: boolean }
+/** cave: how deep under rock the eye is (0 open air .. 1 deep; main.ts eases it) */
+export type SkyMood = { cinder: boolean; vision: boolean; dark: boolean; drift?: boolean; cave?: number }
 const PLAIN: SkyMood = { cinder: false, vision: false, dark: false }
+/**
+ * Caves: deep under rock the fog turns to near black and closes in to CAVE_FOG_FAR, so tunnels sink into
+ * the dark with distance (the light itself is the terrain's flood-filled sky and block light); the far
+ * plane comes in behind it (CAVE_VIEW_FAR), so the GPU skips every chunk out there, and the sky, sun,
+ * moon, stars and clouds are not drawn. One lerp per frame, no new objects.
+ */
+const CAVE_FOG = new THREE.Color(0x040507)
+const CAVE_FOG_NEAR = 6
+const CAVE_FOG_FAR = 40
+const CAVE_VIEW_FAR = 56
+const OPEN_VIEW_FAR = 500
 /** content phase 12: the Drift: a deep violet void, stars always out, a cool dim light */
 const DRIFT_SKY = new THREE.Color(0x140a26)
 const DRIFT_AMBIENT = new THREE.Color(0.16, 0.12, 0.22)
@@ -341,6 +353,22 @@ export default class Sky {
       amb.setRGB(Math.max(amb.r, VISION_AMBIENT.r), Math.max(amb.g, VISION_AMBIENT.g), Math.max(amb.b, VISION_AMBIENT.b))
       this.ambient.intensity = Math.max(this.ambient.intensity, 0.75)
     }
+    // under rock: the fog sinks to black and closes in; the far plane follows it (never in front of the fog)
+    const cave = eye === 'air' && !mood.cinder && !mood.drift ? (mood.cave ?? 0) : 0
+    if (cave > 0.001) {
+      this.fog.color.lerp(CAVE_FOG, cave)
+      this.background.lerp(CAVE_FOG, cave)
+      this.fog.far += (Math.min(this.fog.far, CAVE_FOG_FAR) - this.fog.far) * cave
+      this.fog.near += (Math.min(this.fog.near, CAVE_FOG_NEAR) - this.fog.near) * cave
+    }
+    // (the far plane only comes in once the eye is half way under: a cave mouth still shows the sky)
+    const viewFar = OPEN_VIEW_FAR + (CAVE_VIEW_FAR - OPEN_VIEW_FAR) * Math.max(0, cave * 2 - 1)
+    if (Math.abs(this.camera.far - viewFar) > 1) {
+      this.camera.far = viewFar
+      this.camera.updateProjectionMatrix()
+    }
+    // the dome (300 blocks out) and the sun and moon (320) only while the far plane is past them
+    const open = viewFar >= 330
     if (mood.dark) {
       this.fog.color.copy(BLACK)
       this.background.copy(BLACK)
@@ -348,7 +376,7 @@ export default class Sky {
       this.fog.far = 9
     }
     // the dome only in open air (under water, in lava, in the Cinderlands, the Drift and Darkness the flat colour)
-    this.dome.visible = eye === 'air' && !mood.cinder && !mood.drift && !mood.dark
+    this.dome.visible = eye === 'air' && open && !mood.cinder && !mood.drift && !mood.dark
     if (this.dome.visible) {
       u.uBelow.value.copy(this.fog.color)
       this.dome.position.copy(this.camera.position)
@@ -368,16 +396,16 @@ export default class Sky {
     // behind rain clouds: sun, moon and stars fade
     this.sunMaterial.opacity = this.moonMaterial.opacity = 1 - oc * 0.95
     if (dusk > 0) this.sunMaterial.color.lerp(DUSK_SUN, dusk * 0.9)
-    this.sun.visible = eye === 'air' && dy > -0.2 && !mood.cinder && !mood.drift
-    this.moon.visible = eye === 'air' && dy < 0.2 && !mood.cinder && !mood.drift
+    this.sun.visible = eye === 'air' && open && dy > -0.2 && !mood.cinder && !mood.drift
+    this.moon.visible = eye === 'air' && open && dy < 0.2 && !mood.cinder && !mood.drift
     const starAlpha = mood.drift ? 1 : Math.max(0, 1 - d * 1.4) * (1 - oc)
     this.starMaterial.opacity = starAlpha
-    this.stars.visible = eye === 'air' && starAlpha > 0.02 && !mood.cinder
+    this.stars.visible = eye === 'air' && open && starAlpha > 0.02 && !mood.cinder
     this.stars.position.copy(cam)
     this.stars.rotation.set(0, 0, angle)
 
     // clouds drift east; hidden on LOW and when the options turn them off
-    const showClouds = this.cloudsOn && quality.get().name !== 'LOW' && eye === 'air' && !mood.cinder && !mood.drift
+    const showClouds = this.cloudsOn && quality.get().name !== 'LOW' && eye === 'air' && open && !mood.cinder && !mood.drift
     this.clouds.visible = showClouds
     if (showClouds) {
       this.cloudMaterial.color.setScalar(0.1 + 0.9 * d)

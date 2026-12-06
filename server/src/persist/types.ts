@@ -32,7 +32,14 @@ export type WorldRecord = {
   /** a private server: never in Browse / Quick Play; only its creator, members and people with the
    * invite code (its "server address", W05-7KQ) get in */
   private?: boolean
+  /** its game mode, chosen when it was made (missing = survival: every world from before creative) */
+  mode?: WorldMode
+  /** what is written on signs: ["x,y,z", lines] (sim/signs.ts) */
+  signs?: [string, string[]][]
 }
+export type WorldMode = 'survival' | 'creative'
+/** a stored / sent mode, cleaned (anything else is survival) */
+export const worldModeOf = (m: unknown): WorldMode => (m === 'creative' ? 'creative' : 'survival')
 
 /** invite secrets: 3 characters without look-alikes (no 0/O, 1/I) */
 export const INVITE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
@@ -51,6 +58,7 @@ export type WorldSummary = {
   inviteCode: string
   /** a private server (see WorldRecord.private) */
   private: boolean
+  mode: WorldMode
   lastActiveAt: number
   /** when players last left (newest last, at most 10): the queue's wait estimate */
   leaves: number[]

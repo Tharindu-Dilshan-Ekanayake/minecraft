@@ -1,5 +1,5 @@
 import { boxity } from '../../bloxity'
-import { ApiError, displayName, myWorlds, parseWorldCode, reserveWorld, type MyWorld } from '../../network/api'
+import { ApiError, displayName, modeOfWorld, myWorlds, parseWorldCode, reserveWorld, type MyWorld } from '../../network/api'
 import type { WorldTarget } from '../../network'
 
 const MAX_NAME = 32
@@ -34,7 +34,7 @@ export default class PrivateServerScreen {
         <div class="ps-or">or</div>
         <div class="ps-card">
           <div class="worlds-title small">Host a Private World</div>
-          <div class="worlds-mode">A new survival world, saved under its address. Share the address like a server address.</div>
+          <div class="worlds-mode ps-host-mode">A new survival world, saved under its address. Share the address like a server address.</div>
           <label class="ps-name-row">World Name<input class="ps-name" maxlength="${MAX_NAME}" autocomplete="off" /></label>
           <button class="button ps-host">Create New World</button>
           <div class="ps-new hidden">
@@ -110,9 +110,15 @@ export default class PrivateServerScreen {
   /** join a world (the UI runs the matchmaker join) */
   onJoin: ((target: WorldTarget, label: string) => Promise<unknown>) | null = null
   onBack: (() => void) | null = null
+  /** the game mode chosen on the title: new servers are made in it, the list shows its servers */
+  gameMode: () => 'survival' | 'creative' = () => 'survival'
 
   open() {
     this.isOpen = true
+    const creative = this.gameMode() === 'creative'
+    ;(this.root.querySelector('.ps-host-mode') as HTMLElement).textContent = creative
+      ? 'A new creative world (every block, nothing runs out), saved under its address. Share the address like a server address.'
+      : 'A new survival world, saved under its address. Share the address like a server address.'
     this.root.classList.remove('hidden')
     this.setStatus('')
     this.codeInput.value = ''
@@ -145,7 +151,7 @@ export default class PrivateServerScreen {
     try {
       const list = await myWorlds()
       if (gen !== this.generation) return
-      this.worlds = list.worlds.filter(w => w.private)
+      this.worlds = list.worlds.filter(w => w.private && modeOfWorld(w) === this.gameMode())
       this.render()
     } catch (e) {
       if (gen !== this.generation) return
@@ -194,7 +200,7 @@ export default class PrivateServerScreen {
     this.setStatus('Creating your server...')
     const gen = this.generation
     try {
-      const made = await reserveWorld(name)
+      const made = await reserveWorld(name, this.gameMode())
       if (gen !== this.generation) return
       this.showMade(made)
       this.setStatus('Your server is ready: share its address, then start it.')

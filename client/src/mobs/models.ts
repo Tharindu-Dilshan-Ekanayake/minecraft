@@ -191,6 +191,40 @@ const WOLF_PARTS: Part[] = [
 ]
 const COLLAR: Part = { size: [7, 2, 7], uv: [36, 22], pivot: [0, 10, 4.5] }
 
+// a cat eating from its owner's hand: head, nose and ears dip about the neck
+const CAT_NECK = { neck: [0, 8, 8] as [number, number, number], neckDrop: 0.15, neckFwd: -0.05 }
+/** cat (64 x 32 a coat): a small head with pointed ears and a little nose, a long low body, thin legs, a tail held up */
+const CAT_PARTS: Part[] = [
+  { size: [5, 4, 5], uv: [0, 0], pivot: [0, 9, 9.5], ...CAT_NECK },
+  { size: [3, 2, 2], uv: [0, 10], pivot: [0, 8, 13], ...CAT_NECK },
+  { size: [1, 1, 2], uv: [12, 10], pivot: [-1.5, 11.5, 9.5], ...CAT_NECK },
+  { size: [1, 1, 2], uv: [12, 10], pivot: [1.5, 11.5, 9.5], ...CAT_NECK },
+  { size: [4, 14, 5], uv: [20, 0], pivot: [0, 7.5, 0], rot: [-HALF, 0, 0] },
+  ...legs4([2, 6, 2], [40, 0], 1.1, 3, 5, -5, 0.8),
+  { size: [1, 9, 1], uv: [50, 0], pivot: [0, 9.5, -6.5], offset: [0, -4.5, 0], rot: [2.3, 0, 0] }
+]
+/** a tamed cat's collar (part 10) */
+const CAT_COLLAR: Part = { size: [6, 2, 3], uv: [0, 16], pivot: [0, 7.5, 8] }
+/**
+ * a tamed cat sitting: a shorter body tipped up (chest high and forward, its back still the box's front
+ * face: rot -PI + 0.42), on straight front legs, hind legs folded under, the head up over the chest, the
+ * tail curled round on the ground
+ */
+const CAT_SITTING: Part[] = [
+  ...CAT_PARTS.slice(0, 4).map(p => ({
+    ...p,
+    pivot: [p.pivot[0], p.pivot[1] + 4, p.pivot[2] - 6] as [number, number, number],
+    neck: [0, CAT_NECK.neck[1] + 4, CAT_NECK.neck[2] - 6] as [number, number, number]
+  })),
+  { size: [4, 9, 5], uv: [20, 0], pivot: [0, 6.6, -1.6], rot: [-Math.PI + 0.42, 0, 0] },
+  { size: [2, 6, 2], uv: [40, 0], pivot: [-1.1, 3, 2.2] },
+  { size: [2, 6, 2], uv: [40, 0], pivot: [1.1, 3, 2.2] },
+  { size: [2, 6, 2], uv: [40, 0], pivot: [-2, 1, -2.5], rot: [-HALF, 0, 0] },
+  { size: [2, 6, 2], uv: [40, 0], pivot: [2, 1, -2.5], rot: [-HALF, 0, 0] },
+  { size: [1, 9, 1], uv: [50, 0], pivot: [-1.5, 0.5, -5], offset: [0, -4.5, 0], rot: [HALF, 1.2, 0] },
+  { ...CAT_COLLAR, pivot: [0, 11, 2.5] }
+]
+
 // ---- content phase 10: townsfolk (head, nose, tunic, arms, legs, hat brim and crown, apron: unpainted parts are see-through)
 const TOWN_PARTS: Part[] = [
   { size: [8, 8, 8], uv: [0, 0], pivot: [0, 28, 0] },
@@ -298,6 +332,10 @@ export const MOB_MODELS: Record<string, MobModel> = {
   // horse: eight coats (4 x 2 cells of 64 x 64: the atlas 256 x 128); saddled
   33: { texSize: [[256, 128]], variants: 8, variantRows: 2, headBow: 1.5, parts: HORSE_PARTS },
   '33s': { texSize: [[256, 128]], variants: 8, variantRows: 2, headBow: 1.5, parts: [...HORSE_PARTS, SADDLE], painter: '33' },
+  // cat: eight coats (4 x 2 cells of 64 x 32); tamed with its collar; tamed and sitting
+  34: { texSize: [[256, 64]], variants: 8, variantRows: 2, parts: CAT_PARTS },
+  '34t': { texSize: [[256, 64]], variants: 8, variantRows: 2, parts: [...CAT_PARTS, CAT_COLLAR], painter: '34' },
+  '34ts': { texSize: [[256, 64]], variants: 8, variantRows: 2, parts: CAT_SITTING, painter: '34' },
   // wolf (64x32): wild; tamed with its red collar; tamed and sitting
   8: { texSize: [[64, 32]], parts: WOLF_PARTS },
   '8t': { texSize: [[64, 32]], parts: [...WOLF_PARTS, COLLAR], painter: '8' },
@@ -483,6 +521,7 @@ export const modelKey = (type: number, flags: number, variant = 0) => {
   if (type === 5 && flags & FLAG_SHEARED) return '5s'
   if (type === 33 && variant & VARIANT_SADDLE) return '33s'
   if (type === 8 && flags & FLAG_TAMED) return flags & FLAG_SITTING ? '8ts' : '8t'
+  if (type === 34 && flags & FLAG_TAMED) return flags & FLAG_SITTING ? '34ts' : '34t'
   if (type === 21 && flags & FLAG_CAPTAIN) return '21c'
   return TYPE_KEYS[type] ?? (TYPE_KEYS[type] = String(type))
 }

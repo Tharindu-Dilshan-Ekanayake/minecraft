@@ -184,6 +184,135 @@ body.title-photo .menu.start::after {
   display: none;
 }
 
+/* the title's two steps: first the game modes (.pick-mode), then the chosen mode's play buttons */
+.menu.start.pick-mode #multiplayer,
+.menu.start.pick-mode #play,
+.menu.start.pick-mode #private-server,
+.menu.start.pick-mode .mode-back,
+.menu.start:not(.pick-mode) .mode-pick,
+.menu:not(.start) .mode-pick,
+.menu:not(.start) .mode-back { display: none; }
+/* a short rise as a step comes in */
+.menu.start .mode-pick,
+.menu.start .mode-back,
+.menu.start #multiplayer,
+.menu.start #play,
+.menu.start #private-server { animation: menu-step-in 0.22s ease-out; }
+@keyframes menu-step-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+.mode-pick { position: relative; z-index: 2; width: min(380px, 90vw); margin: 0 0 14px; }
+.mode-title {
+  margin-bottom: 9px;
+  text-align: center;
+  font-family: 'Pixelify Sans', Avenir, Helvetica, Arial, sans-serif;
+  font-size: 1rem;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+  color: #fff;
+  text-shadow: 2px 2px 0 #000;
+}
+.mode-cards { display: flex; gap: 12px; }
+.mode-card {
+  position: relative;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 14px 8px 12px;
+  text-align: center;
+  font-family: 'Pixelify Sans', Avenir, Helvetica, Arial, sans-serif;
+  color: #fff;
+  text-shadow: 1px 1px 0 #000;
+  background: rgba(0, 0, 0, 0.55);
+  border: 2px solid rgba(255, 255, 255, 0.28);
+  box-shadow: 0 0 0 2px #111, 0 4px 0 2px rgba(0, 0, 0, 0.35);
+  cursor: pointer;
+  transition: transform 0.08s ease, filter 0.08s ease;
+}
+.mode-icon { width: 48px; height: 48px; margin-bottom: 4px; background: center / contain no-repeat; image-rendering: pixelated; }
+.mode-name { font-size: 1.4rem; line-height: 1.1; }
+.mode-sub { font-size: 0.74rem; line-height: 1.2; opacity: 0.85; min-height: 2.4em; }
+.mode-card.survival {
+  background:
+    repeating-conic-gradient(rgba(255, 255, 255, 0.05) 0 25%, transparent 0 50%) 0 0 / 6px 6px,
+    linear-gradient(#5fc23f, #3e8f2a);
+  border-color: #9be87c #24581a #24581a #9be87c;
+  box-shadow: 0 0 0 2px #111, 0 4px 0 2px rgba(0, 0, 0, 0.35), 0 0 20px rgba(140, 255, 120, 0.35);
+  text-shadow: 2px 2px 0 #1d4a14;
+}
+.mode-card.survival:hover { transform: translateY(-2px); filter: brightness(1.12); }
+.mode-card.survival:active { transform: translateY(1px); }
+.mode-card.survival .mode-icon { animation: mode-bob 2.4s ease-in-out infinite; }
+@keyframes mode-bob { 50% { transform: translateY(-3px) rotate(-6deg); } }
+.mode-go {
+  margin-top: 6px;
+  padding: 3px 16px;
+  font-size: 0.85rem;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  background: rgba(0, 0, 0, 0.3);
+  border: 2px solid rgba(196, 255, 171, 0.75);
+}
+.mode-soon {
+  position: absolute;
+  top: -10px;
+  right: -8px;
+  padding: 1px 6px;
+  font-size: 0.66rem;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  color: #3a2600;
+  text-shadow: none;
+  background: #f5bf2e;
+  border: 2px solid #111;
+  transform: rotate(5deg);
+}
+/* step two's header: the chosen mode; a tap goes back to the modes */
+.mode-back {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: min(360px, 88vw);
+  box-sizing: border-box;
+  margin: 0 0 10px;
+  padding: 5px 10px;
+  font-family: 'Pixelify Sans', Avenir, Helvetica, Arial, sans-serif;
+  font-size: 1.05rem;
+  color: #fff;
+  text-shadow: 1px 1px 0 #000;
+  background: rgba(0, 0, 0, 0.5);
+  border: 2px solid rgba(155, 232, 124, 0.6);
+  box-shadow: 0 0 0 2px #111;
+  cursor: pointer;
+}
+.mode-back:hover { background: rgba(0, 0, 0, 0.68); border-color: #9be87c; }
+.mode-back .mode-icon { width: 22px; height: 22px; margin: 0; }
+.mode-back-arrow { font-size: 0.75rem; color: #c4ffab; }
+.mode-back small { margin-left: auto; font-size: 0.72rem; opacity: 0.75; }
+@media (max-height: 520px) {
+  .mode-pick { margin: 0 0 8px; }
+  .mode-title { margin-bottom: 5px; font-size: 0.85rem; }
+  .mode-card { padding: 7px 8px; gap: 1px; }
+  .mode-icon { width: 30px; height: 30px; margin-bottom: 2px; }
+  .mode-name { font-size: 1.1rem; }
+  .mode-sub { display: none; }
+  .mode-go { margin-top: 3px; padding: 1px 12px; font-size: 0.75rem; }
+  .mode-back { padding: 3px 10px; margin-bottom: 7px; font-size: 0.95rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mode-card.survival .mode-icon,
+  .menu.start .mode-pick,
+  .menu.start .mode-back,
+  .menu.start #multiplayer,
+  .menu.start #play,
+  .menu.start #private-server { animation: none; }
+}
+
 .menu {
   z-index: 1;
   position: fixed;
@@ -909,6 +1038,8 @@ body.title-photo .menu.start::after {
   position: relative;
   width: 128px;
   height: 128px;
+  /* the painted ground is a few blocks wider than the view (it slides before it is painted again) */
+  overflow: hidden;
   border: 2px solid #1b1b1b;
   box-shadow: 0 0 0 2px #8b8b8b;
   background: rgba(0, 0, 0, 0.35);
@@ -1227,6 +1358,35 @@ body.mobile .minimap-view {
   color: #fff;
   background: #000;
   border: 2px solid #a0a0a0;
+}
+.worlds-offline {
+  margin: -4px 0 8px;
+  padding: 3px 10px;
+  font-size: 0.78rem;
+  color: #1d2b12;
+  background: #9ed36a;
+  border: 2px solid #000;
+}
+.worlds-mode-label {
+  margin: 0 0 4px;
+  font-size: 0.85rem;
+  color: #d0d0d0;
+}
+.worlds-mode-pick {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.worlds-mode-pick .button {
+  width: 100%;
+  margin: 0;
+  font-size: 1rem;
+}
+.worlds-mode-pick .button.selected {
+  color: #ffff8a;
+  border-color: #fff;
+  box-shadow: inset 0 0 0 2px #fff;
 }
 .worlds-mode,
 .worlds-confirm-text {
@@ -2209,6 +2369,15 @@ body.mobile:not(.portrait) .tc-zone {
   z-index: 1;
   outline: none;
   box-shadow: 0 0 0 3px #f4f4f4, inset 0 0 0 2px #f4f4f4, inset 0 0 0 3px rgba(0, 0, 0, 0.35);
+  /* the newly chosen slot pops a little (a transform: the compositor's work, no layout) */
+  animation: slot-pop 0.18s ease-out;
+}
+@keyframes slot-pop {
+  0% { transform: scale(1.14); }
+  100% { transform: scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bag .item.selected { animation: none; }
 }
 .hud {
   bottom: calc(82px * var(--k) + var(--hotbar-gap) + var(--safe-b));
@@ -2798,4 +2967,185 @@ body.mobile:not(.portrait):not(.realm-cinder):not(.realm-drift):has(.minimap:not
 @media (max-height: 290px) and (orientation: landscape) {
   .menu-foot { display: none; }
   .menu.start { padding-bottom: calc(8px + var(--safe-b)); }
+}
+
+/* ---- Creative (game mode) ---- */
+/* the title's creative card: sky blue, the block bobs and swells */
+.mode-card.creative {
+  background:
+    repeating-conic-gradient(rgba(255, 255, 255, 0.05) 0 25%, transparent 0 50%) 0 0 / 6px 6px,
+    linear-gradient(#3fa9d6, #2a6f9b);
+  border-color: #9fdcff #1b4766 #1b4766 #9fdcff;
+  box-shadow: 0 0 0 2px #111, 0 4px 0 2px rgba(0, 0, 0, 0.35), 0 0 20px rgba(120, 200, 255, 0.35);
+  text-shadow: 2px 2px 0 #143a55;
+}
+.mode-card.creative:hover { transform: translateY(-2px); filter: brightness(1.12); }
+.mode-card.creative:active { transform: translateY(1px); }
+.mode-card.creative .mode-go { border-color: rgba(190, 230, 255, 0.8); }
+.mode-card.creative .mode-icon { animation: mode-swell 3.2s ease-in-out infinite; }
+@keyframes mode-swell { 50% { transform: translateY(-3px) scale(1.08); } }
+.mode-back.creative { border-color: rgba(159, 220, 255, 0.65); }
+.mode-back.creative .mode-back-arrow { color: #bfe6ff; }
+/* creative's play step: the big first button (Multiplayer) is blue */
+.menu.start.creative-mode #multiplayer,
+.menu.start.creative-mode #multiplayer:hover {
+  width: min(360px, 88vw);
+  font-size: 1.7rem;
+  padding: 20px 10px;
+  background:
+    repeating-conic-gradient(rgba(255, 255, 255, 0.05) 0 25%, transparent 0 50%) 0 0 / 6px 6px,
+    linear-gradient(#3fa9d6, #2a6f9b);
+  border-color: #9fdcff #1b4766 #1b4766 #9fdcff;
+  box-shadow: 0 0 0 2px #111, 0 4px 0 2px rgba(0, 0, 0, 0.35), 0 0 18px rgba(120, 200, 255, 0.3);
+  text-shadow: 2px 2px 0 #143a55;
+}
+.menu.start.creative-mode #multiplayer:hover { filter: brightness(1.12); }
+@media (max-height: 520px) {
+  .menu.start.creative-mode #multiplayer { font-size: 1.3rem; padding: 10px 8px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mode-card.creative .mode-icon { animation: none; }
+}
+
+/* playing in creative: no hearts, hunger, armour, air or experience to show */
+body.creative .hud .hearts,
+body.creative .hud .hunger,
+body.creative .hud .armor-bar,
+body.creative .hud .air,
+body.creative .hud .xp-bar { display: none !important; }
+
+/* the creative inventory: the item list in place of the crafting grid (taller: the hotbar under it
+   is hidden while it is open, the screen has its own hotbar row) */
+.inv-screen.creative .inv-craft { display: none; }
+body.inv-creative .bag { visibility: hidden; }
+.creative-pane { margin-bottom: 8px; }
+.cr-tabs { display: flex; gap: 3px; margin-bottom: 6px; }
+.cr-tab {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 3px 4px;
+  font: inherit;
+  font-size: 0.72rem;
+  color: #3f3f3f;
+  background: #a8a8a8;
+  border: 2px solid;
+  border-color: #ffffff #555555 #555555 #ffffff;
+  cursor: pointer;
+}
+.cr-tab:hover { background: #bcbcbc; }
+.cr-tab.selected { background: #e2e2e2; border-color: #555555 #ffffff #ffffff #555555; }
+/* a picture on every tab; the chosen one's name on a line of its own below (it never spills over the tabs) */
+.cr-tab-name { margin: -2px 0 5px; font-size: 0.78rem; color: #3f3f3f; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cr-tab-icon { flex: none; width: 20px; height: 20px; background: center / contain no-repeat; image-rendering: pixelated; }
+.cr-row { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; }
+.cr-search {
+  flex: 1;
+  height: 32px;
+  box-sizing: border-box;
+  padding: 4px 8px;
+  font: inherit;
+  font-size: 0.85rem;
+  color: #fff;
+  background: #000;
+  border: 2px solid #a0a0a0;
+  outline: none;
+}
+.cr-search:focus { border-color: #fff; }
+.inv-screen .item.cr-bin { position: relative; flex: none; width: 34px; height: 34px; }
+.inv-screen .item.cr-bin::after {
+  content: '\2716';
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1rem;
+  color: #b3261e;
+}
+.cr-list {
+  display: grid;
+  grid-template-columns: repeat(9, 56px);
+  grid-auto-rows: 56px;
+  align-content: start;
+  gap: 2px;
+  /* into the screen's right padding: room for the scroll bar */
+  width: calc(100% + 12px);
+  height: calc(56px * 4 + 6px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.cr-empty { padding: 8px 0; text-align: center; font-size: 0.85rem; }
+@media (max-height: 520px) {
+  .cr-tab { padding: 2px; }
+  .cr-tab-name { margin-bottom: 3px; font-size: 0.7rem; }
+  .cr-tab-icon { width: 18px; height: 18px; }
+  .cr-row { margin-bottom: 4px; }
+  .cr-search { height: 26px; font-size: 0.75rem; }
+  .inv-screen .item.cr-bin { width: 26px; height: 26px; }
+  .cr-list { grid-template-columns: repeat(9, 40px); grid-auto-rows: 40px; height: calc(40px * 3 + 4px); }
+  .creative-pane { margin-bottom: 4px; }
+}
+
+/* ---- writing on a sign ---- */
+.sign-editor {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.45);
+}
+.sign-editor.hidden { display: none; }
+.sign-panel { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.sign-title { color: #fff; font-size: 1.1rem; text-shadow: 2px 2px 0 #000; }
+.sign-board {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: min(420px, 88vw);
+  padding: 14px 16px;
+  background:
+    repeating-linear-gradient(transparent 0 27px, rgba(80, 52, 24, 0.35) 27px 29px),
+    linear-gradient(#c49a62, #b0844c);
+  border: 4px solid #6b4a26;
+  box-shadow: 0 0 0 2px #111, 0 6px 0 2px rgba(0, 0, 0, 0.35);
+}
+.sign-line {
+  height: 30px;
+  padding: 0 6px;
+  font: inherit;
+  font-size: 1.15rem;
+  font-weight: 600;
+  text-align: center;
+  color: #2a1c0e;
+  background: transparent;
+  border: 2px solid transparent;
+  outline: none;
+}
+.sign-line:focus { border-color: rgba(60, 36, 14, 0.55); background: rgba(255, 240, 210, 0.18); }
+.sign-done {
+  min-width: 160px;
+  padding: 8px 18px;
+  font: inherit;
+  font-size: 1rem;
+  color: #fff;
+  text-shadow: 2px 2px 0 #3a3a3a;
+  background: #7d7d7d;
+  border: 2px solid;
+  border-color: #c6c6c6 #3b3b3b #3b3b3b #c6c6c6;
+  box-shadow: 0 0 0 2px #111;
+  cursor: pointer;
+}
+.sign-done:hover { background: #8f9bd6; }
+@media (max-height: 520px) {
+  .sign-board { padding: 8px 12px; }
+  .sign-line { height: 24px; font-size: 1rem; }
+  .sign-panel { gap: 6px; }
 }

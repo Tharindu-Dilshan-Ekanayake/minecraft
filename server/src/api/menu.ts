@@ -21,7 +21,7 @@
  */
 import { createEndpoint } from 'colyseus'
 import { verifyGameTokenCached } from '../bloxity/auth.ts'
-import { DEFAULT_WORLD, getStore, newInviteCode, WORLD_ID_RE, type PlayerWorldPatch, type WorldSummary } from '../persist/index.ts'
+import { DEFAULT_WORLD, getStore, newInviteCode, worldModeOf, WORLD_ID_RE, type PlayerWorldPatch, type WorldSummary } from '../persist/index.ts'
 import { GEN_LATEST } from '../sim/worldgen.ts'
 import { START_TIME } from '../sim/time.ts'
 import {
@@ -85,7 +85,7 @@ const account = async (ctx: Ctx): Promise<string | Response> => {
 }
 
 /** the public view of a world */
-const publicWorld = (w: WorldSummary) => ({ worldId: w.worldId, publicName: w.publicName, online: w.online })
+const publicWorld = (w: WorldSummary) => ({ worldId: w.worldId, publicName: w.publicName, online: w.online, mode: w.mode })
 
 /** a nickname as stored ('' = none): no control characters or markup, 32 characters at most */
 const cleanNickname = (v: unknown) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, MAX_NICKNAME) : '')
@@ -196,11 +196,13 @@ const roomWorlds = createEndpoint('/api/rooms/worlds', { method: 'GET' }, async 
 
 const quickPlay = createEndpoint('/api/quickplay', { method: 'GET' }, async ctx => {
   const exclude = new Set(queryList(ctx as Ctx, 'exclude'))
+  // the game mode chosen on the title: only worlds of that mode
+  const mode = worldModeOf(queryList(ctx as Ctx, 'mode')[0])
   try {
     const store = await getStore()
     const now = Date.now()
     // active worlds with a free public seat; a world with a queue is full for newcomers
-    const open = (await store.activeWorlds(now - ACTIVE_MS, BROWSE_SCAN)).filter(w => !w.private && !exclude.has(w.worldId) && w.online < PUBLIC_SEATS)
+    const open = (await store.activeWorlds(now - ACTIVE_MS, BROWSE_SCAN)).filter(w => !w.private && w.mode === mode && !exclude.has(w.worldId) && w.online < PUBLIC_SEATS)
     const queues = open.length ? await store.queueCounts(open.map(w => w.worldId), now) : new Map<string, number>()
     const pick = open.filter(w => !queues.get(w.worldId)).sort((a, b) => b.online - a.online || b.lastActiveAt - a.lastActiveAt)[0]
     return json(200, pick ? { maxOnline: MAX_ONLINE, publicSeats: PUBLIC_SEATS, ...publicWorld(pick) } : { maxOnline: MAX_ONLINE, publicSeats: PUBLIC_SEATS, create: true })
@@ -305,8 +307,9 @@ const reserve = createEndpoint('/api/worlds/reserve', { method: 'POST' }, async 
   }
   const who = key ?? `ip:${(req?.headers.get('x-forwarded-for') ?? '').split(',')[0].trim() || req?.headers.get('x-real-ip') || 'local'}`
   if (!reserveAllowed(who)) return json(429, { error: 'too many new servers: try again in a minute' })
-  const body = ((ctx as Ctx).body ?? {}) as { publicName?: unknown }
+  const body = ((ctx as Ctx).body ?? {}) as { publicName?: unknown; mode?: unknown }
   const name = cleanNickname(body.publicName) || 'Private Server'
+  const mode = worldModeOf(body.mode)
   try {
     const store = await getStore()
     const now = Date.now()
@@ -328,7 +331,8 @@ const reserve = createEndpoint('/api/worlds/reserve', { method: 'POST' }, async 
         createdAt: now,
         lastActiveAt: now,
         inviteCode,
-        private: true
+        private: true,
+        mode
       })
       if (ok) return json(200, { worldId: id, invite: `${id}-${inviteCode}`, publicName: name })
     }

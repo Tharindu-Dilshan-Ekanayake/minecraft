@@ -363,6 +363,27 @@ export const B = {
   water_flow: 2160,
   /** flowing lava (water.ts): level 1..7 at lava_flow + level - 1, falling lava at lava_flow + 7 */
   lava_flow: 2168,
+  // decoration (2026-12): hanging ivy, ferns
+  ivy: 2176,
+  fern: 2177,
+  /** data/decor.ts: signs (standing: facing; on a wall: side), paintings (design * 4 + side), banners (colour * 4 + side) */
+  sign_0: 2180,
+  wall_sign_n: 2184,
+  painting_0: 2192,
+  banner_0: 2224,
+  /** 2 x 2 paintings: design * 16 + part (0 bottom left, 1 bottom right, 2 top left, 3 top right, from the front) * 4 + side */
+  big_painting_0: 2288,
+  /** data/decor.ts lights: table lamps (+ colour slot, LAMP_COLORS), the floor lamp, a lamp post, a street lamp's
+   *  head, a garden lamp, a chandelier, wall lamps (+ side) */
+  table_lamp_0: 2352,
+  floor_lamp: 2368,
+  lamp_post: 2369,
+  street_lamp: 2370,
+  garden_lamp: 2371,
+  chandelier: 2372,
+  wall_lamp_n: 2376,
+  /** coloured beds (BED_COLORS): colour * 8 + (head 4) + facing (the red one is bed_foot_n...) */
+  color_bed_0: 2384,
   /** client only: chunk not loaded yet (solid, invisible, unbreakable) */
   unloaded: 255
 } as const

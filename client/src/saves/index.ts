@@ -18,7 +18,8 @@ export type WorldMeta = {
   /** who it belongs to: "user:<Bloxity userId>" or "guest" */
   owner: string
   name: string
-  mode: 'survival'
+  /** the game mode it was made in (worlds from before creative have survival) */
+  mode: GameMode
   seed: number
   created: number
   lastPlayed: number
@@ -27,6 +28,10 @@ export type WorldMeta = {
   /** small JPEG data URL of the last view ('' = none yet) */
   thumb: string
 }
+
+export type GameMode = 'survival' | 'creative'
+/** a saved world's game mode (anything unknown is survival) */
+export const modeOf = (w: { mode?: unknown }): GameMode => (w.mode === 'creative' ? 'creative' : 'survival')
 
 export type Spot = { x: number; y: number; z: number }
 export type WorldSave = {
@@ -46,6 +51,8 @@ export type WorldSave = {
   waypoints: unknown
   /** fed, bred and tamed animals (content phase 6; older saves have none) */
   mobs?: unknown
+  /** what is written on signs (2026-12; older saves have none) */
+  signs?: unknown
   /** head block of the player's bed (respawn point) */
   bed?: Spot | null
 }

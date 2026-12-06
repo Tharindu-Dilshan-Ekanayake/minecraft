@@ -949,6 +949,38 @@ for (const [c, rgb] of Object.entries(COLOR_RGB)) {
   // concrete: flat colour; its powder: grainy
   P[`${c}_concrete`] = t => t.each((x, y) => shade(rgb, 0.97 + hash(x, y, seed + 5) * 0.04))
   P[`${c}_concrete_powder`] = t => t.each((x, y) => shade(mix(rgb, [255, 255, 255], 0.12), 0.86 + hash(x, y, seed + 6) * 0.24))
+  // glow lamp: a dark metal frame and a cross of leading over frosted glass glowing from its middle
+  const glow = mix(rgb, [255, 250, 230], 0.5)
+  P[`${c}_glow_lamp`] = t =>
+    t.each((x, y) => {
+      if (x === 0 || y === 0 || x === 15 || y === 15) return shade(mix(rgb, [40, 36, 34], 0.7), 0.9)
+      if (x === 1 || y === 1 || x === 14 || y === 14) return shade(mix(rgb, [70, 64, 60], 0.5), 1)
+      if (x === 7 || x === 8 || y === 7 || y === 8) return shade(mix(rgb, [60, 54, 50], 0.55), 1.1)
+      const d = Math.hypot(x - 7.5, y - 7.5) / 7.5
+      return mix(glow, [255, 255, 255], Math.max(0, 0.75 - d) * 0.8 + hash(x, y, seed + 7) * 0.05)
+    })
+  // glossy tiles: four bevelled squares in two shades, pale grout, a soft gleam in each top corner
+  const tileLight = mix(rgb, [255, 255, 255], 0.28)
+  P[`${c}_tiles`] = t =>
+    t.each((x, y) => {
+      if (x % 8 === 0 || y % 8 === 0) return mix(rgb, [236, 232, 224], 0.75)
+      const base = ((x >> 3) + (y >> 3)) % 2 === 0 ? rgb : tileLight
+      const lx = x % 8
+      const ly = y % 8
+      if (lx === 1 || ly === 1) return mix(base, [255, 255, 255], lx === 1 && ly === 1 ? 0.3 : 0.16)
+      if (lx === 7 || ly === 7) return shade(base, 0.86)
+      if (lx + ly <= 5) return mix(base, [255, 255, 255], 0.1)
+      return shade(base, 0.98 + hash(x, y, seed + 8) * 0.03)
+    })
+  // quilted wool: puffy diamonds between stitched seams
+  P[`${c}_quilted_wool`] = t =>
+    t.each((x, y) => {
+      const a = (x + y) % 8
+      const b = (((x - y) % 8) + 8) % 8
+      if (a === 0 || b === 0) return shade(rgb, (x + y) % 2 === 0 ? 0.62 : 0.72)
+      const puff = Math.min(a, 8 - a, b, 8 - b) / 4
+      return shade(rgb, 0.86 + puff * 0.2 + fbm(x, y, seed + 9) * 0.05)
+    })
 }
 
 // copper as it ages: bright metal, tarnished, patches of green, all verdigris
@@ -1321,6 +1353,472 @@ Object.assign(P, {
   flower_pot_bottom: (t: Tile) => t.each((x, y) => (x >= 5 && x <= 10 && y >= 5 && y <= 10 ? shade([158, 82, 54], 0.8) : null))
 })
 for (const [c, rgb] of Object.entries(COLOR_RGB)) P[`${c}_paper_lantern_side`] = t => paperLantern(t, rgb)
+
+// ------------------------------------------------------------ decoration (2026-12): candles, ivy, ferns
+// candles: the wax box covers texels 6..9 across and 9..15 down on its sides, 6..9 square on top
+for (const [c, rgb] of Object.entries(COLOR_RGB)) {
+  const wax = mix(rgb, [250, 244, 226], 0.18)
+  const melt = mix(wax, [255, 255, 255], 0.24)
+  P[`${c}_candle_side`] = t =>
+    t.each((x, y) => {
+      if (x < 6 || x > 9 || y < 9) return null
+      // a drip or two down from the melted rim, lit on the left
+      const drip = y <= (x === 7 ? 11 : x === 9 ? 10 : 9)
+      const s = x === 6 ? 1.1 : x === 9 ? 0.82 : 1
+      return shade(drip ? melt : wax, s * (0.96 + hash(x, y, 1501) * 0.06))
+    })
+  P[`${c}_candle_top`] = t =>
+    t.each((x, y) => {
+      if (x < 6 || x > 9 || y < 6 || y > 9) return null
+      if (x === 7 && y === 7) return [44, 32, 26]
+      return x >= 7 && x <= 8 && y >= 7 && y <= 8 ? shade(wax, 0.85) : melt
+    })
+}
+// the flame (squeezed into a little crossed pair above the wick): a teardrop, white-hot inside
+P.candle_flame = t =>
+  t.each((x, y) => {
+    if (y >= 13) return x >= 7 && x <= 8 ? [44, 32, 26] : null
+    const w = y >= 9 ? 5.5 - (y - 9) * 0.9 : 0.6 + y * 0.55
+    const d = Math.abs(x - 7.5)
+    if (d > w) return null
+    if (d < w * 0.45 && y > 3) return GLOW_HOT
+    return d < w * 0.8 ? [255, 192, 74] : [242, 124, 34]
+  })
+// ivy: strands of small leaves hanging from the top edge (the long ones reach the bottom, so ivy under ivy joins up)
+P.ivy = t => {
+  t.each(() => null)
+  const leafA: Rgb = [66, 132, 50]
+  const leafB: Rgb = [98, 166, 64]
+  const stem: Rgb = [58, 92, 38]
+  const put = (x: number, y: number, c: Rgb) => {
+    if (x >= 0 && x < 16 && y >= 0 && y < 16) t.set(x, y, c)
+  }
+  for (let k = 0; k < 6; k++) {
+    const x0 = 1 + Math.round(k * 2.6) + Math.floor(hash(k, 1, 1511) * 2)
+    const h = k % 2 === 0 ? 16 : 7 + Math.floor(hash(k, 2, 1511) * 6)
+    for (let y = 0; y < h; y++) {
+      const x = x0 + (Math.sin((y + k * 5) * 0.6) > 0.55 ? 1 : 0)
+      put(x, y, shade(stem, 0.9 + hash(x, y, 1512) * 0.2))
+      if ((y + k * 2) % 3 !== 1) continue
+      // a leaf: two by two, on alternate sides, a light corner
+      const side = (Math.floor(y / 3) + k) % 2 ? -1 : 1
+      const c = hash(k, y, 1513) > 0.5 ? leafA : leafB
+      put(x + side, y, shade(c, 1.15))
+      put(x + side * 2, y, c)
+      put(x + side, y + 1, shade(c, 0.9))
+      put(x + side * 2, y + 1, shade(c, 0.8))
+    }
+  }
+}
+// signs: pale planks, the boards running across
+P.sign = t =>
+  t.each((x, y) => {
+    const board = y >> 2
+    if ((y & 3) === 3) return shade([150, 112, 66], 0.92)
+    return shade([190, 152, 98], 0.92 + hash(x >> 2, board, 1611) * 0.08 + fbm(x * 0.5, y * 2, 1612) * 0.06)
+  })
+
+// banners: a rod (rows 0-1), the cloth with a trim, an emblem and a swallowtail notch
+for (const [c, rgb] of Object.entries(COLOR_RGB)) {
+  const lum = rgb[0] * 0.3 + rgb[1] * 0.59 + rgb[2] * 0.11
+  const trim = lum > 150 ? shade(rgb, 0.68) : mix(rgb, [255, 228, 150], 0.6)
+  P[`${c}_banner`] = t =>
+    t.each((x, y) => {
+      if (y <= 1) return x >= 1 && x <= 14 ? shade([112, 78, 44], y === 0 ? 1.1 : 0.82) : null
+      if (x < 2 || x > 13) return null
+      if (y >= 13 && Math.abs(x - 7.5) < (y - 12) * 1.6) return null
+      if (x === 2 || x === 13 || y === 2) return trim
+      const d = Math.abs(x - 7.5) + Math.abs(y - 7.5)
+      if (d < 1.2 || (d >= 3 && d < 4.1)) return trim
+      return shade(rgb, 0.92 + Math.sin(x * 1.4) * 0.06 + hash(x, y, 1601) * 0.03)
+    })
+}
+
+// ------------------------------------------------------------ lights (2026-12)
+// Each shape's boxes take the texels where they sit (sim/shapes.ts), so a side tile is painted in bands: the
+// rows are heights (row 0 = the top of the block), the columns where each box stands.
+const LAMP_BRASS: Rgb = [196, 154, 74]
+const LAMP_BRASS_LIGHT: Rgb = [232, 198, 112]
+const LAMP_BRASS_DARK: Rgb = [128, 92, 42]
+const LINEN: Rgb = [240, 226, 196]
+/** fabric lit from inside: brightest in the middle rows, fine vertical pleats */
+const shadeCloth = (rgb: Rgb, x: number, y: number, top: number, bottom: number) => {
+  const mid = (top + bottom) / 2
+  const lit = 0.32 + 0.3 * (1 - Math.abs(y - mid) / ((bottom - top) / 2))
+  return shade(mix(rgb, [255, 246, 220], lit), (x % 2 ? 0.95 : 1.04) * (0.98 + hash(x, y, 1701) * 0.04))
+}
+// table lamps: the shade (rows 2-8, columns 3-12) with a trim top and bottom, a brass stem and foot
+for (const [c, rgb] of Object.entries(COLOR_RGB)) {
+  const trim = shade(mix(rgb, LAMP_BRASS, 0.35), 0.78)
+  P[`${c}_table_lamp_side`] = t =>
+    t.each((x, y) => {
+      if (y >= 2 && y <= 8 && x >= 3 && x <= 12) return y === 2 || y === 8 ? trim : shadeCloth(rgb, x, y, 2, 8)
+      if (y >= 9 && y <= 14 && x >= 7 && x <= 8) return x === 7 ? LAMP_BRASS_LIGHT : LAMP_BRASS
+      if (y === 15 && x >= 5 && x <= 10) return x === 5 ? LAMP_BRASS : LAMP_BRASS_DARK
+      return null
+    })
+  // from above: the shade's rim, a wire ring, the bulb glowing inside
+  P[`${c}_table_lamp_top`] = t =>
+    t.each((x, y) => {
+      if (x < 3 || x > 12 || y < 3 || y > 12) return null
+      if (x === 3 || x === 12 || y === 3 || y === 12) return trim
+      const d = Math.hypot(x - 7.5, y - 7.5)
+      return d < 1.8 ? GLOW_HOT : mix(GLOW, mix(rgb, [255, 240, 210], 0.55), Math.min(1, d / 5))
+    })
+}
+// floor lamp: a linen shade (rows 0-5), a bronze pole (columns 7-8) and a heavy foot (row 15)
+P.floor_lamp_side = t =>
+  t.each((x, y) => {
+    if (y <= 5 && x >= 3 && x <= 12) return y === 0 || y === 5 ? shade(LINEN, 0.8) : shadeCloth(LINEN, x, y, 0, 5)
+    if (y >= 6 && y <= 14 && x >= 7 && x <= 8) return x === 7 ? shade(LAMP_BRASS_DARK, 1.25) : LAMP_BRASS_DARK
+    if (y === 15 && x >= 4 && x <= 11) return shade(LAMP_BRASS_DARK, 0.8)
+    return null
+  })
+// from above: the shade's rim, a dark wire ring (also the foot's edge), the light inside
+P.floor_lamp_top = t =>
+  t.each((x, y) => {
+    if (x < 3 || x > 12 || y < 3 || y > 12) return null
+    if (x === 3 || x === 12 || y === 3 || y === 12) return shade(LINEN, 0.82)
+    if (x === 4 || x === 11 || y === 4 || y === 11) return shade(LAMP_BRASS_DARK, 0.85)
+    return Math.hypot(x - 7.5, y - 7.5) < 1.8 ? GLOW_HOT : GLOW
+  })
+// lamp post: a slim column of dark painted iron, a light edge, a ring every half block
+const POST: Rgb = [46, 50, 58]
+P.lamp_post = t => t.each((x, y) => (y % 8 === 0 ? shade(POST, 1.5) : shade(POST, x === 6 ? 1.45 : x === 9 ? 0.8 : 1 + hash(x, y, 1702) * 0.06)))
+P.lamp_post_top = t => t.each((x, y) => (x === 6 || x === 9 || y === 6 || y === 9 ? shade(POST, 1.2) : POST))
+// street lamp: the post (rows 7-15), a collar (row 6), a glass lantern (rows 1-5, a frame round it), a cap (row 0)
+P.street_lamp_side = t =>
+  t.each((x, y) => {
+    if (y === 0) return x >= 3 && x <= 12 ? shade(POST, 1.3) : null
+    if (y <= 5) {
+      if (x < 4 || x > 11) return null
+      if (x === 4 || x === 11 || y === 1 || y === 5) return shade(POST, 1.1)
+      return x >= 6 && x <= 9 && y >= 2 && y <= 4 ? GLOW_HOT : GLOW
+    }
+    if (y === 6) return x >= 5 && x <= 10 ? shade(POST, 1.35) : null
+    return x >= 6 && x <= 9 ? shade(POST, x === 6 ? 1.45 : x === 9 ? 0.8 : 1) : null
+  })
+P.street_lamp_top = t => t.each((x, y) => (x >= 7 && x <= 8 && y >= 7 && y <= 8 ? shade(POST, 1.6) : x === 3 || x === 12 || y === 3 || y === 12 ? shade(POST, 1.15) : shade(POST, 1.3)))
+// from below: the cap's edge, a ring of the lantern's glass, the collar
+P.street_lamp_bottom = t =>
+  t.each((x, y) => {
+    if (x === 4 || x === 11 || y === 4 || y === 11) return GLOW
+    return shade(POST, x >= 5 && x <= 10 && y >= 5 && y <= 10 ? 1.1 : 1.3)
+  })
+// garden lamp: a pale stone bollard (rows 8-15), a glowing band behind thin bars (rows 4-7), an iron cap (row 3)
+const BOLLARD: Rgb = [176, 172, 164]
+P.garden_lamp_side = t =>
+  t.each((x, y) => {
+    if (y === 3) return x >= 4 && x <= 11 ? shade(POST, 1.3) : null
+    if (x < 5 || x > 10 || y < 3) return null
+    if (y <= 7) return x === 5 || x === 10 || x === 7 || x === 8 ? (x === 7 || x === 8 ? (y === 5 ? GLOW_HOT : GLOW) : shade(POST, 1.2)) : y === 5 || y === 6 ? GLOW_HOT : GLOW
+    return shade(BOLLARD, (x === 5 ? 1.08 : x === 10 ? 0.86 : 1) * (y === 8 ? 0.85 : 0.96 + hash(x, y, 1703) * 0.06))
+  })
+P.garden_lamp_top = t => t.each((x, y) => (x >= 7 && x <= 8 && y >= 7 && y <= 8 ? shade(POST, 1.7) : shade(POST, x === 4 || x === 11 || y === 4 || y === 11 ? 1.1 : 1.35)))
+// chandelier: gilded hub and arms, a chain (rows 0-3), four candles (columns 1-2, 7-8, 13-14) with glowing tips
+P.chandelier_side = t =>
+  t.each((x, y) => {
+    const candle = x === 1 || x === 2 || x === 7 || x === 8 || x === 13 || x === 14
+    if (y <= 3) return x === 7 || x === 8 ? (y % 2 ? shade(IRON, 0.9) : IRON_DARK) : null
+    if (candle && y >= 5 && y <= 6) return y === 5 ? GLOW_HOT : GLOW
+    if (candle && y >= 7 && y <= 8) return shade([246, 238, 220], x % 2 ? 0.92 : 1)
+    return shade(LAMP_BRASS, (y === 9 ? 0.85 : 1) * (x % 3 === 0 ? 1.12 : 1))
+  })
+P.chandelier_top = t =>
+  t.each((x, y) => {
+    const tip = ((x === 1 || x === 2 || x === 13 || x === 14) && (y === 7 || y === 8)) || ((y === 1 || y === 2 || y === 13 || y === 14) && (x === 7 || x === 8))
+    return tip ? GLOW_HOT : shade(LAMP_BRASS, (x + y) % 4 === 0 ? 1.15 : 0.95)
+  })
+// wall lamp: a frosted glass globe glowing (rows 4-9) in a brass frame, the brass plate and arm below
+P.wall_lamp_side = t =>
+  t.each((x, y) => {
+    if (y >= 10) return shade(LAMP_BRASS, x % 2 ? 0.9 : 1.05)
+    if (x <= 4 || x >= 11 || y <= 3) return LAMP_BRASS_DARK
+    if (x === 5 || x === 10 || y === 4 || y === 9) return LAMP_BRASS
+    return Math.abs(x - 7.5) < 1.5 && y >= 6 && y <= 7 ? GLOW_HOT : mix(GLOW, [255, 255, 240], 0.25)
+  })
+P.wall_lamp_top = t => t.each((x, y) => (Math.hypot(x - 7.5, y - 7.5) < 3 ? mix(GLOW, [255, 255, 240], 0.3) : LAMP_BRASS))
+
+// ------------------------------------------------------------ modern building (2026-12)
+// smooth warm white render, barely any texture (it reads as a clean wall from any distance)
+P.white_plaster = t => t.each((x, y) => shade([238, 234, 226], 0.965 + fbm(x * 0.6, y * 0.6, 1801) * 0.05 + hash(x, y, 1802) * 0.015))
+// precast concrete panels: a sunk joint round each, four form-tie holes, a faint cloud
+P.concrete_panels = t =>
+  t.each((x, y) => {
+    const c: Rgb = [170, 170, 166]
+    if (x === 0 || y === 0) return shade(c, 0.74)
+    if (x === 15 || y === 15) return shade(c, 1.07)
+    if ((x === 3 || x === 12) && (y === 3 || y === 12)) return shade(c, 0.7)
+    return shade(c, 0.95 + fbm(x, y, 1803) * 0.08 + hash(x, y, 1804) * 0.02)
+  })
+// dark metal cladding: anthracite sheets with a standing seam every 4 texels
+P.dark_metal_panels = t =>
+  t.each((x, y) => {
+    const c: Rgb = [54, 58, 64]
+    const k = x % 4
+    if (k === 0) return shade(c, 1.45)
+    if (k === 1) return shade(c, 0.78)
+    return shade(c, 1 + (k === 2 ? 0.06 : 0) - y * 0.006 + hash(x, y, 1805) * 0.03)
+  })
+// walnut slats: upright battens with dark gaps between, a grain running down each
+P.wood_slats = t =>
+  t.each((x, y) => {
+    const c: Rgb = [116, 78, 48]
+    if (x % 4 === 3) return [34, 24, 18]
+    const slat = x >> 2
+    return shade(c, 0.88 + hash(slat, 0, 1806) * 0.16 + fbm(x * 2, y * 0.5, 1807 + slat) * 0.12 + (x % 4 === 0 ? 0.06 : 0))
+  })
+// big marble tiles: four squares, pale grout, soft grey veins
+P.marble_tiles = t =>
+  t.each((x, y) => {
+    if (x % 8 === 0 || y % 8 === 0) return [204, 202, 198]
+    const vein = Math.abs(Math.sin((x + y * 0.6) * 0.55 + fbm(x, y, 1808) * 3)) < 0.12
+    return shade(vein ? [186, 186, 190] : [236, 234, 230], 0.97 + hash(x, y, 1809) * 0.03)
+  })
+// terrazzo: creamy ground with chips of stone in a few colours
+const CHIPS: Rgb[] = [[120, 120, 124], [196, 150, 96], [204, 132, 120], [104, 140, 112], [64, 64, 70]]
+P.terrazzo = t =>
+  t.each((x, y) => {
+    const h = hash(x, y, 1810)
+    if (h > 0.84) return CHIPS[Math.floor(hash(x, y, 1811) * CHIPS.length)]
+    return shade([228, 222, 210], 0.96 + hash(x, y, 1812) * 0.05)
+  })
+// slate tiles: dark stone in staggered 8 x 4 tiles, each a slightly different shade
+P.slate_tiles = t =>
+  t.each((x, y) => {
+    const row = y >> 2
+    const off = row % 2 ? 4 : 0
+    if (y % 4 === 0 || (x + off) % 8 === 0) return [40, 42, 46]
+    const tile = ((x + off) >> 3) + row * 3
+    return shade([70, 74, 80], 0.9 + hash(tile, 0, 1813) * 0.18 + hash(x, y, 1814) * 0.05)
+  })
+// travertine: warm beige stone, soft horizontal bands, little pits, a joint on two sides
+P.travertine = t =>
+  t.each((x, y) => {
+    const c: Rgb = [218, 200, 166]
+    if (x === 0 || y === 0) return shade(c, 0.84)
+    if (hash(x, y, 1815) > 0.94) return shade(c, 0.8)
+    return shade(c, 0.95 + Math.sin(y * 1.3 + fbm(x, y, 1816) * 2.5) * 0.035 + hash(x, y, 1817) * 0.02)
+  })
+// framed glass: clear, in a slim black frame (rows of it make a modern window wall)
+P.framed_glass = t =>
+  t.each((x, y) => {
+    if (x === 0 || y === 0 || x === 15 || y === 15) return [30, 32, 36]
+    if ((x + y === 7 || x + y === 8) && x >= 2 && x <= 6) return [236, 246, 252]
+    return null
+  })
+
+// paintings: a dark wooden frame round a 14 x 14 picture (u, v: 0..13 inside the frame)
+const FRAME: Rgb = [96, 64, 38]
+const painting = (t: Tile, pic: (u: number, v: number) => Rgb) =>
+  t.each((x, y) => {
+    if (x === 0 || y === 0 || x === 15 || y === 15) return shade(FRAME, x === 0 || y === 0 ? 1.15 : 0.8)
+    return pic(x - 1, y - 1)
+  })
+const sky = (v: number, top: Rgb, low: Rgb, h: number) => mix(top, low, Math.min(1, v / h))
+P.sunset_sea_painting = t =>
+  painting(t, (u, v) => {
+    if (v < 8) {
+      const d = Math.hypot(u - 6.5, v - 6.2)
+      if (d < 2.3) return mix([255, 240, 170], [255, 196, 96], d / 2.3)
+      return sky(v, [104, 70, 140], [250, 168, 84], 8)
+    }
+    // the sea, the sun's path across it
+    const path = Math.abs(u - 6.5) < 2.2 - (v - 8) * 0.15 && hash(u, v, 1621) > 0.35
+    return path ? [252, 190, 100] : shade([40, 62, 112], 0.9 + ((u + v * 3) % 4 === 0 ? 0.18 : 0) + hash(u, v, 1622) * 0.05)
+  })
+P.mountain_lake_painting = t =>
+  painting(t, (u, v) => {
+    const peak = Math.min(2 + Math.abs(u - 4) * 1.2, 4 + Math.abs(u - 10) * 0.9)
+    if (v >= 10) {
+      // the lake mirrors the peaks
+      const m = 19 - v
+      if (m >= peak && m < 10) return mix([86, 112, 150], [60, 90, 140], 0.4)
+      return shade([70, 120, 176], 0.9 + hash(u, v, 1631) * 0.1)
+    }
+    if (v === 9) return [70, 128, 60]
+    if (v >= peak) return v < peak + 1.5 && peak < 5 ? [236, 240, 246] : shade([104, 104, 120], 0.85 + (u % 3 === 0 ? 0.1 : 0) + hash(u, v, 1632) * 0.08)
+    return sky(v, [110, 170, 230], [196, 226, 250], 9)
+  })
+P.flower_vase_painting = t =>
+  painting(t, (u, v) => {
+    const blooms: [number, number, Rgb][] = [[4, 3, [222, 60, 70]], [7, 2, [250, 210, 70]], [10, 3.5, [236, 120, 170]], [5.5, 5.5, [250, 250, 240]], [8.8, 5.6, [200, 80, 200]]]
+    for (const [bx, by, c] of blooms) {
+      const d = Math.hypot(u - bx, v - by)
+      if (d < 0.8) return [250, 220, 90]
+      if (d < 1.7) return shade(c, 1.05 - d * 0.1)
+    }
+    if (v >= 7 && v <= 11 && Math.abs(u - 7) <= (v === 7 ? 1 : v === 11 ? 1.5 : 2.4)) return shade([70, 110, 190], u < 7 ? 1.12 : 0.88)
+    if (v < 7 && v > 3 && (u === 6 || u === 8 || (u === 7 && v > 2))) return [66, 128, 52]
+    if (v >= 12) return shade([128, 84, 50], v === 12 ? 1.15 : 0.95)
+    return shade([84, 70, 96], 0.94 + hash(u >> 1, v >> 1, 1641) * 0.08)
+  })
+P.night_sky_painting = t =>
+  painting(t, (u, v) => {
+    const hill = 10 + Math.sin(u * 0.5) * 1.2
+    if (v >= hill) return u === 3 && v >= hill + 0.5 && v < hill + 2 ? [252, 210, 110] : shade([22, 34, 30], 0.9 + hash(u, v, 1651) * 0.1)
+    const moon = Math.hypot(u - 10, v - 3)
+    if (moon < 2.2 && Math.hypot(u - 9, v - 2.4) > 1.9) return [246, 238, 196]
+    if (hash(u, v, 1652) > 0.93) return [250, 250, 236]
+    const swirl = Math.sin(u * 0.7 + v * 0.9) * 0.5 + 0.5
+    return mix([18, 26, 70], [52, 78, 150], swirl * 0.5 + (1 - v / 10) * 0.2)
+  })
+P.green_hills_painting = t =>
+  painting(t, (u, v) => {
+    // a tree on the near hill
+    if (u >= 9 && u <= 10 && v >= 6 && v <= 8) return [96, 66, 40]
+    if (Math.hypot(u - 9.5, v - 4.5) < 2.3) return shade([52, 120, 50], 0.9 + hash(u, v, 1661) * 0.2)
+    const far = 7 + Math.sin(u * 0.45 + 1) * 1.2
+    const near = 9 + Math.sin(u * 0.35 + 3) * 1.5
+    if (v >= near) return shade([96, 168, 62], 0.92 + hash(u, v, 1662) * 0.1)
+    if (v >= far) return shade([132, 186, 90], 0.95 + hash(u, v, 1663) * 0.06)
+    const cloud = Math.hypot((u - 4) * 0.6, v - 2.5) < 1.4 || Math.hypot((u - 6) * 0.6, v - 2) < 1.2
+    return cloud ? [250, 250, 252] : sky(v, [120, 180, 236], [200, 230, 250], 8)
+  })
+P.sailboat_painting = t =>
+  painting(t, (u, v) => {
+    // the sail, the mast, the hull
+    if (u === 7 && v >= 2 && v <= 9) return [90, 62, 40]
+    if (u > 7 && v >= 3 && v <= 9 && u - 7 <= (v - 2) * 0.6) return shade([246, 244, 236], u === 8 ? 0.92 : 1)
+    if (u < 7 && v >= 4 && v <= 9 && 7 - u <= (v - 3) * 0.45) return [236, 232, 220]
+    if (v === 10 && u >= 3 && u <= 11) return [120, 70, 44]
+    if (v === 11 && u >= 4 && u <= 10) return [100, 58, 38]
+    if (v >= 10) return shade([40, 100, 160], 0.88 + ((u + v * 2) % 5 === 0 ? 0.2 : 0) + hash(u, v, 1671) * 0.06)
+    return sky(v, [130, 190, 240], [210, 236, 250], 10)
+  })
+P.cottage_painting = t =>
+  painting(t, (u, v) => {
+    // a red roof, white walls, a door and a window, a chimney, a path
+    if (u === 10 && v >= 2 && v <= 4) return [120, 70, 60]
+    if (v >= 3 && v <= 6 && Math.abs(u - 7) <= v - 1.5) return shade([186, 60, 50], (u + v) % 2 ? 1 : 0.9)
+    if (v >= 7 && v <= 11 && u >= 3 && u <= 11) {
+      if (u >= 6 && u <= 7 && v >= 9) return [110, 72, 44]
+      if (u === 9 && v === 8) return [250, 220, 120]
+      return shade([238, 232, 216], 0.95 + hash(u, v, 1681) * 0.05)
+    }
+    if (v >= 12) return Math.abs(u - 6.5) < (v - 10) * 0.8 ? [196, 170, 120] : shade([88, 160, 62], 0.92 + hash(u, v, 1682) * 0.1)
+    if (v === 11 || v >= 7) return shade([88, 160, 62], 0.95)
+    return sky(v, [120, 184, 240], [206, 232, 250], 8)
+  })
+P.shapes_painting = t =>
+  painting(t, (u, v) => {
+    if (Math.hypot(u - 4, v - 4) < 2.8) return [214, 58, 52]
+    if (u >= 7 && u <= 12 && v >= 2 && v <= 6) return [250, 200, 60]
+    if (v >= 7 && v <= 12 && Math.abs(u - 5) <= (v - 7) * 0.7) return [52, 92, 180]
+    if (u >= 9 && u <= 12 && v >= 9 && v <= 12) return (u + v) % 2 ? [30, 30, 36] : [240, 236, 226]
+    if (u === 8 || v === 7) return [36, 34, 40]
+    return [238, 228, 204]
+  })
+
+// 2 x 2 paintings: one 32 x 32 picture (a frame round 30 x 30) cut into four tiles; parts 0, 1 the bottom half, 2, 3 the top
+const bigPainting = (name: string, pic: (u: number, v: number) => Rgb) => {
+  for (let q = 0; q < 4; q++)
+    P[`${name}_big_painting_${q}`] = t =>
+      t.each((x, y) => {
+        const X = x + (q & 1) * 16
+        const Y = y + (q >> 1 ? 0 : 16)
+        if (X === 0 || Y === 0 || X === 31 || Y === 31) return shade(FRAME, X === 0 || Y === 0 ? 1.15 : 0.8)
+        if (X === 1 || Y === 1 || X === 30 || Y === 30) return shade([176, 136, 72], X === 1 || Y === 1 ? 1.1 : 0.85)
+        return pic(X - 2, Y - 2)
+      })
+}
+// a lighthouse on a cliff at sunset, its beam across the sky
+bigPainting('lighthouse', (u, v) => {
+  const tower = u >= 7 && u <= 10 && v >= 6 && v <= 17
+  if (u >= 6 && u <= 11 && v >= 3 && v <= 5) return v === 4 && u >= 7 && u <= 10 ? [255, 236, 150] : [60, 52, 50]
+  if (u >= 7 && u <= 10 && v === 2) return [170, 40, 36]
+  if (tower) return Math.floor((v - 6) / 3) % 2 ? [196, 46, 40] : shade([240, 236, 226], u === 7 ? 1.05 : 0.92)
+  const cliff = 18 + Math.max(0, u - 12) * 0.9 - Math.sin(u * 0.9) * 0.6
+  if (v >= cliff && u < 22) return shade([92, 80, 72], 0.85 + hash(u >> 1, v >> 1, 1701) * 0.25)
+  if (v >= 20) {
+    const glint = Math.abs(u - 21) < 3 - (v - 20) * 0.2 && hash(u, v, 1702) > 0.4
+    return glint ? [250, 186, 110] : shade([46, 70, 120], 0.88 + ((u + v * 3) % 5 === 0 ? 0.18 : 0))
+  }
+  // the beam: a pale wedge to the right of the lamp
+  if (u > 11 && Math.abs(v - 4 - (u - 11) * 0.12) < (u - 11) * 0.18) return mix(sky(v, [96, 66, 132], [252, 170, 96], 20), [255, 244, 200], 0.45)
+  const sun = Math.hypot(u - 21, v - 18)
+  if (sun < 3) return mix([255, 236, 160], [255, 180, 90], sun / 3)
+  return sky(v, [86, 60, 130], [252, 162, 88], 20)
+})
+// a river winding out of blue mountains between dark pines
+bigPainting('forest_river', (u, v) => {
+  const river = Math.abs(u - (14 + Math.sin(v * 0.35) * (v / 6))) < 0.6 + Math.max(0, v - 12) * 0.28
+  const pine = (cx: number, base: number, h: number) => v <= base && v >= base - h && Math.abs(u - cx) <= (v - (base - h)) * 0.35
+  for (const [cx, base, h] of [[3, 28, 14], [7, 26, 11], [24, 27, 13], [27.5, 29, 15], [20, 22, 7]] as const)
+    if (pine(cx, base, h)) return shade([30, 72, 44], 0.85 + hash(u, v, 1711) * 0.2)
+  if (v >= 12 && river) return shade([90, 150, 210], 0.9 + ((u + v) % 4 === 0 ? 0.15 : 0))
+  if (v >= 12) return shade([84, 140, 64], 0.85 + hash(u >> 1, v >> 1, 1712) * 0.15 + (v - 12) * 0.006)
+  const ridge = 7 + Math.sin(u * 0.4) * 2 + Math.sin(u * 0.9 + 1) * 1
+  if (v >= ridge) return v < ridge + 1.2 && ridge < 7 ? [236, 240, 248] : shade([98, 118, 160], 0.9 + (v - ridge) * 0.03)
+  return sky(v, [126, 176, 232], [214, 232, 248], 10)
+})
+// a castle on a green hill, flags flying
+bigPainting('castle', (u, v) => {
+  const hill = 20 + Math.abs(u - 15) * 0.25
+  // towers, walls, a gate, flags
+  if ((u === 6 || u === 24) && v >= 2 && v <= 4) return [90, 70, 50]
+  if ((u === 7 || u === 25) && v >= 2 && v <= 3) return [200, 40, 50]
+  const tower = (u >= 5 && u <= 8) || (u >= 22 && u <= 25)
+  const keep = u >= 12 && u <= 18
+  if (tower && v >= 5 && v < hill) return v === 5 && u % 2 === 0 ? sky(v, [110, 170, 230], [200, 228, 250], 20) : shade([150, 150, 156], u === 5 || u === 22 ? 1.08 : 0.92)
+  if (keep && v >= 8 && v < hill) {
+    if (v === 8 && u % 2 === 1) return sky(v, [110, 170, 230], [200, 228, 250], 20)
+    if (u >= 14 && u <= 16 && v >= hill - 4) return [70, 50, 36]
+    if ((u === 13 || u === 17) && v === 11) return [40, 40, 56]
+    return shade([168, 166, 170], 0.94 + hash(u, v, 1721) * 0.08)
+  }
+  if (u > 8 && u < 22 && v >= 13 && v < hill) return shade([140, 140, 146], 0.92 + hash(u, v, 1722) * 0.08)
+  if (v >= hill) return Math.abs(u - 15) < (v - hill) * 0.5 + 1 ? [200, 176, 128] : shade([96, 168, 70], 0.88 + hash(u >> 1, v, 1723) * 0.15)
+  const cloud = Math.hypot((u - 20) * 0.5, v - 6) < 1.5 || Math.hypot((u - 23) * 0.5, v - 5.5) < 1.2
+  return cloud ? [250, 250, 252] : sky(v, [110, 170, 230], [200, 228, 250], 20)
+})
+// green and violet lights over snowy peaks and a frozen lake
+bigPainting('aurora', (u, v) => {
+  const peak = Math.min(14 + Math.abs(u - 8) * 0.9, 12 + Math.abs(u - 21) * 0.8)
+  if (v >= 22) {
+    // the lake mirrors the lights
+    const m = 43 - v
+    const band = Math.abs(m - (7 + Math.sin(u * 0.35) * 2.5))
+    return band < 1.4 ? mix([40, 64, 90], [90, 230, 160], 0.5) : shade([30, 44, 66], 0.9 + hash(u, v, 1731) * 0.1)
+  }
+  if (v >= peak) return v < peak + 2 ? [228, 236, 246] : shade([60, 70, 92], 0.85 + hash(u, v, 1732) * 0.1)
+  const g = Math.abs(v - (7 + Math.sin(u * 0.35) * 2.5))
+  const p = Math.abs(v - (4 + Math.sin(u * 0.25 + 2) * 2))
+  if (g < 1.6) return mix([90, 240, 160], [20, 30, 60], g / 1.6)
+  if (p < 1.2) return mix([190, 110, 230], [20, 30, 60], p / 1.2)
+  if (hash(u, v, 1733) > 0.94) return [240, 244, 255]
+  return sky(v, [12, 18, 46], [30, 46, 86], 20)
+})
+
+// fern: fronds arching out of the ground, leaflets along each
+P.fern = t => {
+  t.each(() => null)
+  const put = (x: number, y: number, c: Rgb) => {
+    const xi = Math.round(x)
+    const yi = Math.round(y)
+    if (xi >= 0 && xi < 16 && yi >= 0 && yi < 16) t.set(xi, yi, c)
+  }
+  for (const [dir, len] of [[-1, 13], [1, 13], [-0.5, 15], [0.5, 15], [0, 14]] as const) {
+    for (let i = 0; i < len; i++) {
+      const p = i / len
+      const lean = Math.abs(dir)
+      const x = 7.5 + dir * p * 7
+      // rises, then droops at the tip the more it leans
+      const y = 15 - p * (14 - lean * 6) + p * p * lean * 6
+      const c = mix([56, 116, 40], [128, 192, 84], p * 0.8)
+      put(x, y, shade(c, 0.85))
+      if (i < 2 || i % 2) continue
+      const leaf = shade(c, 1.05 + hash(i, len, 1521) * 0.1)
+      if (lean > 0.6) {
+        put(x, y - 1, leaf)
+        put(x, y + 1, shade(leaf, 0.85))
+      } else {
+        put(x - 1, y, leaf)
+        put(x + 1, y, shade(leaf, 0.85))
+      }
+    }
+  }
+}
 
 // ------------------------------------------------------------ content phase 11: circuits, pistons, machines, rails
 /** spark power: cold blue-grey when dark, bright electric cyan at full power */

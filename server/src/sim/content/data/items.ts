@@ -11,6 +11,7 @@ import { ARMOR_TIERS } from './armor.ts'
 import { FLOWERS } from './plants.ts'
 import { WOODS } from './woods.ts'
 import { WORKSHOP_ITEMS } from './workshop.ts'
+import { DECOR_ITEMS } from './decor.ts'
 import { ENCHANTING_ITEMS } from './enchanting.ts'
 import { CINDER_ITEMS } from './cinder.ts'
 import { CIRCUIT_ITEMS } from './circuits.ts'
@@ -92,6 +93,8 @@ export const ITEMS: ItemData[] = [
   ...armorItems(ARMOR_TIERS),
   // content phase 5
   ...WORKSHOP_ITEMS,
+  // decoration (2026-12): the coloured beds
+  ...DECOR_ITEMS,
   ...ENCHANTING_ITEMS,
   ...CINDER_ITEMS,
   ...CIRCUIT_ITEMS,

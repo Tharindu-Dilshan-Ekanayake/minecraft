@@ -126,6 +126,21 @@ export type ShapeKind =
   | 'urn'
   | 'skull'
   | 'heart'
+  // decoration (2026-12)
+  | 'candle'
+  | 'chair'
+  | 'table'
+  | 'sign'
+  | 'wall_sign'
+  | 'painting'
+  | 'banner'
+  | 'table_lamp'
+  | 'floor_lamp'
+  | 'post'
+  | 'street_lamp'
+  | 'garden_lamp'
+  | 'chandelier'
+  | 'wall_lamp'
 
 /**
  * soil = grass / dirt / farmland / moss / mud; farmland; sand = sand / red sand; solid = any solid
@@ -329,7 +344,7 @@ export type MobData = {
   shear?: { item: string; min: number; max: number; regrow: number }
 }
 
-export type MobAI = 'melee' | 'archer' | 'boomer' | 'spider' | 'gloop' | 'passive' | 'wolf' | 'flyer' | 'townsfolk' | 'hexer' | 'hag' | 'cart' | 'wyrm'
+export type MobAI = 'melee' | 'archer' | 'boomer' | 'spider' | 'gloop' | 'passive' | 'wolf' | 'cat' | 'flyer' | 'townsfolk' | 'hexer' | 'hag' | 'cart' | 'wyrm'
 export type BiomeName =
   | 'ocean'
   | 'beach'

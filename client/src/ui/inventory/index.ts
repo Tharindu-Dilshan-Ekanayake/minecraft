@@ -3,6 +3,7 @@ import { getItem } from '../../items'
 import { matchRecipe } from '../../crafting'
 import { renderSlot } from '../hotbar'
 import RecipeBook from '../recipebook'
+import CreativePane from '../creative'
 
 /**
  * Inventory screen (E) with a 2x2 crafting grid, or the crafting table
@@ -35,6 +36,9 @@ export default class InventoryScreen {
       <div class="inv-grid hotbar-grid" id="hotbar-grid"></div>`
     this.book = new RecipeBook(inventory, ops)
     this.root.appendChild(this.book.root)
+    // creative worlds: every item, in place of the crafting grid
+    this.creative = new CreativePane(inventory, ops)
+    this.root.querySelector('.inv-craft')!.after(this.creative.root)
     this.root.querySelector('.rb-toggle')!.addEventListener('mousedown', e => {
       e.preventDefault()
       this.book.toggle()
@@ -99,6 +103,7 @@ export default class InventoryScreen {
   size: 2 | 3 = 2
   isOpen = false
   book: RecipeBook
+  creative: CreativePane
   private slotEls: HTMLElement[] = []
   private craftEls: HTMLElement[] = []
   private equipEls: HTMLElement[] = []
@@ -136,7 +141,14 @@ export default class InventoryScreen {
       }
     this.isOpen = true
     this.root.classList.remove('hidden')
-    this.book.attach(size)
+    // a creative world's own inventory: the item list (a crafting table still crafts)
+    const creative = this.inventory.infinite && size === 2
+    this.root.classList.toggle('creative', creative)
+    document.body.classList.toggle('inv-creative', creative)
+    if (creative) this.title.textContent = 'Creative Inventory'
+    this.creative.show(creative)
+    if (creative) this.book.detach()
+    else this.book.attach(size)
     this.render()
   }
 
@@ -165,6 +177,7 @@ export default class InventoryScreen {
     // crafting grid and cursor go back into the inventory
     this.ops({ op: 'close' })
     this.root.classList.add('hidden')
+    document.body.classList.remove('inv-creative')
     this.book.detach()
     this.cursorEl.classList.add('hidden')
     this.onClose?.()
