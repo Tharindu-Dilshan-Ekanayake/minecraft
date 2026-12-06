@@ -775,6 +775,9 @@ recipes, 26 enchantments, 27 status effects, 33 kinds of creature (2 bosses).
     thumb can still drag the world to look;
   - map, inventory and menu at the top. While an inventory, chest or machine screen is open only a
     close button stays.
+  - messages (tips, "inventory full"...) wrap inside the screen and show higher up, 28 % down the
+    screen (in portrait never above the minimap's bottom), on a dark pill: above the hotbar, as on a
+    computer, a long one ran off both edges over Jump and Sneak.
   - **Attack** held: mines the block under the crosshair, or strikes a monster in reach (again each
     time the swing is charged; aim assist, see Combat). **Use**: places the held block; held, it keeps
     placing every 0.25 s while you turn or walk: walls, floors and bridges. It also eats, draws the
