@@ -1,7 +1,7 @@
 /**
  * The world's background sounds, made of WebAudio nodes (no sound files) and scheduled by a slow
- * timer (never per frame): birdsong in the day, crickets at night under the open sky, drips and a low
- * wind in caves. Each call is a couple of oscillators or a short noise burst, so it costs next to
+ * timer (never per frame): birdsong in the day, crickets at night under the open sky (at sunrise and
+ * sunset the one fades in as the other fades out, following the daylight), drips and a low wind in caves. Each call is a couple of oscillators or a short noise burst, so it costs next to
  * nothing; quiet, under the music.
  *
  * Weather (weather/index.ts): rain is a loop of filtered noise (muffled under a roof, a deeper roar in
@@ -16,6 +16,8 @@ export class Ambient {
   private readonly noise: AudioBuffer
   private timer = 0
   private place: Place = 'none'
+  /** the daylight out of doors, 0 night .. 1 day: birds by day, crickets by night, a little of both at twilight */
+  private light = 1
   private wind: { src: AudioBufferSourceNode; gain: GainNode } | null = null
   private level = 1
   /** the rain loop: hiss (high) and roar (low), their gains follow setWeather() */
@@ -61,8 +63,9 @@ export class Ambient {
     this.out.gain.setTargetAtTime(0, this.ctx.currentTime, 0.4)
   }
 
-  /** where the player is (the game tells it a few times a second) */
-  setPlace(place: Place) {
+  /** where the player is (the game tells it a few times a second); light: the daylight, 0..1 */
+  setPlace(place: Place, light = place === 'night' ? 0 : 1) {
+    this.light = light
     if (place === this.place) return
     this.place = place
     this.setWind(place === 'cave')
@@ -78,8 +81,10 @@ export class Ambient {
       if (this.place === 'cave' && r < 0.12) this.drip(t)
       return
     }
-    if (this.place === 'day' && r < 0.22) this.bird(t)
-    else if (this.place === 'night' && r < 0.5) this.cricket(t)
+    // out of doors: birds as often as it is light, crickets as often as it is dark (both at twilight)
+    const outdoors = this.place === 'day' || this.place === 'night'
+    if (outdoors && r < 0.22 * this.light) this.bird(t)
+    else if (outdoors && r > 1 - 0.5 * (1 - this.light)) this.cricket(t)
     else if (this.place === 'cave' && r < 0.12) this.drip(t)
   }
 

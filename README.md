@@ -37,7 +37,11 @@ id the client connects to `ws://<page host>:2567` (the local server above).
   spaghetti and cheese caves, lava below y 5, coal / iron / gold / diamond ores at Java-like
   depths (plus the extra copper and ruby ores, see below), oak, birch and spruce trees and
   cacti that cross chunk borders.
-- 20-minute day / night cycle with sun, moon, stars and clouds. Caves and covered places are
+- 20-minute day / night cycle with sun, moon, stars and clouds (`server/src/sim/time.ts`): sunrise
+  1:30, a 12-minute day, sunset 1:30, a 5-minute night. Everything eases in and out: daylight, the
+  twilight glow (from half a minute before each sunrise / sunset to half a minute after), the sun's
+  speed round the horizon (slower by day, eased over 75 s each side), the sun and moon sinking into
+  the haze, and the birdsong and crickets fading into each other. Caves and covered places are
   dark; torches light them. Zombies and skeletons spawn in darkness (night or caves, never
   near torches) and burn in daylight; animals spawn on grass by day.
 - **Weather** (`server/src/sim/weather.ts` for the rules, `client/src/weather/` to draw it): rain,
