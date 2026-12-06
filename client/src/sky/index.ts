@@ -9,10 +9,14 @@
  * fog takes the horizon's colour, so the land fades into it. A few multiplies per pixel, one draw,
  * and only for the pixels where the sky shows: it sits on the far plane and is drawn after the land
  * (like a skybox), so the depth test skips everything already covered.
+ *
+ * Night to sunrise and sunset to night are smooth all the way: every colour, light and fade here follows
+ * eased curves of the time (time.ts: daylight, twilight, the sun's eased speed), never a step, so the
+ * sky never jumps from one look to the next.
  */
 import * as THREE from 'three'
 import { terrainUniforms } from '../voxel/material'
-import { daylight, dayPhase, sunHeight } from '../../../server/src/sim/time.ts'
+import { daylight, dayPhase, hump, smoother, sunHeight, twilight } from '../../../server/src/sim/time.ts'
 import { perlin } from '../../../server/src/sim/noise.ts'
 import { quality } from '../bloxity/quality'
 import type { SkyWeather } from '../weather'
@@ -252,10 +256,10 @@ export default class Sky {
     const phase = dayPhase(time)
     const angle = phase * Math.PI * 2
     const h = sunHeight(time)
-    // warm tint when the sun is near the horizon
-    const dusk = mood.drift || mood.cinder ? 0 : Math.max(0, 1 - Math.abs(h) * 4) * (d > 0.02 && d < 0.98 ? 1 : 0.5)
+    // the warm light of sunrise and sunset: swells in before it, fades out after it (eased, never a jump)
+    const dusk = mood.drift || mood.cinder ? 0 : twilight(time)
     // the glow round the sun: from a little before it touches the horizon to a while after it has gone
-    const glow = mood.drift || mood.cinder ? 0 : Math.max(0, 1 - Math.abs(h + 0.04) * 3.2)
+    const glow = mood.drift || mood.cinder ? 0 : hump((h + 0.04) * 3.2)
 
     // sky colour: the dome's top and horizon; the background (and the fog) take the horizon,
     // a little warmer at sunset (the glow side)
@@ -263,8 +267,8 @@ export default class Sky {
     u.uZenith.value.copy(NIGHT_ZENITH).lerp(DAY_ZENITH, d)
     u.uHorizon.value.copy(NIGHT_HORIZON).lerp(DAY_HORIZON, d)
     if (dusk > 0) {
-      // peach and violet while the sun is up; violet blue once it has gone (daylight under a half)
-      const up = Math.min(1, Math.max(0, (d - 0.15) / 0.35))
+      // peach and violet while the sun is up; violet blue once it has gone (eased over daylight 0.05 .. 0.65)
+      const up = smoother((d - 0.05) / 0.6)
       duskHorizon.copy(TWILIGHT_HORIZON).lerp(DUSK_HORIZON, up)
       duskZenith.copy(TWILIGHT_ZENITH).lerp(DUSK_ZENITH, up)
       u.uZenith.value.lerp(duskZenith, dusk * 0.6)
@@ -279,7 +283,7 @@ export default class Sky {
       u.uZenith.value.lerp(greyZenith, oc * 0.9)
       u.uHorizon.value.lerp(greyHorizon, oc * 0.9)
     }
-    u.uGlowAmt.value = glow * glow * (3 - 2 * glow) * (1 - oc)
+    u.uGlowAmt.value = glow * (1 - oc)
     this.background.copy(u.uHorizon.value)
     if (dusk > 0) this.background.lerp(DUSK_GLOW, dusk * 0.18 * (1 - oc))
 
@@ -299,7 +303,9 @@ export default class Sky {
     this.ambient.intensity = 0.42 + 0.38 * d
     this.sunLight.intensity = (0.15 + 0.6 * d) * dim
     this.ambient.intensity *= dim
-    this.sunLight.position.set(Math.cos(angle) * 100, Math.max(0.2, Math.abs(Math.sin(angle))) * 100, 30)
+    // (always from above: about 0.2 up at the lowest, rounded off there so it never turns sharply)
+    const sa = Math.sin(angle)
+    this.sunLight.position.set(Math.cos(angle) * 100, Math.sqrt(sa * sa + 0.04) * 100, 30)
 
     // fog
     if (eye === 'water') {
@@ -393,12 +399,15 @@ export default class Sky {
     this.domeUniforms.uSunDir.value.set(dx, dy, 0)
     // a low sun is orange
     this.sunMaterial.color.copy(WHITE)
-    // behind rain clouds: sun, moon and stars fade
-    this.sunMaterial.opacity = this.moonMaterial.opacity = 1 - oc * 0.95
+    // behind rain clouds: sun, moon and stars fade; at the horizon the sun and moon sink into the haze
+    // (fading out a little below it) instead of vanishing at once
+    const clear = 1 - oc * 0.95
+    this.sunMaterial.opacity = clear * smoother((dy + 0.2) / 0.18)
+    this.moonMaterial.opacity = clear * smoother((0.2 - dy) / 0.18)
     if (dusk > 0) this.sunMaterial.color.lerp(DUSK_SUN, dusk * 0.9)
     this.sun.visible = eye === 'air' && open && dy > -0.2 && !mood.cinder && !mood.drift
     this.moon.visible = eye === 'air' && open && dy < 0.2 && !mood.cinder && !mood.drift
-    const starAlpha = mood.drift ? 1 : Math.max(0, 1 - d * 1.4) * (1 - oc)
+    const starAlpha = mood.drift ? 1 : (1 - smoother(d / 0.7)) * (1 - oc)
     this.starMaterial.opacity = starAlpha
     this.stars.visible = eye === 'air' && open && starAlpha > 0.02 && !mood.cinder
     this.stars.position.copy(cam)
@@ -412,7 +421,7 @@ export default class Sky {
       // lit pink and orange from below by a low sun
       // (only while the sky is still light: after sunset / before sunrise they stay dark, not glowing
       // pink over a night sky)
-      if (dusk > 0) this.cloudMaterial.color.lerp(DUSK_CLOUD, dusk * 0.7 * (1 - oc) * Math.min(1, d * 2.5))
+      if (dusk > 0) this.cloudMaterial.color.lerp(DUSK_CLOUD, dusk * 0.7 * (1 - oc) * smoother(d * 2.5))
       // rain clouds: grey, a storm's dark
       if (oc > 0) this.cloudMaterial.color.multiplyScalar(1 - oc * (0.35 + 0.3 * storm))
       if (flash > 0) this.cloudMaterial.color.lerp(FLASH, flash * 0.7)

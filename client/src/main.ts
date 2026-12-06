@@ -21,7 +21,7 @@ import { isCinder } from '../../server/src/sim/cinder.ts'
 import { isDrift } from '../../server/src/sim/drift.ts'
 import { OPAQUE } from '../../server/src/sim/blocks.ts'
 import { ACT_BOW, ACT_EAT, ACT_GUARD, ACT_MINE, ACT_SIT, ACT_SNEAK, ACT_SPRINT, HEIGHT, SEA_LEVEL } from '../../server/src/sim/constants.ts'
-import { isDaytime } from '../../server/src/sim/time.ts'
+import { daylight, isDaytime } from '../../server/src/sim/time.ts'
 import GameWorld from './world'
 import { setBlockIconPainter, warmIcons } from './items'
 import { quality } from './bloxity/quality'
@@ -222,7 +222,7 @@ const updatePlace = () => {
       break
     }
   const cave = !open && y < SEA_LEVEL + 2
-  audio.setPlace(cave ? 'cave' : !open ? 'none' : isDaytime(world.time) ? 'day' : 'night')
+  audio.setPlace(cave ? 'cave' : !open ? 'none' : isDaytime(world.time) ? 'day' : 'night', daylight(world.time))
   // the rain overhead: muffled under a roof, faint deep in a cave
   const far = cave ? 0.2 : 1
   audio.setWeather(weather.rain * far, weather.snow * far, weather.now.storm * far, !open)

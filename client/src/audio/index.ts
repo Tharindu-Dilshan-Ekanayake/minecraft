@@ -224,9 +224,9 @@ export default class Audio {
     this.syncBgm()
   }
 
-  /** where the player is: the ambience follows (birds by day, crickets at night, caves) */
-  setPlace(place: Place) {
-    this.ambient.setPlace(place)
+  /** where the player is: the ambience follows (birds by day, crickets at night, caves); light: the daylight 0..1 */
+  setPlace(place: Place, light?: number) {
+    this.ambient.setPlace(place, light)
   }
 
   /** the weather where the player is (twice a second): rain / snow / storm 0..1, a roof overhead */

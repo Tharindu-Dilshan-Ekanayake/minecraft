@@ -109,7 +109,7 @@ import {
 import { XP_ORB, deathDrop, splitOrbs } from './xp.ts'
 import { addEffect, applyEffects, effectLevel, instantAmount, meleeEffectBonus, pruneEffects, resistanceFactor } from './effects.ts'
 import type { HurtKind } from './mobs.ts'
-import { START_TIME, isDaytime } from './time.ts'
+import { START_TIME, WAKE_TIME, isDaytime } from './time.ts'
 import { weatherAt, type Weather } from './weather.ts'
 import { chunkOf, editKey, parseEditKey } from './voxel.ts'
 import { WaterFlow, isWater, waterWants } from './water.ts'
@@ -857,7 +857,7 @@ export class GameSession {
   /** everyone slept: on to the next sunrise */
   skipNight() {
     const day = Math.floor(this.time / DAY_LENGTH)
-    let t = day * DAY_LENGTH + START_TIME * 0.5
+    let t = day * DAY_LENGTH + WAKE_TIME
     if (t <= this.time) t += DAY_LENGTH
     this.time = t
   }

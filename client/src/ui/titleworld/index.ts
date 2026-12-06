@@ -11,7 +11,7 @@
  */
 import type * as THREE from 'three'
 import type VoxelTerrain from '../../voxel'
-import { DAY_LENGTH } from '../../../../server/src/sim/constants.ts'
+import { SUNRISE_SECONDS } from '../../../../server/src/sim/time.ts'
 
 /** the view: seed, generation version (pinned: the spot was chosen for it), eye, look, sweep */
 export const TITLE_VIEW = {
@@ -28,8 +28,8 @@ export const TITLE_VIEW = {
   sweep: 0.32,
   /** ... once per this many seconds */
   period: 120,
-  /** world time shown: a warm morning */
-  time: DAY_LENGTH * 0.09
+  /** world time shown: a bright morning, the sun a third of the way up */
+  time: SUNRISE_SECONDS + 60
 }
 
 export default class TitleWorld {
