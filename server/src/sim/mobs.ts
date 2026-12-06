@@ -133,7 +133,8 @@ export const MOB_DEFS = Object.fromEntries(
     {
       name: m.name,
       hostile: m.hostile,
-      health: m.health,
+      // monsters go down in fewer hits (BALANCE.combat.monsterHealth); the bosses keep theirs
+      health: m.hostile && !BOSSES.has(m.type) ? Math.max(1, Math.round(m.health * BALANCE.combat.monsterHealth)) : m.health,
       speed: m.speed,
       width: m.width,
       height: m.height,
@@ -351,8 +352,8 @@ export const mobFlags = (m: Mob) =>
   (m.captain ? FLAG_CAPTAIN : 0) |
   (m.curing ? FLAG_CURING : 0)
 
-/** a mob can be hurt again this long after a hit (Java: 10 ticks) */
-const MOB_IFRAMES = 0.5
+/** a mob can be hurt again this long after a hit (BALANCE.combat; Java: 10 ticks, 0.5 s) */
+const MOB_IFRAMES = BALANCE.combat.mobHitCooldown
 /** a baby grows up in this long; love lasts; then a pause before breeding again (Java: 5 min) */
 const BABY_SECONDS = BALANCE.creatures.babySeconds
 const LOVE_SECONDS = BALANCE.creatures.loveSeconds

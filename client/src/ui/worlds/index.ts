@@ -11,7 +11,7 @@ const playTime = (s: number) => {
 }
 
 /**
- * My World (Select World, single player): the player's own worlds on this device (per Bloxity account;
+ * My World (opened by Single Player on the title): the player's own worlds on this device (per Bloxity account;
  * guests have their own), Survival and Creative together, newest first, each with its picture, last
  * played date, mode and play time; play, create (name, optional seed, the mode), rename or delete (asks
  * first). Everything is on the device (IndexedDB): it all works with no internet.
@@ -26,7 +26,7 @@ export default class WorldsScreen {
     this.gameMode = gameMode
     this.root.className = 'worlds-screen hidden'
     this.root.innerHTML = `
-      <div class="worlds-title">Select World</div>
+      <div class="worlds-title">My World</div>
       <div class="worlds-sub">Your worlds are saved on this device</div>
       <div class="worlds-offline hidden">You are offline. Your worlds still work: play on!</div>
       <div class="worlds-box">

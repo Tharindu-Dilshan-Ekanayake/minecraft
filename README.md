@@ -38,10 +38,12 @@ id the client connects to `ws://<page host>:2567` (the local server above).
   depths (plus the extra copper and ruby ores, see below), oak, birch and spruce trees and
   cacti that cross chunk borders.
 - 20-minute day / night cycle with sun, moon, stars and clouds (`server/src/sim/time.ts`): sunrise
-  1:30, a 12-minute day, sunset 1:30, a 5-minute night. Everything eases in and out: daylight, the
+  0:45, a 16-minute day, sunset 0:45, a 2:30 night. Everything eases in and out: daylight, the
   twilight glow (from half a minute before each sunrise / sunset to half a minute after), the sun's
-  speed round the horizon (slower by day, eased over 75 s each side), the sun and moon sinking into
-  the haze, and the birdsong and crickets fading into each other. Caves and covered places are
+  speed round the horizon (slower by day, eased over up to 90 s each side), the sun and moon sinking
+  into the haze, and the birdsong and crickets fading into each other. The moon and stars keep one
+  calm pace of their own (the sun races round below the world in the short night): the moon is
+  highest at midnight, up all night, faint by day. Caves and covered places are
   dark; torches light them. Zombies and skeletons spawn in darkness (night or caves, never
   near torches) and burn in daylight; animals spawn on grass by day.
 - **Weather** (`server/src/sim/weather.ts` for the rules, `client/src/weather/` to draw it): rain,
@@ -80,7 +82,9 @@ id the client connects to `ws://<page host>:2567` (the local server above).
 ## Survival
 
 - Health, hunger and saturation follow Java Edition rules (normal difficulty): fall damage
-  above 3 blocks, regeneration when hunger is 18+, starvation down to half a heart.
+  above 3 blocks, but 70 % gentler (`BALANCE.player.fallDamage` 0.3: a 5-block drop takes half a
+  heart, 10 blocks a heart, 23 blocks 3 hearts instead of all 10), regeneration when hunger is 18+,
+  starvation down to half a heart.
 - Player physics follow Java: walk 4.3 blocks/s, sprint (hold Shift, or double-tap W) 5.6, sneak
   (C) 1.3
   without falling off edges, 1.25-block jump. The same speed at any frame rate: a slow frame (a busy
@@ -130,7 +134,7 @@ id the client connects to `ws://<page host>:2567` (the local server above).
   growing after a reload / server restart. Old saved worlds keep their terrain: the plants
   only appear on top of untouched grass.
 - Dying drops the inventory where the player died (backpack contents included).
-- **Single player worlds**: **Singleplayer** opens *Select World*, your worlds saved on this
+- **Single player worlds**: **Single Player** on the title opens *My World*, your worlds saved on this
   device with a picture of where you were, the last played date and the play time. Play one,
   create a new one (name and optional seed), rename one or delete one (it asks first).
   Worlds are personal: each belongs to the Bloxity account that made it (players who are not
@@ -235,9 +239,11 @@ All original or everyday names, every texture painted in code.
   make 4 bronze ingots. Every tool, weapon and piece of armour wears down (durability bar) and
   breaks with a snap; mining with a sword wears it twice as fast.
 - **Charged swings** (Java 1.9+ rules): after each swing the attack charges up again (the bar
-  under the crosshair). Swords are quick (0.6 s), axes slow and heavy; a quick tap does 20 %.
+  under the crosshair). Swords are quick (0.6 s), axes slow and heavy; a quick tap does 40 % (Java:
+  20 %, so fast clicking and phone taps still hurt; it counts for player-vs-player hits too).
   A fully charged hit while falling is a **critical hit** (x 1.5, golden sparks and its own
-  sound). Mobs are briefly invulnerable after a hit (a harder hit then does only the difference).
+  sound). Mobs are briefly invulnerable after a hit (0.4 s; a harder hit then does only the
+  difference). Numbers in `BALANCE.combat`.
 - **Armour**: helmet, chestplate, leggings and boots in leather, copper, gold, bronze, iron, ruby
   and diamond (full sets 7 to 20 points; ruby and diamond add toughness against big hits). Wear it
   from the inventory screen (slots left of the crafting grid), shift-click, or right-click it in
@@ -328,6 +334,8 @@ Cost: one extra render pass with 2 draw calls and a few hundred triangles.
   in daylight they leave players alone unless hit; string and spider eyes), **gloops** (jelly cubes
   that hop at you and split into two small ones; gel), and by biome **mummies** in deserts (they do
   not burn in the sun; sometimes paper) and **frost skeletons** in snow (arrows).
+  Monsters have 60 % of their listed health (`BALANCE.combat.monsterHealth`: a zombie 12 instead of
+  20, so 3 stone-sword hits instead of 4); the two bosses keep all of theirs, animals are unchanged.
 - A creature drawn with two skins (the sheep: its wool is a second skin) is built with one geometry
   group per skin (2 draw calls), so all of it shows and it can be hit like any other.
 - **Animals** (by day on their ground, in herds): cows, pigs, sheep, **chickens** (feathers, eggs every
@@ -1095,6 +1103,10 @@ Like the rest of the game's art, their textures and icons are original pixel art
   finger on phones (the game view itself never scrolls).
 - **World map.** `M` (or the map button on phones): every chunk you explored this session,
   drag to move, wheel or +/- to zoom, players and waypoints with names.
+- **Creative: everyone on the map.** In a creative world the server sends every player's name and
+  place every 2 s (`map_players`; not the invisible, nothing when you are alone), so the world map
+  shows all of them, also those far outside your view, and the minimap shows them at its edge on
+  their side. Survival keeps far players hidden.
 - **Waypoints.** `B` marks the spot you stand on, or name one in the world map (Add here). They
   float in the world with their distance, show on both maps, and can be hidden, recoloured or
   deleted from the world map. Dying adds a `Death` waypoint where you fell. Up to 32 per world,
@@ -1105,7 +1117,8 @@ Like the rest of the game's art, their textures and icons are original pixel art
 - **1 world = 1 room.** Every multiplayer world has a permanent id (`W01`, `W02`, ...) and at
   most one live room. Joining a world (`joinOrCreate('world', { worldId })`) lands in its live
   room, or loads the saved world and opens one; a new world is a `create` and gets the next id.
-  Up to 25 players online per world (`WORLD_MAX_ONLINE`). The server picks the seed and runs
+  Up to 25 players online per world (`WORLD_MAX_ONLINE`). A new player starts on the ground at a
+  spot at least 64 blocks from everyone else (survival and creative alike), never on someone. The server picks the seed and runs
   the same world generator, so every client and the server see the same terrain. Players are
   only ever placed by the matchmaker (`joinOrCreate` with the world id); the game never moves
   anyone between rooms itself.

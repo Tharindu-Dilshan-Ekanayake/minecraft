@@ -214,8 +214,28 @@ export default class Minimap {
         if (id !== self) this.dot(p.x, p.z, '#4fa3ff', 2)
       })
     }
-    // waypoints: clamped to the edge of the view when out of range
     const b = this.control.body
+    // creative: the players too far away to be in the state, at the edge of the view on their side
+    if (room && this.network.mapPlayers.length) {
+      const self = room.sessionId
+      for (const q of this.network.mapPlayers) {
+        if (q.id === self || room.state.players.has(q.id)) continue
+        let sx = q.x + 0.5 - b.x
+        let sy = q.z + 0.5 - b.z
+        const m = Math.max(Math.abs(sx), Math.abs(sy))
+        if (m > HALF - 3) {
+          sx = (sx / m) * (HALF - 3)
+          sy = (sy / m) * (HALF - 3)
+        }
+        sx += HALF + MARGIN + (b.x - this.paintedX)
+        sy += HALF + MARGIN + (b.z - this.paintedZ)
+        g.fillStyle = '#000'
+        g.fillRect(sx - 3, sy - 3, 6, 6)
+        g.fillStyle = '#4fa3ff'
+        g.fillRect(sx - 2, sy - 2, 4, 4)
+      }
+    }
+    // waypoints: clamped to the edge of the view when out of range
     for (const w of this.waypoints.list) {
       if (!w.visible) continue
       let sx = w.x + 0.5 - b.x

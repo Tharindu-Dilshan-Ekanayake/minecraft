@@ -1,7 +1,9 @@
 /**
  * Survival stats: health, hunger, saturation and exhaustion with Java
- * Edition's rules (normal difficulty), fall damage and death.
+ * Edition's rules (normal difficulty), fall damage (70 % gentler than Java's: BALANCE.player.fallDamage) and death.
  */
+import { BALANCE } from '../../../server/src/sim/content/data/balance.ts'
+
 export const MAX_HEALTH = 20
 export const MAX_HUNGER = 20
 
@@ -86,10 +88,13 @@ export default class Survival {
     return true
   }
 
-  /** Landing after a fall: damage = blocks fallen - 3 (Java). */
-  /** a fall: 1 per block past 3; factor: armour enchantments (Soft Landing, Ward) */
+  /**
+   * Landing after a fall: Java's point per block past 3, times BALANCE.player.fallDamage (0.3: 70 % less,
+   * so a drop of up to about 4.5 blocks is free and a 23-block drop takes 6 instead of all 20), rounded to
+   * half hearts; factor: armour enchantments (Soft Landing, Ward)
+   */
   fall(distance: number, factor = 1) {
-    const dmg = Math.floor((distance - 3) * factor)
+    const dmg = Math.round((distance - 3) * factor * BALANCE.player.fallDamage)
     if (dmg > 0) this.damage(dmg)
   }
 

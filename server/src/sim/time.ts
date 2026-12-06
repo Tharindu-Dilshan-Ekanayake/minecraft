@@ -3,10 +3,10 @@
  * birdsong and crickets). time = seconds since the world started; 0 = the start of sunrise. One day
  * (DAY_LENGTH, 20 minutes):
  *
- *   sunrise  0:00 -  1:30   (90 s: night to day)
- *   day      1:30 - 13:30   (12 minutes of full daylight)
- *   sunset  13:30 - 15:00   (90 s: day to night)
- *   night   15:00 - 20:00   (5 minutes)
+ *   sunrise  0:00 -  0:45   (45 s: night to day)
+ *   day      0:45 - 16:45   (16 minutes of full daylight: the rest of the day)
+ *   sunset  16:45 - 17:30   (45 s: day to night)
+ *   night   17:30 - 20:00   (2 minutes 30 s)
  *
  * The sun crosses the horizon half way through sunrise and sunset. Nothing here jumps or bends
  * suddenly:
@@ -14,24 +14,32 @@
  * - the twilight glow swells from TWILIGHT_MARGIN s before a sunrise / sunset and fades out as long
  *   after it;
  * - the sun is slower by day than by night (the day is longer), and its speed changes gently over
- *   SPEED_EASE s either side of the horizon, so it never visibly speeds up or brakes as it rises or sets.
+ *   SPEED_EASE s either side of the horizon, so it never visibly speeds up or brakes as it rises or sets;
+ * - the moon and the stars keep one calm pace of their own (moonAngle), so they do not race across the
+ *   sky in the short night the way the sun races round below the world.
  */
 import { DAY_LENGTH } from './constants.ts'
 
-export const SUNRISE_SECONDS = 90
-export const DAY_SECONDS = 720
-export const SUNSET_SECONDS = 90
-export const NIGHT_SECONDS = DAY_LENGTH - SUNRISE_SECONDS - DAY_SECONDS - SUNSET_SECONDS
+export const SUNRISE_SECONDS = 45
+export const SUNSET_SECONDS = 45
+export const NIGHT_SECONDS = 150
+/** day: the rest */
+export const DAY_SECONDS = DAY_LENGTH - SUNRISE_SECONDS - SUNSET_SECONDS - NIGHT_SECONDS
 /** when the sunset starts and ends (seconds into the day) */
 const SUNSET_START = SUNRISE_SECONDS + DAY_SECONDS
 const SUNSET_END = SUNSET_START + SUNSET_SECONDS
 /** the sun on the horizon (seconds into the day): rising half way through sunrise, setting half way through sunset */
 export const SUN_RISES = SUNRISE_SECONDS / 2
 export const SUN_SETS = SUNSET_START + SUNSET_SECONDS / 2
+/** the middle of the night (seconds into the day): the moon is highest then */
+export const MIDNIGHT = ((SUN_SETS + SUN_RISES + DAY_LENGTH) / 2) % DAY_LENGTH
+/** the sun is up (horizon to horizon) this long, down the rest (s) */
+const SUN_UP = SUN_SETS - SUN_RISES
+const SUN_DOWN = DAY_LENGTH - SUN_UP
 /** the twilight glow starts this long before a sunrise / sunset begins and lasts this long after it ends (s) */
 const TWILIGHT_MARGIN = 30
-/** the sun changes speed (slow by day, fast by night) over this long either side of the horizon (s; at most half the night) */
-const SPEED_EASE = 75
+/** the sun changes speed (slow by day, fast by night) over this long either side of the horizon (s; under half the night, so the two eases never meet) */
+const SPEED_EASE = Math.min(90, SUN_DOWN * 0.45, SUN_UP * 0.45)
 
 /** seconds into the current day, 0 .. DAY_LENGTH */
 export const timeOfDay = (time: number) => ((time % DAY_LENGTH) + DAY_LENGTH) % DAY_LENGTH
@@ -52,8 +60,6 @@ const away = (t: number, at: number) => {
 // the straight runs between are shifted SHIFT radians so that the sun is still on the horizon exactly at
 // SUN_RISES and SUN_SETS (and noon / midnight half way between). Worked out once here: a frame costs a
 // few multiplies.
-const SUN_UP = SUN_SETS - SUN_RISES
-const SUN_DOWN = DAY_LENGTH - SUN_UP
 /** how far the eased sun is ahead of the straight run at the horizon, per rad/s of change (2 SPEED_EASE x the area under smootherstep from 0 to 1/2) */
 const EASE_LAG = 2 * SPEED_EASE * 0.078125
 const SHIFT = (EASE_LAG * Math.PI * (1 / SUN_DOWN - 1 / SUN_UP)) / (1 - 2 * EASE_LAG * (1 / SUN_DOWN + 1 / SUN_UP))
@@ -80,6 +86,13 @@ export const dayPhase = (time: number) => sunAngle(time) / (Math.PI * 2)
 
 /** sun height: sin of the sun angle, -1..1 */
 export const sunHeight = (time: number) => Math.sin(sunAngle(time))
+
+/**
+ * The moon's angle, radians (0 the east horizon, PI / 2 overhead, PI the west horizon), also the stars'
+ * turn: one calm, even pace all day (a whole turn a day), highest at midnight. It rises a while before
+ * sunset and sets a while after sunrise (the sky draws it faint by day).
+ */
+export const moonAngle = (time: number) => Math.PI / 2 + ((timeOfDay(time) - MIDNIGHT) / DAY_LENGTH) * Math.PI * 2
 
 /** 0 at night .. 1 in daylight: eased up over the sunrise and down over the sunset */
 export const daylight = (time: number) => {
