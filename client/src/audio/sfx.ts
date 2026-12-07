@@ -43,6 +43,8 @@ type Recipe = {
    * and strike the partials again.
    */
   hits?: [number, number][]
+  /** a break: the pieces coming apart after the hit (times and strengths like `hits`, the level by the peak) */
+  debris?: [number, number][]
   /** muffled: everything through one more lowpass at this (Hz): wool, a dull thud on dirt */
   soft?: number
   /** decaying partials: base frequency, ratios, levels, decays */
@@ -85,7 +87,7 @@ const render = (ctx: BaseAudioContext, r: Recipe, seed: number) => {
   const aLow = coef(r.low * vary, sr)
   const aHigh = coef(r.high * vary, sr)
   // noise envelope(s): linear attack, then exponential decay (incremental, no exp per sample)
-  const hits = r.hits
+  const hits = r.hits ?? r.debris
   const starts = hits
     ? hits.map(([t], i) => Math.floor((i === 0 ? t : t * (0.85 + rand() * 0.3)) * sr))
     : r.bursts
@@ -163,7 +165,7 @@ const render = (ctx: BaseAudioContext, r: Recipe, seed: number) => {
   // normalise to the group's level, with a short fade at the end. Footsteps by how loud they are (their
   // loudest 50 ms; peaks kept under 0.95), so no variant stands out: their grit's peaks are chance
   let gain = peak > 0 ? r.level / peak : 0
-  if (hits && peak > 0) {
+  if (r.hits && peak > 0) {
     const w = Math.min(n, Math.floor(0.05 * sr))
     let sum = 0
     let most = 0
@@ -180,6 +182,39 @@ const render = (ctx: BaseAudioContext, r: Recipe, seed: number) => {
 }
 
 export const SOUND_GROUPS = Object.keys(RECIPES) as SoundGroup[]
+
+/**
+ * A block breaking (as against being placed or dug at): the hit, then the pieces coming apart over a
+ * quarter of a second (splinters, shards, a trickle of sand), with a low thump of the block giving way.
+ * Fuller and a touch longer than the placing sound of the same material, so the two read apart.
+ */
+const BREAKS: Record<SoundGroup, Recipe> = {
+  grass: {
+    ...RECIPES.grass, level: 0.7, seconds: 0.36, decay: 0.045, debris: [[0, 1], [0.06, 0.55], [0.12, 0.45], [0.2, 0.3]],
+    tone: { f: 82, ratios: [1, 1.5], levels: [1, 0.3], decays: [0.05, 0.03], level: 0.55 }
+  },
+  sand: { ...RECIPES.sand, level: 0.2, seconds: 0.42, decay: 0.05, debris: [[0, 1], [0.08, 0.7], [0.17, 0.5], [0.27, 0.35]] },
+  dirt: {
+    ...RECIPES.dirt, level: 0.6, seconds: 0.34, debris: [[0, 1], [0.07, 0.5], [0.15, 0.35]],
+    tone: { f: 92, ratios: [1, 1.6, 0.55], levels: [1, 0.4, 0.8], decays: [0.04, 0.025, 0.07], level: 0.6 }
+  },
+  wood: {
+    ...RECIPES.wood, level: 0.42, seconds: 0.4, decay: 0.012, debris: [[0, 1], [0.05, 0.6], [0.11, 0.45], [0.2, 0.3]],
+    tone: { f: 210, ratios: [1, 2.31, 3.93, 0.38], levels: [1, 0.5, 0.25, 0.7], decays: [0.075, 0.045, 0.025, 0.07], level: 1 }
+  },
+  leaf: { ...RECIPES.leaf, level: 0.26, seconds: 0.4, bursts: 6 },
+  stone: {
+    ...RECIPES.stone, level: 0.75, seconds: 0.36, debris: [[0, 1], [0.06, 0.55], [0.11, 0.4], [0.18, 0.3], [0.26, 0.2]],
+    tone: { f: 640, ratios: [1, 2.27, 3.71, 0.11], levels: [1, 0.6, 0.35, 0.9], decays: [0.03, 0.02, 0.012, 0.07], level: 0.45 }
+  },
+  glass: {
+    ...RECIPES.glass, level: 0.3, seconds: 0.56, debris: [[0, 1], [0.04, 0.5], [0.09, 0.45], [0.15, 0.35], [0.24, 0.25], [0.33, 0.15]]
+  }
+}
+
+/** one variant (0..3) of a block's breaking sound */
+export const makeBreak = (ctx: BaseAudioContext, group: SoundGroup, variant: number) =>
+  render(ctx, BREAKS[group], (SOUND_GROUPS.indexOf(group) * VARIANTS + variant + 1) * 7919 + 104729)
 
 export const VARIANTS = 4
 

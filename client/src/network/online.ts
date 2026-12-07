@@ -6,8 +6,9 @@
  */
 import { apiBase } from './api'
 
-const PING_EVERY = 60_000
-const ASK_EVERY = 30_000
+const PING_EVERY = 45_000
+// the badge follows the world closely (the user asked for a live count): the server caches 5 s
+const ASK_EVERY = 10_000
 const TICK = 5000
 
 const makeId = () => {

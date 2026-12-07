@@ -75,7 +75,7 @@ export class Ambient {
     const t = this.ctx.currentTime + 0.05
     const r = Math.random()
     // drops on leaves and the ground near by (out of doors)
-    if (this.rain > 0.15 && !this.covered && this.place !== 'cave') for (let i = 0; i < 3 + this.storm * 3; i++) if (Math.random() < this.rain) this.patter(t + Math.random() * 0.35)
+    if (this.rain > 0.15 && !this.covered && this.place !== 'cave') for (let i = 0; i < 2 + this.storm * 2; i++) if (Math.random() < this.rain * 0.8) this.patter(t + Math.random() * 0.35)
     // birds keep quiet in the rain
     if (this.rain > 0.2 || this.snow > 0.3) {
       if (this.place === 'cave' && r < 0.12) this.drip(t)
@@ -201,8 +201,10 @@ export class Ambient {
     }
     const loop = this.rainLoop
     if (loop) {
-      loop.hiss.gain.setTargetAtTime(rain * (covered ? 0.07 : 0.12), now, 1.2)
-      loop.roar.gain.setTargetAtTime(rain * (0.04 + 0.12 * storm) * (covered ? 0.7 : 1), now, 1.2)
+      // kept well under the birds and the steps: a rain you hear, not one that drowns the game (the user
+      // found it too loud); a storm adds a little roar, not a wall of noise
+      loop.hiss.gain.setTargetAtTime(rain * (covered ? 0.035 : 0.065), now, 1.2)
+      loop.roar.gain.setTargetAtTime(rain * (0.022 + 0.06 * storm) * (covered ? 0.7 : 1), now, 1.2)
       loop.muffle.frequency.setTargetAtTime(covered ? 900 : 6000, now, 0.4)
       if (rain <= 0.01) {
         this.rainLoop = null
@@ -253,9 +255,9 @@ export class Ambient {
     lp.frequency.exponentialRampToValueAtTime(110, t + 2.5)
     const g = ctx.createGain()
     g.gain.setValueAtTime(0, t)
-    g.gain.linearRampToValueAtTime(0.5 * v, t + 0.08)
-    g.gain.setTargetAtTime(0.28 * v, t + 0.1, 0.4)
-    g.gain.linearRampToValueAtTime(0.36 * v, t + 1.2 + Math.random() * 0.6)
+    g.gain.linearRampToValueAtTime(0.38 * v, t + 0.08)
+    g.gain.setTargetAtTime(0.2 * v, t + 0.1, 0.4)
+    g.gain.linearRampToValueAtTime(0.26 * v, t + 1.2 + Math.random() * 0.6)
     g.gain.exponentialRampToValueAtTime(0.0005, t + 4.5)
     src.connect(lp).connect(g).connect(this.out)
     src.start(t, Math.random() * 0.5)
@@ -287,7 +289,7 @@ export class Ambient {
     f.frequency.value = 2500 + Math.random() * 3000
     f.Q.value = 4
     const g = ctx.createGain()
-    g.gain.setValueAtTime(0.05 + Math.random() * 0.04, t)
+    g.gain.setValueAtTime(0.03 + Math.random() * 0.025, t)
     g.gain.exponentialRampToValueAtTime(0.0005, t + 0.03)
     s.connect(f).connect(g).connect(this.out)
     s.start(t, Math.random() * 0.9)

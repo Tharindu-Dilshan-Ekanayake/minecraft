@@ -26,6 +26,7 @@ import {
   type WorldSummary
 } from './types.ts'
 import { worldDifficultyOf, worldModeOf } from './types.ts'
+import { cleanDaily, type DailyRecord } from '../sim/daily.ts'
 
 /** online: players online, valid while the lease is; leaves: when players last left */
 type WorldFile = WorldRecord & { leaseOwner?: string; leaseUntil?: number; online?: number; leaves?: number[] }
@@ -418,6 +419,22 @@ export class FileStore implements Store {
       if (!all[`${worldId}:${key}`]) return
       delete all[`${worldId}:${key}`]
       await this.write(this.queuePath(), all)
+    })
+  }
+
+  /** accounts/<key>.json: what an account keeps across worlds (the daily reward) */
+  private accountPath(key: string) {
+    return join(this.dir, 'accounts', `${safe(key)}.json`)
+  }
+
+  loadDaily(key: string) {
+    return this.serial(async () => cleanDaily((await this.read<{ daily?: unknown }>(this.accountPath(key)))?.daily))
+  }
+
+  saveDaily(key: string, rec: DailyRecord) {
+    return this.serial(async () => {
+      const old = (await this.read<Record<string, unknown>>(this.accountPath(key))) ?? {}
+      await this.write(this.accountPath(key), { ...old, daily: rec })
     })
   }
 

@@ -6,6 +6,8 @@ import type { ChatLine } from '../../../server/src/sim/chat.ts'
 import type { IslandView, IsleNews } from '../../../server/src/sim/oneblock.ts'
 import type { GameMode } from '../saves'
 import type { Difficulty } from '../../../server/src/sim/difficulty.ts'
+import type { DailyRecord, DailyState } from '../../../server/src/sim/daily.ts'
+import type { Job } from '../../../server/src/sim/jobs.ts'
 import RemotePlayers from './remotePlayers'
 import { WorldClock } from './clock'
 import { boxity, HOSTING_ID } from '../bloxity'
@@ -22,6 +24,8 @@ const colyseusClient = async () => (await import('@colyseus/sdk')).Client
 export const preloadMultiplayer = () => void import('@colyseus/sdk').catch(() => {})
 
 /** the server's answer to 'hello': where we were, our stats, the world spawn */
+export type DailyMessage = DailyState & { rec?: DailyRecord | null; claimed?: boolean }
+
 export type Welcome = {
   pos: { x: number; y: number; z: number } | null
   spawn: { x: number; y: number; z: number }
@@ -33,6 +37,8 @@ export type Welcome = {
   waypoints?: unknown
   /** head block of the player's bed (respawn point) */
   bed?: { x: number; y: number; z: number } | null
+  /** the player's job from the townsfolk in this world */
+  job?: Job | null
   /** the world's public name (set by its creator) and its online limit */
   publicName?: string
   maxOnline?: number
@@ -161,7 +167,15 @@ export default class Network {
   onInstant?: (effect: string, amount: number) => void
   /** content phase 10: a townsperson's trades (opened, or after a trade); something seen / heard; a raid's bar (null: none) */
   onTrades?: (view: TradeView) => void
+  /** the player's job from the townsfolk changed (null: none) */
+  onJob?: (job: Job | null) => void
+  /** Star Fall: a star falls at (x, y, z), or a player (who: session id) took it */
+  onStar?: (kind: 'fall' | 'claim', x: number, y: number, z: number, who: string | null) => void
   onSpell?: (kind: string, x: number, y: number, z: number) => void
+  /** something this player did that their achievements count (the sim's word) */
+  onFeat?: (kind: string, what: number | string) => void
+  /** the daily reward: the server's state for this account (and `rec` to mirror; `claimed` after a claim) */
+  onDaily?: (m: DailyMessage) => void
   onRaid?: (info: RaidInfo | null) => void
   /** content phase 11: on a cart (its id) or off it (null); a cart's chest / funnel opened */
   onRide?: (mobId: number | null) => void
@@ -402,7 +416,11 @@ export default class Network {
     room.onMessage('splash', (m: { fx: number; fy: number; fz: number; tx: number; ty: number; tz: number; t: number; color: string }) => this.onSplash?.(m.fx, m.fy, m.fz, m.tx, m.ty, m.tz, m.t, m.color))
     room.onMessage('instant', (m: { effect: string; amount: number }) => this.onInstant?.(m.effect, m.amount))
     room.onMessage('trades', (m: TradeView) => this.onTrades?.(m))
+    room.onMessage('job', (m: { job: Job | null }) => this.onJob?.(m?.job ?? null))
+    room.onMessage('star', (m: { kind: 'fall' | 'claim'; x: number; y: number; z: number; who: string | null }) => this.onStar?.(m.kind, m.x, m.y, m.z, m.who === null ? null : m.who === room.sessionId ? 'me' : m.who))
     room.onMessage('spell', (m: { k: string; x: number; y: number; z: number }) => this.onSpell?.(m.k, m.x, m.y, m.z))
+    room.onMessage('feat', (m: { kind: string; what: number | string }) => this.onFeat?.(m.kind, m.what))
+    room.onMessage('daily', (m: DailyMessage) => this.onDaily?.(m))
     room.onMessage('raid', (m: RaidInfo | null) => this.onRaid?.(m))
     room.onMessage('ride', (m: { mobId: number | null }) => this.onRide?.(m?.mobId ?? null))
     room.onMessage('boss', (m: { name: string; left: number } | null) => this.onBoss?.(m))
@@ -637,6 +655,16 @@ export default class Network {
   /** content phase 10: make one trade with a townsperson */
   sendTrade = (seq: number, mobId: number, index: number) => {
     this.room?.send('trade', { seq, mobId, index })
+  }
+
+  /** a job from a townsperson: take it, hand it in, give it up */
+  sendJob = (seq: number, mobId: number, op: 'take' | 'turn_in' | 'drop') => {
+    this.room?.send('job', { seq, mobId, op })
+  }
+
+  /** today's daily gift (the day: a guest's own count; an account's record is the server's) */
+  sendDaily = (seq: number, day: number) => {
+    this.room?.send('daily_claim', { seq, day })
   }
 
   /** right-click on a mob (feed, tame, shear, sit) */

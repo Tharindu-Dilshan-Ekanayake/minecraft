@@ -4,7 +4,7 @@ import { isMobile } from '../utils'
 import { Ambient, type Place } from './ambient'
 import { EFFECT_NAMES, makeEffect, type EffectName } from './effects'
 import { Music } from './music'
-import { STEP_KINDS, VARIANTS, makeSound, makeStep } from './sfx'
+import { STEP_KINDS, VARIANTS, makeBreak, makeSound, makeStep } from './sfx'
 import SynthWorker from './synth.worker?worker'
 import type { SynthJob, SynthRequest, SynthResult } from './synth.worker'
 
@@ -90,6 +90,8 @@ const EFFECT_VOLUME: Record<EffectName, number> = {
   isle_lucky: 0.2,
   isle_phase: 0.24,
   isle_reward: 0.24,
+  achieve: 0.22,
+  reward: 0.24,
 }
 /** each creature's sound (by mob type); a hurt one sounds the same, higher */
 const MOB_SOUND: Record<number, EffectName> = { 0: 'groan', 1: 'rattle', 2: 'squelch', 3: 'moo', 4: 'oink', 5: 'baa', 6: 'cluck', 7: 'snort', 8: 'bark', 33: 'neigh', 34: 'meow', 9: 'chitter', 10: 'squelch', 11: 'squelch', 12: 'groan', 13: 'rattle', 14: 'crackle', 15: 'wail', 16: 'squelch', 17: 'squelch', 18: 'groan', 19: 'hmm', 20: 'groan', 21: 'grunt', 22: 'grunt', 23: 'grunt', 24: 'cackle', 25: 'roar', 26: 'hmm', 30: 'blink', 31: 'roar', 32: 'groan' }
@@ -151,6 +153,7 @@ export default class Audio {
     // installed as it arrives
     this.soundSet = this.groups.map(() => [])
     this.digSet = this.groups.map(() => [])
+    this.breakSet = this.groups.map(() => [])
     this.stepBuffers = STEP_KINDS.map(() => [])
     const installSound = (g: number, buffer: AudioBuffer) => {
       const audio = route(new THREE.Audio(listener))
@@ -161,6 +164,12 @@ export default class Audio {
       dig.setBuffer(buffer)
       dig.setVolume(DIG_VOLUME)
       this.digSet[g].push(dig)
+    }
+    const installBreak = (g: number, buffer: AudioBuffer) => {
+      const audio = route(new THREE.Audio(listener))
+      audio.setBuffer(buffer)
+      audio.setVolume(SFX_VOLUME)
+      this.breakSet[g].push(audio)
     }
     const installEffect = (name: EffectName, buffer: AudioBuffer) => {
       this.effects[name] = (MOB_SOUNDS.has(name) ? [0, 1, 2] : [0, 1]).map(() => {
@@ -176,8 +185,13 @@ export default class Audio {
     })
     EFFECT_NAMES.forEach((name, i) => jobs.push({ id: this.groups.length * VARIANTS + i, kind: 'effect', name }))
     for (const step of STEP_KINDS) for (let v = 0; v < VARIANTS; v++) jobs.push({ id: jobs.length, kind: 'step', step, variant: v })
+    // the breaking sounds last: the placing ones stand in until they are made
+    this.groups.forEach(group => {
+      for (let v = 0; v < VARIANTS; v++) jobs.push({ id: jobs.length, kind: 'break', group, variant: v })
+    })
     const install = (job: SynthJob, buffer: AudioBuffer) => {
       if (job.kind === 'sound') installSound(this.groups.indexOf(job.group), buffer)
+      else if (job.kind === 'break') installBreak(this.groups.indexOf(job.group), buffer)
       else if (job.kind === 'step') this.stepBuffers[STEP_KINDS.indexOf(job.step)].push(buffer)
       else installEffect(job.name, buffer)
     }
@@ -208,7 +222,9 @@ export default class Audio {
           job,
           job.kind === 'sound'
             ? makeSound(ctx, job.group, job.variant)
-            : job.kind === 'step'
+            : job.kind === 'break'
+              ? makeBreak(ctx, job.group, job.variant)
+              : job.kind === 'step'
               ? makeStep(ctx, job.step, job.variant)
               : makeEffect(ctx, job.name)
         )
@@ -249,6 +265,8 @@ export default class Audio {
   soundSet: THREE.Audio[][] = []
   /** the block sounds again, quieter: the ticks while digging */
   digSet: THREE.Audio[][] = []
+  /** a block breaking: fuller than placing (the pieces coming apart) */
+  breakSet: THREE.Audio[][] = []
   /** footsteps: 4 variants per kind of ground (sfx.ts STEP_KINDS) */
   private stepBuffers: AudioBuffer[][] = []
   effects: Partial<Record<EffectName, THREE.Audio[]>> = {}
@@ -386,6 +404,19 @@ export default class Audio {
   }
 
   /** a tick while digging at a block */
+  /** a block broken: its breaking sound (the placing one until that is made) */
+  playBreak(group: SoundGroup) {
+    if (this.muted) return
+    const g = this.groups.indexOf(group)
+    if (!this.breakSet[g]?.length) return this.playSound(group)
+    this.index = (this.index + 1) & 3
+    const set = this.breakSet[g]
+    const sound = set[this.index % set.length]
+    if (sound.isPlaying) return
+    sound.detune = (Math.random() - 0.5) * 160
+    sound.play()
+  }
+
   playDig(group: SoundGroup) {
     if (this.muted) return
     this.digIndex = (this.digIndex + 1) & 3
