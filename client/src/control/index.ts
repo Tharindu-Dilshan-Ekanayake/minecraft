@@ -214,6 +214,8 @@ export default class Control {
   onBreak: BlockAction | null = null
   /** a block the player mined broke (bits fly: particles) */
   onBroken: ((x: number, y: number, z: number, id: number) => void) | null = null
+  /** the player stands in the world after a (re)spawn (the chunks round them in) */
+  onPlayable: (() => void) | null = null
   /** a block was put down (the dust round its foot) */
   onPlaced: ((x: number, y: number, z: number, id: number) => void) | null = null
   /** creative: the middle mouse button on a block (its item into the hotbar) */
@@ -1179,7 +1181,7 @@ export default class Control {
     this.onBreak?.(t.x, t.y, t.z, t.id, tool)
     this.onBroken?.(t.x, t.y, t.z, t.id)
     this.survival.exhaust(0.005)
-    this.audio.playSound(def.sound)
+    this.audio.playBreak(def.sound)
     this.miningProgress = 0
     this.miningKey = ''
     this.highlight.setProgress(0)
@@ -1571,6 +1573,7 @@ export default class Control {
       this.settle()
       performance.clearMarks('mb:playable')
       performance.mark('mb:playable')
+      this.onPlayable?.()
     }
 
     // sitting on a chair: the body rests on the seat (feet a quarter block below the chair's cell, the eye

@@ -9,7 +9,7 @@ import { sanitizeEquipped, sanitizeProportions } from '../bloxity/equipped.ts'
 import { VoxelWorld, chunkKey, chunkOf, packChunkSet } from '../sim/voxel.ts'
 import { GameSession } from '../sim/session.ts'
 import { GEN_LATEST, GEN_VOID, findWorldSpawn, spawnSpot } from '../sim/worldgen.ts'
-import Inventory, { applyInvOp, type InvOp } from '../sim/inventory.ts'
+import Inventory, { applyInvOp, type InvOp, type ItemStack } from '../sim/inventory.ts'
 import { ACT_MASK, CHUNK, EYE_HEIGHT, HEIGHT } from '../sim/constants.ts'
 import { mobFlags, mobVariant, type SimPlayer } from '../sim/mobs.ts'
 import type { FurnaceData, FurnaceSlot } from '../sim/furnace.ts'
@@ -18,6 +18,7 @@ import { DEFAULT_WORLD, getStore, newInviteCode, worldDifficultyOf, worldModeOf,
 import { StateView } from '@colyseus/schema'
 import type { ChestView } from '../sim/session.ts'
 import { isDaytime } from '../sim/time.ts'
+import { claimDaily, dailyState, dayOfStreak, rewardOf } from '../sim/daily.ts'
 import { hostname } from 'node:os'
 import { ACTIVE_MS, AFK_MS, MAX_ONLINE, isMember, mayTakeSeat } from './seats.ts'
 import { roomStats, statsEnabled, type RoomStats } from '../api/stats.ts'
@@ -133,6 +134,9 @@ type PlayerData = {
   waypoints: Waypoint[]
   /** the chest this player has open ("x,y,z"), null when none */
   openChest: string | null
+  /** the daily reward: a guest's one claim this visit; an account's claim under way (one at a time) */
+  dailyBusy?: boolean
+  dailyDone?: boolean
   /** the head block of their bed (respawn point), null = world spawn */
   bed: { x: number; y: number; z: number } | null
   /** lying in a bed right now */
@@ -509,6 +513,7 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
         world: this.worldId,
         waypoints: pd.waypoints,
         bed: pd.bed,
+        job: this.session.jobOf(client.sessionId),
         publicName: this.meta.publicName ?? this.worldId,
         maxOnline: MAX_ONLINE,
         private: !!this.meta.private,
@@ -526,6 +531,58 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
       client.send('roster', { names })
       pd.invDirty = true
       this.flushInventory(client, pd)
+      // the daily reward of an account (kept across worlds and devices): what may be claimed today
+      if (pd.key && this.store) {
+        const key = pd.key
+        void this.store
+          .loadDaily(key)
+          .then(rec => client.send('daily', { ...dailyState(rec), rec }))
+          .catch(e => console.warn('[world] daily reward of', key, 'not read:', (e as Error).message))
+      }
+    },
+
+    // today's daily gift into the inventory (accounts: the store's record decides; guests: once a visit)
+    daily_claim: (client: Client, msg: { day?: unknown; seq?: unknown }) => {
+      this.active(client)
+      const p = this.simPlayer(client)
+      const pd = this.players.get(client.sessionId)
+      if (!p || !pd || !msg || pd.dailyBusy) return
+      const grant = (day: number, streak: number) => {
+        const left: ItemStack[] = []
+        for (const s of rewardOf(day)) {
+          const n = pd.inv.add(s.id, s.count)
+          if (n > 0) left.push({ id: s.id, count: n })
+        }
+        this.session.spill(p, left)
+        client.send('feat', { kind: 'streak', what: streak })
+        this.ack(client, pd, msg.seq)
+      }
+      if (pd.key && this.store) {
+        const key = pd.key
+        const store = this.store
+        pd.dailyBusy = true
+        void store
+          .loadDaily(key)
+          .then(async old => {
+            const rec = claimDaily(old)
+            if (!rec) return client.send('daily', { ...dailyState(old), rec: old })
+            await store.saveDaily(key, rec)
+            if (!this.players.has(client.sessionId)) return
+            grant(dayOfStreak(rec.streak), rec.streak)
+            client.send('daily', { ...dailyState(rec), rec, claimed: true })
+          })
+          .catch(e => console.warn('[world] daily reward of', key, 'not claimed:', (e as Error).message))
+          .finally(() => {
+            pd.dailyBusy = false
+          })
+        return
+      }
+      // a guest (or no store): the device's own record, its day taken at its word, once a visit
+      if (pd.dailyDone) return
+      pd.dailyDone = true
+      const day = Math.min(7, Math.max(1, Math.floor(Number(msg.day) || 1)))
+      grant(day, day)
+      client.send('daily', { claimable: false, day, streak: day, claimed: true })
     },
 
     // the player's waypoint list changed (validated; saved with their progress)
@@ -803,6 +860,17 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
       this.ack(client, pd, msg.seq)
     },
 
+    // a job from a townsperson: taken, handed in (jade comes with the inventory), or given up
+    job: (client: Client, msg: { seq?: unknown; mobId?: unknown; op?: unknown }) => {
+      this.active(client)
+      const p = this.simPlayer(client)
+      const pd = this.players.get(client.sessionId)
+      if (!p || !pd || !msg || !Number.isInteger(msg.mobId) || (msg.op !== 'take' && msg.op !== 'turn_in' && msg.op !== 'drop')) return
+      const view = this.session.jobOp(p, msg.mobId as number, msg.op, pd.inv)
+      if (view) client.send('trades', view)
+      this.ack(client, pd, msg.seq)
+    },
+
     // dying drops everything the player carries (from the server's inventory)
     dead: (client: Client, msg: DeadMessage) => {
       this.active(client)
@@ -1036,6 +1104,16 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
         },
         // a raid's horn and its end are heard across the village
         onSpell: (k, x, y, z) => this.sendNear('spell', { k, x, y, z }, x, z, k === 'horn' || k === 'victory' ? ARROW_RANGE + 32 : ARROW_RANGE),
+        onJob: (playerId, job) => this.clients.find(c => c.sessionId === playerId)?.send('job', { job }),
+        // Star Fall: everyone sees the fall and hears who took it (the chat line names the place)
+        onStar: (kind, x, y, z, playerId) => {
+          this.broadcast('star', { kind, x, y, z, who: playerId })
+          const who = playerId ? this.state.players.get(playerId) : null
+          const name = who ? (who.displayName || who.username || '').trim() || 'A player' : ''
+          const text = kind === 'fall' ? `A star is falling near ${x}, ${z}! The first to reach it keeps it.` : `${name} caught the fallen star!`
+          this.broadcast('chat', { from: '', name: '', text } satisfies ChatLine)
+        },
+        onFeat: (playerId, kind, what) => this.clients.find(c => c.sessionId === playerId)?.send('feat', { kind, what }),
         onThrow: (fx, fy, fz, tx, ty, tz, t, color) => this.sendNear('splash', { fx, fy, fz, tx, ty, tz, t, color }, fx, fz, ARROW_RANGE),
         // One Block: an island changed: its player's panel (every tab of theirs) is told
         onIsland: (owner, view, news) => {
@@ -1188,6 +1266,7 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
       pos: p && !p.dead ? { x: p.x, y: p.y - EYE_HEIGHT, z: p.z } : null,
       waypoints: pd.waypoints,
       bed: pd.bed,
+      job: this.session.jobOf(sessionId) ?? undefined,
       playtime: Math.round(pd.playtimeBase + (Date.now() - pd.sessionStart) / 1000),
       lastPlayed: pd.visit ? pd.lastPlayedBase : Date.now(),
       ...(pd.visit ? { lastVisited: Date.now() } : {}),
@@ -1610,6 +1689,7 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
       }
     }
     this.players.set(client.sessionId, pd)
+    this.session.setJob(client.sessionId, rec?.job)
     // the world's creator: the first player with an account in a world this room made
     if (this.creating && key && !this.meta.creator) {
       this.meta.creator = key

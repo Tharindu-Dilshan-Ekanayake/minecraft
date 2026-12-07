@@ -23,6 +23,7 @@ import {
   type WorldSummary
 } from './types.ts'
 import { worldDifficultyOf, worldModeOf } from './types.ts'
+import { cleanDaily, type DailyRecord } from '../sim/daily.ts'
 
 type ChunkDoc = { _id: string; w: string; x: number; z: number; e: Binary }
 type ChestDoc = { _id: string; w: string; k: string; s: unknown[] }
@@ -57,6 +58,7 @@ type WorldDoc = {
   leaves?: number[]
 }
 type PresenceDoc = { _id: string; at: Date }
+type AccountDoc = { _id: string; daily?: DailyRecord }
 type QueueDoc = { _id: string; w: string; k: string; member: boolean; since: number; seen: number; offerUntil: number }
 const queueEntryOf = (d: QueueDoc): QueueEntry => ({ worldId: d.w, key: d.k, member: d.member, since: d.since, seen: d.seen, offerUntil: d.offerUntil })
 /** w / k: world id and player key, so a player's worlds can be listed */
@@ -94,6 +96,7 @@ export class MongoStore implements Store {
     this.queue = queue
     this.presence = presence
     this.counters = client.db(worlds.dbName).collection<CounterDoc>('mc_counters')
+    this.accounts = client.db(worlds.dbName).collection<AccountDoc>('mc_accounts')
     this.worlds = worlds
     this.chunks = chunks
     this.chests = chests
@@ -107,6 +110,7 @@ export class MongoStore implements Store {
   private chests: Collection<ChestDoc>
   private players: Collection<PlayerDoc>
   private queue: Collection<QueueDoc>
+  private accounts: Collection<AccountDoc>
   private presence: Collection<PresenceDoc>
 
   static async connect(uri: string, dbName?: string) {
@@ -380,6 +384,15 @@ export class MongoStore implements Store {
 
   async queueRemove(worldId: string, key: string) {
     await this.queue.deleteOne({ _id: `${worldId}:${key}` })
+  }
+
+  async loadDaily(key: string) {
+    const d = await this.accounts.findOne({ _id: key }, { projection: { daily: 1 } })
+    return cleanDaily(d?.daily)
+  }
+
+  async saveDaily(key: string, rec: DailyRecord) {
+    await this.accounts.updateOne({ _id: key }, { $set: { daily: rec } }, { upsert: true })
   }
 
   async queueCounts(worldIds: string[], now: number) {

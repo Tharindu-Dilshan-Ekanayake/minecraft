@@ -39,13 +39,27 @@ const regionArrays = (g: THREE.BufferGeometry): VertexArrays => ({
 })
 /** the vertex attributes of a region mesh */
 const VERTEX_ATTRS = ['position', 'uvp', 'rep', 'kind', 'tint', 'light'] as const
-/** upload only vertices lo .. hi of a region geometry (bufferSubData of that range; positions only when they changed) */
+/**
+ * Upload only vertices lo .. hi of a region geometry (bufferSubData of that range; positions only when
+ * they changed). A range still waiting to be uploaded (a second patch of the region in the same frame:
+ * a broken block's own chunk and the lit chunks beside it) is widened to take this one in, not
+ * replaced: replacing it left the first patch's colours and tiles on the GPU as they were, so blocks
+ * near a break showed another face's tint or texture until the region was next rebuilt.
+ */
 const markRange = (g: THREE.BufferGeometry, lo: number, hi: number, positions: boolean) => {
   for (const name of VERTEX_ATTRS) {
-    if (name === 'position' && !positions) continue
     const attr = g.attributes[name] as THREE.BufferAttribute
-    attr.updateRange.offset = lo * attr.itemSize
-    attr.updateRange.count = (hi - lo) * attr.itemSize
+    const pending = attr.needsUpdate && attr.updateRange.count > 0
+    if (name === 'position' && !positions && !pending) continue
+    let o = lo * attr.itemSize
+    let n = (hi - lo) * attr.itemSize
+    if (pending) {
+      const end = Math.max(o + n, attr.updateRange.offset + attr.updateRange.count)
+      o = Math.min(o, attr.updateRange.offset)
+      n = end - o
+    }
+    attr.updateRange.offset = o
+    attr.updateRange.count = n
     attr.needsUpdate = true
   }
 }

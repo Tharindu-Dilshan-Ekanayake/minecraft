@@ -8,6 +8,7 @@
 import type { FurnaceData } from '../sim/furnace.ts'
 import type { Waypoint } from '../sim/waypoints.ts'
 import type { SavedMob } from '../sim/mobs.ts'
+import type { DailyRecord } from '../sim/daily.ts'
 import { difficultyOf, type Difficulty } from '../sim/difficulty.ts'
 
 export type WorldRecord = {
@@ -127,6 +128,8 @@ export type PlayerRecord = {
   waypoints?: Waypoint[]
   /** head block of the player's bed (respawn point) */
   bed?: { x: number; y: number; z: number } | null
+  /** the job taken from the townsfolk (sim/jobs.ts Job), none when missing */
+  job?: unknown
   /** seconds played in this world (membership: 2 hours) */
   playtime?: number
   /** last time the player was in this world */
@@ -198,6 +201,9 @@ export interface Store {
   playPing(id: string, now: number): Promise<void>
   /** how many different ids pinged since `since` (ms) */
   playersSince(since: number): Promise<number>
+  /** an account's daily-reward record (across worlds); null when it never claimed one */
+  loadDaily(key: string): Promise<DailyRecord | null>
+  saveDaily(key: string, rec: DailyRecord): Promise<void>
   /** players connected to multiplayer worlds right now (each room's own count, while its lease holds) */
   playersInWorlds(now: number): Promise<number>
   close(): Promise<void>

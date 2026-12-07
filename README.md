@@ -1336,6 +1336,42 @@ Like the rest of the game's art, their textures and icons are original pixel art
   deleted from the world map. Dying adds a `Death` waypoint where you fell. Up to 32 per world,
   saved with single player saves and, in multiplayer, with your Boxity account per world.
 
+## Jobs, daily rewards, achievements, Star Fall (2026-12-07)
+
+Four things that give a reason to come back, all original content, single player and multiplayer alike.
+
+- **Jobs from townsfolk** (`server/src/sim/jobs.ts`, `GameSession.jobOp`). A working townsperson's
+  trade screen opens with an errand card: *bring* goods of their trade (16 wheat, 6 iron ingots, 8
+  leather...) or *slay* some monsters (not offered in Peaceful). The offer is settled by the profession
+  and the townsperson and turns over every three days. One job per player at a time; it is handed in to
+  any townsperson of that profession for jade (3 - 5) and some experience for them (`job_done` spell).
+  The tracker sits top left while playing (`.job-hud`, green when ready). Saved with the player
+  (`PlayerRecord.job`, `WorldSave.job`); a slaying job counts kills through the sim's `onKill`.
+  Messages: `job { seq, mobId, op: take | turn_in | drop }` answered with the `trades` view; `job`
+  from the server when it changes.
+- **Daily reward** (`server/src/sim/daily.ts`, `client/src/daily`, `client/src/ui/daily`). The first
+  time a player stands in a world each UTC day, a card offers that day's gift of a seven-day streak
+  (6 bread, 16 torches, 2 jade, 24 arrows, 4 iron, 5 jade, a diamond + 8 jade), the days taken ticked,
+  today's lit. A missed day starts the week again. Accounts in multiplayer: the record lives in the
+  store (`loadDaily` / `saveDaily`: `accounts/<key>.json` or `mc_accounts`), the claim is the server's
+  (`daily_claim`, answered with `daily`), and the device mirrors it; single player and guests use the
+  device's record (`minebuild-daily:<scope>`). Day seven reaches the *Regular* achievement.
+- **Achievements** (`client/src/achievements`, `client/src/ui/feats`). 29 milestones kept per account
+  on the device (`minebuild-feats:<scope>`): items ever held (Inventory.seen), blocks placed / broken,
+  distance walked, heights and far lands, mornings slept into, trades, jobs, kills and tamings (the
+  sim's `feat` events), a fallen star, the streak. A gold banner with the `achieve` chime; the list
+  (progress bars for counters) from the title's **Achievements** button. Creative counts only the
+  exploring ones (everything else there is free).
+- **Star Fall** (`GameSession.tickStar`). Around midnight (not in One Block) a star falls 40 - 90
+  blocks from a random player onto open ground: a bright streak across the sky (`MobRenderer.star`),
+  a toast with the compass way and distance (multiplayer: a chat line with the place), then a Star
+  Beacon shard whose beam shows from afar. The first player within 4.5 blocks takes 6 jade, a diamond
+  and 4 glimmer dust (`star_claim` burst, the *Star Catcher* achievement); an unclaimed shard is gone
+  by day. One star a night.
+- Also this pass: the **breaking sound** of each material is its own now (the hit, then the pieces
+  coming apart, a low thump: `makeBreak`, a fourth set of 7 x 4 buffers made last in the worker);
+  rain, drops and thunder are about 5 dB quieter; the title's **playing now** badge asks every 10 s.
+
 ## Multiplayer
 
 - **1 world = 1 room.** Every multiplayer world has a permanent id (`W01`, `W02`, ...) and at
@@ -1622,13 +1658,26 @@ the page was ready (DOMContentLoaded) in about 6 s instead of 28 s. What does it
   - **The sound system** starts 1 s after the menu shows, or at the first tap or key if that comes
     first (`Audio.start`). Making the browser's audio engine took about 0.4 s on that phone, and it is
     silent until a tap anyway. Volumes set before it exists are kept for it.
-  - **The painted title picture** is painted after the first frame, and only if the photo is not in.
+  - **The painted title picture** is painted 1.2 s after the first frame, and only if the photo is
+    still not in (it painted a quarter second for a photo that arrived a moment later).
   - **The HUD fit** (`client/src/ui/layout.ts`) reads the window size only when it changes. Reading it
     right after the menus were built made the browser lay out the whole page there (0.17 s on that
     phone). It also restyles the page only when a value really changed.
   - `mb:atlas` marks when the last texture is painted.
-  - The platform SDK (`legion-sdk.min.js`, 44 KB brotli, `no-cache`) still loads before the game's
-    code: about 0.3 to 0.6 s on a first visit, one quick revalidation after that.
+  - **The platform SDK** (`legion-sdk.min.js`, 44 KB brotli, `no-cache`) loads beside the game's
+    code (`async`), not before it: measured locally on that phone it took 2 s and held the game's
+    script back all that time. The engine, the renderer and the terrain worker start meanwhile;
+    `main.ts` awaits `window.__sdkLoad` (settled by the tag's onload / onerror, 15 s at most) only
+    before `boxity.init()`, so nothing of the SDK is used before it is in. Menu on normal 4G: 3.3 to
+    3.8 s (was 4.0); with the SDK blocked, 2.7 s.
+- **Third pass: into the world in 0.4 s** (was 2 s on that phone). Entering a world put the player
+  down last, after building every creature model and compiling the shaders in one 1.7 s task; the
+  terrain worker could not even deliver its chunks until that task ended. Now `UI.enterWorld` places
+  the player and asks the worker for the land first, compiles the shaders (usually done already: the
+  title compiles them 2.5 s after it shows, in `ui.warmShaders`, once), and builds the creature
+  models in 24 ms slices between the arriving chunks (`MobRenderer.buildAllSoon`; a creature seen
+  before its turn gets its model then). Tap to `mb:playable`: 0.4 s; first visit to standing in a new
+  Survival world on normal 4G: 5.1 s (was 6.8), on slow 4G 6.4 s (was 8.6).
 
 ## Every device: compatibility and smoothness
 

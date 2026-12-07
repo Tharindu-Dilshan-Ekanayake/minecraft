@@ -35,6 +35,9 @@ import { cleanSlots } from '../../../server/src/sim/chests.ts'
 import type { ChestView, SleepCheck } from '../../../server/src/sim/session.ts'
 import { STRIP, bedPartner, isBed, isBedHead, useAction, bucketUse, POTTED, POT_PLANT } from '../../../server/src/sim/blocks.ts'
 import { swapHeld, pickItemFor, HOTBAR_SIZE } from '../inventory'
+import { rewardOf } from '../../../server/src/sim/daily.ts'
+import type { ItemStack } from '../../../server/src/sim/inventory.ts'
+import type { Job } from '../../../server/src/sim/jobs.ts'
 
 const LOCAL_ID = 'local'
 // scratch
@@ -52,7 +55,7 @@ export type FurnaceView = {
   cook: number
 }
 
-export type SaveData = { time: number; furnaces: unknown; chests?: unknown; mobs?: unknown; signs?: unknown; oneblock?: unknown }
+export type SaveData = { time: number; furnaces: unknown; chests?: unknown; mobs?: unknown; signs?: unknown; oneblock?: unknown; job?: unknown }
 export type FurnaceOp = 'click' | 'right' | 'insert' | 'take'
 
 export default class GameWorld {
@@ -89,7 +92,10 @@ export default class GameWorld {
     network.onSplash = (fx, fy, fz, tx, ty, tz, t, color) => this.renderer.potion(fx, fy, fz, tx, ty, tz, t, color)
     network.onInstant = (effect, amount) => this.effects.instant(effect, amount)
     network.onTrades = view => this.onTrades?.(view)
+    network.onJob = job => this.setJob(job)
+    network.onStar = (kind, x, y, z, who) => this.onStar?.(kind, x, y, z, who)
     network.onSpell = (k, x, y, z) => this.onSpell?.(k, x, y, z)
+    network.onFeat = (kind, what) => this.onFeat?.(kind, what)
     network.onIsland = (view, news) => this.isleUpdate(view, news)
     network.onRaid = info => this.onRaid?.(info)
     network.onRide = mobId => this.ride(mobId)
@@ -236,7 +242,14 @@ export default class GameWorld {
   effects: LocalEffects
   /** content phase 10: a townsperson's trades to show; something to see and hear; a raid's bar (null: none) */
   onTrades?: (view: TradeView) => void
+  /** the player's job from the townsfolk changed (null: none); `job` holds it */
+  onJob?: (job: Job | null) => void
+  job: Job | null = null
+  /** Star Fall: a star falls at (x, y, z); 'claim': who took it ('me': this player, else another's id) */
+  onStar?: (kind: 'fall' | 'claim', x: number, y: number, z: number, who: string | null) => void
   onSpell?: (kind: string, x: number, y: number, z: number) => void
+  /** achievements: the local player did something the sim counts ('kill' / 'tame' a type, 'job', 'star') */
+  onFeat?: (kind: string, what: number | string) => void
   onRaid?: (info: RaidInfo | null) => void
   /** content phase 12: a boss's bar (null: none near) */
   onBoss?: (info: { name: string; left: number } | null) => void
@@ -286,6 +299,25 @@ export default class GameWorld {
   }
 
   /** one trade with a townsperson (the trading screen gets the new offers back) */
+  /** the job changed (the server's word, or the local session's) */
+  setJob(job: Job | null) {
+    this.job = job
+    this.onJob?.(job)
+  }
+
+  /** a job from the townsperson on screen: take it, hand it in, give it up */
+  jobOp(mobId: number, op: 'take' | 'turn_in' | 'drop') {
+    if (this.online) {
+      this.predict(() => {}, seq => this.network.sendJob(seq, mobId, op))
+      return true
+    }
+    if (!this.session) return false
+    this.syncLocalPlayer()
+    const view = this.session.jobOp(this.localPlayer, mobId, op, this.inventory)
+    if (view) this.onTrades?.(view)
+    return !!view
+  }
+
   trade(mobId: number, index: number) {
     if (this.online) {
       this.predict(() => {}, seq => this.network.sendTrade(seq, mobId, index))
@@ -408,6 +440,9 @@ export default class GameWorld {
         onInstant: (_p, effect, amount) => this.effects.instant(effect, amount),
         onTrade: (_p, view) => this.onTrades?.(view),
         onSpell: (k, x, y, z) => this.onSpell?.(k, x, y, z),
+        onJob: (_playerId, job) => this.setJob(job),
+        onStar: (kind, x, y, z, playerId) => this.onStar?.(kind, x, y, z, playerId === null ? null : 'me'),
+        onFeat: (_playerId, kind, what) => this.onFeat?.(kind, what),
         onThrow: (fx, fy, fz, tx, ty, tz, t, color) => this.renderer.potion(fx, fy, fz, tx, ty, tz, t, color),
         onRide: (_p, mobId) => this.ride(mobId),
         onIsland: (_o, view, news) => this.isleUpdate(view, news),
@@ -427,6 +462,10 @@ export default class GameWorld {
     if (saved?.chests) this.session.chests.load(saved.chests)
     this.session.resumeBrewing()
     if (saved?.mobs) this.session.sim.load(saved.mobs)
+    if (saved?.job) {
+      this.session.setJob(LOCAL_ID, saved.job)
+      this.setJob(this.session.jobOf(LOCAL_ID))
+    }
     // signs: their writing drawn; a change shows at once
     this.signs.clear()
     this.session.signs.load(saved?.signs)
@@ -525,6 +564,7 @@ export default class GameWorld {
     if (this.island) this.isleUpdate(null, null)
     this.signs.clear()
     this.session = null
+    if (this.job) this.setJob(null)
     this.chest = null
     this.wake()
     this.renderer.clear()
@@ -541,7 +581,8 @@ export default class GameWorld {
       chests: this.session?.chests.toJSON() ?? [],
       mobs: this.session?.sim.toJSON() ?? [],
       signs: this.session?.signs.toJSON() ?? [],
-      oneblock: this.session?.oneBlockJSON() ?? undefined
+      oneblock: this.session?.oneBlockJSON() ?? undefined,
+      job: this.session?.jobOf(LOCAL_ID) ?? undefined
     }
   }
 
@@ -649,6 +690,27 @@ export default class GameWorld {
   }
 
   /** multiplayer: apply now, send with a sequence number, replay until acknowledged */
+  /**
+   * Today's daily gift (day 1..7) into the inventory: online the server grants it (its record decides),
+   * in single player it goes straight in (what does not fit drops at the feet).
+   */
+  claimDaily(day: number) {
+    if (this.online) {
+      this.predict(() => {}, seq => this.network.sendDaily(seq, day))
+      return
+    }
+    const left: ItemStack[] = []
+    for (const s of rewardOf(day)) {
+      const n = this.inventory.add(s.id, s.count)
+      if (n > 0) left.push({ id: s.id, count: n })
+    }
+    this.inventory.changed()
+    if (this.session) {
+      this.syncLocalPlayer()
+      this.session.spill(this.localPlayer, left)
+    }
+  }
+
   private predict(apply: (inv: Inventory) => void, send: (seq: number) => void) {
     const seq = ++this.seq
     apply(this.inventory)

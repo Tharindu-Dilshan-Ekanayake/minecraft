@@ -76,6 +76,9 @@ export type EffectName =
   | 'isle_lucky'
   | 'isle_phase'
   | 'isle_reward'
+  // an achievement reached (a bright two-note chime); a reward taken (a short rising fanfare)
+  | 'achieve'
+  | 'reward'
 
 const rng = (seed: number) => () => {
   seed = (seed * 1664525 + 1013904223) >>> 0
@@ -757,7 +760,34 @@ const RECIPES: Record<EffectName, (ctx: BaseAudioContext) => AudioBuffer> = {
       const voice = (Math.sin(phase) + 0.5 * Math.sin(phase * 2) + 0.3 * Math.sin(phase * 3)) * (0.8 + lp)
       return voice * Math.min(1, t / 0.01) * Math.exp(-t * 14)
     })
-  }
+  },
+  achieve: ctx =>
+    make(ctx, 1.4, 0.5, 956, t => {
+      // two bell notes a fifth apart (G5, D6), each with a soft second partial, the second ringing on
+      let v = 0
+      for (const [at, f, len] of [[0, 783.99, 2.6], [0.16, 1174.66, 2.0]] as const) {
+        const s = t - at
+        if (s <= 0) continue
+        const env = Math.min(1, s / 0.004) * Math.exp(-s * len)
+        v += (Math.sin(TWO_PI * f * s) + 0.35 * Math.sin(TWO_PI * f * 2.01 * s) * Math.exp(-s * 6)) * env * 0.5
+      }
+      return v
+    }),
+  reward: ctx =>
+    make(ctx, 1.6, 0.5, 957, t => {
+      // a rising run (C5 E5 G5 C6) and a held top note with a shimmer
+      const run = [523.25, 659.25, 783.99, 1046.5]
+      let v = 0
+      for (let i = 0; i < run.length; i++) {
+        const s = t - i * 0.09
+        if (s <= 0) continue
+        const last = i === run.length - 1
+        const env = Math.min(1, s / 0.005) * Math.exp(-s * (last ? 2.4 : 9))
+        v += (Math.sin(TWO_PI * run[i] * s) + 0.3 * Math.sin(TWO_PI * run[i] * 2 * s)) * env * (last ? 0.55 : 0.4)
+        if (last) v += Math.sin(TWO_PI * run[i] * 3 * s) * Math.exp(-s * 5) * 0.12 * (0.6 + 0.4 * Math.sin(TWO_PI * 6 * s))
+      }
+      return v
+    })
 }
 
 export const EFFECT_NAMES = Object.keys(RECIPES) as EffectName[]

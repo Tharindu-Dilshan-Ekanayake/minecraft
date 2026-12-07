@@ -275,6 +275,25 @@ export default class MobRenderer {
     for (const k of Object.keys(MOB_MODELS)) if (!this.meshes[k]) this.model(k)
   }
 
+  /**
+   * The same, in slices of a frame's worth (24 ms) with the browser given its turn between them: the
+   * terrain worker's chunks come in meanwhile (one long task held them all back on a slow phone, and
+   * the player stood waiting a second longer than the land took). A creature seen before its turn
+   * gets its model then, as ever.
+   */
+  buildAllSoon() {
+    const keys = Object.keys(MOB_MODELS).filter(k => !this.meshes[k])
+    const step = () => {
+      const t = performance.now()
+      while (keys.length && performance.now() - t < 24) {
+        const k = keys.shift()!
+        if (!this.meshes[k]) this.model(k)
+      }
+      if (keys.length) setTimeout(step, 0)
+    }
+    step()
+  }
+
   warmModels(may: (idle?: IdleDeadline) => boolean = () => true) {
     const keys = Object.keys(MOB_MODELS).filter(k => !this.meshes[k])
     const idle = (cb: (d?: IdleDeadline) => void) => ('requestIdleCallback' in window ? requestIdleCallback(cb, { timeout: 3000 }) : setTimeout(cb, 100))
@@ -363,6 +382,13 @@ export default class MobRenderer {
     this.fireMaterial ??= new THREE.SpriteMaterial({ map: makeGlowTexture('rgba(255,255,220,1)', 'rgba(255,150,30,0.95)', 'rgba(200,40,0,0)'), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true })
     this.flight(fx, fy, fz, tx, ty, tz, t, this.fireMaterial, big ? 1.4 : 0.55, 0, '#ff8a1e', big, false)
   }
+
+  /** Star Fall: a bright shard streaks down from the sky to (tx, ty, tz) over t seconds */
+  star(tx: number, ty: number, tz: number, t: number) {
+    this.starMaterial ??= new THREE.SpriteMaterial({ map: makeGlowTexture('rgba(255,255,255,1)', 'rgba(170,220,255,0.95)', 'rgba(60,120,255,0)'), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true })
+    this.flight(tx + 70, ty + 110, tz - 50, tx + 0.5, ty + 0.5, tz + 0.5, t, this.starMaterial, 2.2, 0, '#bfe8ff', true, false)
+  }
+  private starMaterial: THREE.SpriteMaterial | null = null
 
   /** a splash potion flies in an arc and bursts */
   potion(fx: number, fy: number, fz: number, tx: number, ty: number, tz: number, t: number, color: string) {

@@ -1021,11 +1021,16 @@ export default class UI {
   /** put the player into the loaded world (terrain already started) */
   private enterWorld(pos: Spawn, spawn: Spawn) {
     this.spawn = spawn
-    // the creature models not built on the title yet: now, not when each first walks into view
-    this.world.renderer.buildAll()
+    // the player's place first, and the land round it asked of the terrain worker at once: it generates
+    // while the main thread builds the rest below (1.4 s on a slow phone that the worker used to sit out)
+    this.control.respawn(pos.x, pos.y, pos.z)
+    this.terrain.update()
+    // the shaders (usually compiled in the title's idle moments already), then the creature models not
+    // built on the title yet, a slice at a time between the arriving chunks (not when each first walks
+    // into view)
     this.warmShaders?.()
     this.inventoryScreen.warm()
-    this.control.respawn(pos.x, pos.y, pos.z)
+    this.world.renderer.buildAllSoon()
     this.world.spawnedAt(pos.x, pos.z)
     this.control.active = true
     this.control.paused = false
@@ -1070,6 +1075,7 @@ export default class UI {
       // saved progress: position and stats from the server, inventory arrives as 'inv_state'
       const w = snap.welcome
       this.waypoints.set(w?.waypoints ?? [])
+      this.world.setJob(w?.job ?? null)
       this.bed = w?.bed ?? null
       const spawn = w?.spawn ?? findWorldSpawn(snap.seed, snap.gen)
       this.enterWorld(w?.pos ?? spawn, spawn)
@@ -1365,7 +1371,7 @@ export default class UI {
     this.bed = d.bed ?? null
     // the difficulty it was made with (it never changes)
     this.world.startLocal(
-      { time: d.time, furnaces: d.furnaces, chests: d.chests, mobs: d.mobs, signs: d.signs, oneblock: d.oneblock },
+      { time: d.time, furnaces: d.furnaces, chests: d.chests, mobs: d.mobs, signs: d.signs, oneblock: d.oneblock, job: d.job },
       { peaceful: difficultyOfWorld(meta) === 'peaceful' }
     )
     this.peacefulHint()
@@ -1411,6 +1417,7 @@ export default class UI {
         chests: live.chests ?? [],
         mobs: live.mobs ?? [],
         signs: live.signs ?? [],
+        job: live.job,
         ...(live.oneblock ? { oneblock: live.oneblock } : {}),
         waypoints: live.waypoints,
         bed: this.bed ? { ...this.bed } : null
@@ -1493,8 +1500,12 @@ export default class UI {
   }
 
   /** an inventory-like screen or the world map is open (the game is not paused) */
+  /** a screen owned elsewhere (the daily reward card) */
+  extraOpen: (() => boolean) | null = null
+
   anyScreenOpen() {
     return (
+      !!this.extraOpen?.() ||
       this.chat.isOpen ||
       this.signEditor.isOpen ||
       this.inventoryScreen.isOpen ||

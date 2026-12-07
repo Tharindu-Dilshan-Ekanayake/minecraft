@@ -12,8 +12,9 @@
       content="MineBuild: an original voxel survival game made with Three.js + TypeScript. Build, mine and survive in your browser!"
     />
     <title>MineBuild</title>
-    <!-- Boxity SDK: must load before the game's own code (deferred: it still runs before the module script below, in document order, without blocking the first paint) -->
-    <script defer src="https://sdk.bloxity.io/legion-sdk.min.js"></script>
+    <!-- Boxity SDK: loads beside the game's own code (async: on a slow phone it took 2 s, and held the game's script back all that time). The game starts its engine meanwhile and waits for it (window.__sdkLoad) only before its first SDK call (boxity.init in src/main.ts) -->
+    <script>window.__sdkLoad = new Promise(function (done) { window.__sdkLoaded = done })</script>
+    <script async src="https://sdk.bloxity.io/legion-sdk.min.js" onload="__sdkLoaded(true)" onerror="__sdkLoaded(false)"></script>
     <!-- the boot screen: styled from the first byte (the game's stylesheet comes with its script), nothing unstyled shows -->
     <style>
       /* no scroll bar: the game's (hidden) page under the boot screen still takes room until its stylesheet arrives */
@@ -142,6 +143,7 @@
       <div class="menu-row">
         <button id="setting" class="button">Options...</button>
         <button id="feature" class="button">Guide</button>
+        <button id="feats" class="button" title="The milestones you have reached">Achievements</button>
       </div>
       <button id="exit" class="button">Exit</button>
       <div id="online-count" class="online-count hidden"><i></i><span></span></div>
@@ -240,6 +242,15 @@
               <li>Now and then, by day, the <b>Skyfarer</b> lands beside your block: swap dirt, stone and logs for things the void cannot give, like ice, a lava bucket and seeds. He flies on after five minutes.</li>
               <li>A new phase brings <b>monsters</b>: build a shelter. After the Drift the <b>Void Wyrm</b> circles your island; beat it and the phases begin again.</li>
               <li>Fall off and you come back home, a little hurt. <kbd>H</kbd> or <b>Home</b> on the panel takes you back to your block.</li>
+            </ul>
+          </section>
+          <section class="guide-card">
+            <h3>Jobs, rewards and achievements</h3>
+            <ul>
+              <li><b>Jobs:</b> a working townsperson has an errand at the top of their trade screen: bring them goods of their trade, or slay some monsters. <b>Take the job</b>, and it shows top left while you play. Hand it in to any townsperson of that profession for <b>jade</b>. One job at a time; <b>Give up</b> drops it.</li>
+              <li><b>Daily reward:</b> the first time you stand in a world each day, a gift card appears: bread, torches, jade, arrows, iron... better each day of a <b>7-day streak</b>, with a diamond on day seven. Miss a day and the week starts again.</li>
+              <li><b>Achievements:</b> milestones such as your first log, a night slept through, a monster slain, 500 blocks placed or the Void Wyrm beaten. A gold banner and a chime when you reach one; the list is on the title screen. Creative counts only the exploring ones.</li>
+              <li><b>Star Fall:</b> around midnight a star streaks down and lands 40 to 90 blocks from a player, its beam seen from afar. The <b>first to reach it</b> keeps the loot: jade, a diamond and glimmer dust. It is gone by day.</li>
             </ul>
           </section>
           <section class="guide-card">

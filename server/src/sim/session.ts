@@ -95,6 +95,7 @@ import { EYE_HEIGHT } from './constants.ts'
 import { GEN_VOID, findSpawn, findWorldSpawn, structureLootAt, villageAt } from './worldgen.ts'
 import { VILLAGE_RADIUS } from './villages.ts'
 import { PROFESSIONS, nextLevelXp, offersOf, tradeDone, tradeList, tradePrice, type Offer } from './townsfolk.ts'
+import { LEVEL_XP } from './content/data/townsfolk.ts'
 import { findCinderSpot, isCinder, toCinder, toWorld } from './cinder.ts'
 import { alembicAccepts, brewSecond, isAlembic, isHiddenItem } from './brewing.ts'
 import {
@@ -110,7 +111,8 @@ import {
 import { XP_ORB, deathDrop, splitOrbs } from './xp.ts'
 import { addEffect, applyEffects, effectLevel, instantAmount, meleeEffectBonus, pruneEffects, resistanceFactor } from './effects.ts'
 import type { HurtKind } from './mobs.ts'
-import { START_TIME, WAKE_TIME, isDaytime } from './time.ts'
+import { MIDNIGHT, START_TIME, WAKE_TIME, isDaytime, timeOfDay } from './time.ts'
+import { cleanJob, jobOffer, type Job, type JobView } from './jobs.ts'
 import { weatherAt, type Weather } from './weather.ts'
 import { chunkOf, editKey, parseEditKey } from './voxel.ts'
 import { WaterFlow, isWater, waterWants } from './water.ts'
@@ -186,6 +188,10 @@ export type SessionEvents = {
   onTrade?(playerId: string, view: TradeView): void
   /** something to see and hear in the world (fangs, a hag drinking, a cure, a raid's horn...) */
   onSpell?(kind: string, x: number, y: number, z: number): void
+  /** a player's job from the townsfolk changed (taken, a monster counted, handed in: null) */
+  onJob?(playerId: string, job: Job | null): void
+  /** Star Fall: a star falls to (x, y, z) tonight ('fall'), or a player (playerId) reached it first ('claim') */
+  onStar?(kind: 'fall' | 'claim', x: number, y: number, z: number, playerId: string | null): void
   /** content phase 11: a player got onto a cart (mobId) or off it (null) */
   onRide?(playerId: string, mobId: number | null): void
   /** a player opened a cart's chest / funnel (key: its container) */
@@ -194,10 +200,15 @@ export type SessionEvents = {
   onThrow?(fx: number, fy: number, fz: number, tx: number, ty: number, tz: number, t: number, color: string): void
   /** One Block: something happened on an island (owner: its player's key, '' in single player): its panel shows it */
   onIsland?(owner: string, view: IslandView, news: IsleNews): void
+  /**
+   * a player did something their achievements count: 'kill' / 'tame' (a creature type), 'job' (one
+   * finished), 'star' (a fallen star reached first)
+   */
+  onFeat?(playerId: string, kind: string, what: number | string): void
 }
 
 /** what the trading screen shows: who, their level, experience, and the offers */
-export type TradeView = { mobId: number; name: string; level: number; xp: number; next: number; peddler: boolean; offers: Offer[] }
+export type TradeView = { mobId: number; name: string; level: number; xp: number; next: number; peddler: boolean; offers: Offer[]; job?: JobView | null }
 
 /** finds a player's inventory (server: per connected player; browser: the local one) */
 export type InventoryLookup = (playerId: string) => Inventory | null
@@ -238,6 +249,11 @@ export class GameSession {
     this.inventories = inventories
     this.random = random
     this.sim = new MobSim(world, {
+      onKill: (playerId, type) => {
+        this.events.onFeat?.(playerId, 'kill', type)
+        this.jobKill(playerId, type)
+      },
+      onTame: (playerId, type) => this.events.onFeat?.(playerId, 'tame', type),
       // nothing a creature does hurts a player in the calm after a (re)spawn (MobSim.safeSpawn)
       onHurt: (p, a, x, z, kind, mobId) => {
         if (!this.sim.isSafe(p)) this.defend(p, a, x, z, kind, mobId)
@@ -415,6 +431,8 @@ export class GameSession {
     this.furnaces.tick(dt)
     this.cropTimer += dt
     if (this.cropTimer >= 1) {
+      this.tickStar()
+      this.landStar()
       this.growCrops(this.cropTimer)
       this.cropTimer = 0
       this.pruneAllEffects()
@@ -1685,6 +1703,7 @@ export class GameSession {
 
   /** a player left: forget their shield and swing */
   forget(playerId: string) {
+    this.jobs.delete(playerId)
     this.guards.delete(playerId)
     this.lastSwing.delete(playerId)
     this.lastShot.delete(playerId)
@@ -2350,7 +2369,179 @@ export class GameSession {
     const peddler = m.type === MobType.peddler
     if (!peddler && t.prof < 0) return null
     const hero = effectLevel(inv.effects, 'hero', this.time)
-    return { mobId, name: peddler ? (t.isle ? 'Skyfarer' : 'Peddler') : PROFESSIONS[t.prof].name, level: t.level, xp: t.xp, next: nextLevelXp(t), peddler, offers: offersOf(t, hero) }
+    return {
+      mobId, name: peddler ? (t.isle ? 'Skyfarer' : 'Peddler') : PROFESSIONS[t.prof].name, level: t.level, xp: t.xp, next: nextLevelXp(t), peddler, offers: offersOf(t, hero),
+      job: peddler ? null : this.jobView(p.id, t.prof, mobId)
+    }
+  }
+
+  // ------------------------------------------------------------ Star Fall
+
+  /** the shard on the ground tonight (a Star Beacon block, its beam seen from afar), and which night it fell */
+  private star: { x: number; y: number; z: number } | null = null
+  private starNight = -1
+  /** the loot of a fallen star */
+  static readonly STAR_LOOT: ItemStack[] = [
+    { id: 'jade', count: 6 },
+    { id: 'diamond', count: 1 },
+    { id: 'glimmer_dust', count: 4 }
+  ]
+
+  /** once a second: around midnight a star falls near a player; the first player to reach it takes it; gone by day */
+  private tickStar() {
+    if (this.oneBlock || !this.players.length) return
+    const s = this.star
+    if (s) {
+      // still falling: nothing to reach yet
+      if (this.starLanding) return
+      // claimed by the first player within reach; taken back by the day if nobody came
+      for (const p of this.players) {
+        if (p.dead || (p.x - s.x) ** 2 + (p.y - s.y) ** 2 + (p.z - s.z) ** 2 > 4.5 * 4.5) continue
+        this.claimStar(p)
+        return
+      }
+      if (isDaytime(this.time) || this.world.getBlock(s.x, s.y, s.z) !== B.star_beacon) {
+        if (this.world.getBlock(s.x, s.y, s.z) === B.star_beacon) this.setBlock(s.x, s.y, s.z, B.air)
+        this.star = null
+      }
+      return
+    }
+    const tod = timeOfDay(this.time)
+    const night = Math.floor(this.time / DAY_LENGTH)
+    if (night === this.starNight || tod < MIDNIGHT - 40 || tod > MIDNIGHT + 100 || isDaytime(this.time)) return
+    this.starNight = night
+    // a spot 40 - 90 blocks from a player, on open ground
+    const p = this.players[Math.floor(this.random() * this.players.length)]
+    for (let tries = 0; tries < 12; tries++) {
+      const a = this.random() * Math.PI * 2
+      const d = 40 + this.random() * 50
+      const x = Math.floor(p.x + Math.cos(a) * d)
+      const z = Math.floor(p.z + Math.sin(a) * d)
+      const top = this.world.topY(x, z)
+      if (!(top > 2) || top > 200) continue
+      const y = top + 1
+      if (this.world.getBlock(x, y, z) !== B.air || !this.world.skyExposed(x, y, z)) continue
+      this.star = { x, y, z }
+      // it lands after the fall (3 s): the block then; the sky shows it coming meanwhile
+      this.events.onStar?.('fall', x, y, z, null)
+      this.starLanding = this.time + 3
+      return
+    }
+  }
+  private starLanding = 0
+
+  /** the shard set down when the fall ends (tick: a second after at most) */
+  private landStar() {
+    const s = this.star
+    if (!s || !this.starLanding || this.time < this.starLanding) return
+    this.starLanding = 0
+    if (this.world.getBlock(s.x, s.y, s.z) === B.air) this.setBlock(s.x, s.y, s.z, B.star_beacon)
+    this.events.onSpell?.('star_land', s.x + 0.5, s.y + 0.5, s.z + 0.5)
+  }
+
+  private claimStar(p: SimPlayer) {
+    const s = this.star
+    if (!s) return
+    this.star = null
+    this.starLanding = 0
+    if (this.world.getBlock(s.x, s.y, s.z) === B.star_beacon) this.setBlock(s.x, s.y, s.z, B.air)
+    const inv = this.inventories(p.id)
+    const left: ItemStack[] = []
+    for (const st of GameSession.STAR_LOOT) {
+      const n = inv ? inv.add(st.id, st.count) : st.count
+      if (n > 0) left.push({ id: st.id, count: n })
+    }
+    if (left.length) this.sim.spawnItems(s.x + 0.5, s.y + 0.5, s.z + 0.5, left, 0.5)
+    inv?.changed()
+    this.sim.spawnOrbs(s.x + 0.5, s.y + 0.5, s.z + 0.5, 12)
+    this.events.onSpell?.('star_claim', s.x + 0.5, s.y + 0.5, s.z + 0.5)
+    this.events.onStar?.('claim', s.x, s.y, s.z, p.id)
+    this.events.onFeat?.(p.id, 'star', 1)
+  }
+
+  // ------------------------------------------------------------ jobs (jobs.ts)
+
+  /** each player's job from the townsfolk (one at a time) */
+  private jobs = new Map<string, Job>()
+
+  jobOf(playerId: string) {
+    return this.jobs.get(playerId) ?? null
+  }
+
+  /** a saved job back (a player joining, a single-player world loaded) */
+  setJob(playerId: string, job: unknown) {
+    const j = cleanJob(job)
+    if (j) this.jobs.set(playerId, j)
+    else this.jobs.delete(playerId)
+  }
+
+  /** what this townsperson's screen says of jobs for this player */
+  private jobView(playerId: string, prof: number, mobId: number): JobView | null {
+    const mine = this.jobs.get(playerId)
+    const by = (p: number) => PROFESSIONS[p]?.name ?? ''
+    if (mine) {
+      if (mine.prof !== prof) return { ...mine, by: by(mine.prof), state: 'other' }
+      return { ...mine, by: by(prof), state: this.jobReady(mine, playerId) ? 'ready' : 'active' }
+    }
+    const offer = jobOffer(prof, mobId, this.time, this.peaceful)
+    return offer ? { ...offer, by: by(prof), state: 'offer' } : null
+  }
+
+  private jobReady(j: Job, playerId: string) {
+    if (j.kind === 'slay') return j.have >= j.need
+    const inv = this.inventories(playerId)
+    return !!inv && !!j.item && inv.count(j.item) >= j.need
+  }
+
+  /**
+   * take: the townsperson's errand becomes the player's job; turn_in: hand it in to a townsperson of
+   * its profession (the goods out of the inventory, jade in, the townsperson gains experience);
+   * drop: give it up. Returns the townsperson's new view, or null when nothing could be done.
+   */
+  jobOp(p: SimPlayer, mobId: number, op: 'take' | 'turn_in' | 'drop', inv: Inventory): TradeView | null {
+    const m = this.sim.mobs.get(mobId)
+    if (!m?.town || p.dead || m.type !== MobType.townsfolk || m.town.prof < 0) return null
+    if ((m.x - p.x) ** 2 + (m.z - p.z) ** 2 > 7 * 7) return null
+    const t = m.town
+    const mine = this.jobs.get(p.id)
+    if (op === 'take') {
+      if (mine) return null
+      const offer = jobOffer(t.prof, mobId, this.time, this.peaceful)
+      if (!offer) return null
+      this.jobs.set(p.id, offer)
+      this.events.onJob?.(p.id, offer)
+      this.events.onSpell?.('work', m.x, m.y + 1.5, m.z)
+    } else if (op === 'drop') {
+      if (!mine) return null
+      this.jobs.delete(p.id)
+      this.events.onJob?.(p.id, null)
+    } else {
+      if (!mine || mine.prof !== t.prof || !this.jobReady(mine, p.id)) return null
+      if (mine.kind === 'bring' && mine.item) inv.remove(mine.item, mine.need)
+      const left = inv.add('jade', mine.reward)
+      if (left > 0) this.sim.spawnItems(p.x, p.y - 1.2, p.z, [{ id: 'jade', count: left }], 0)
+      this.jobs.delete(p.id)
+      // the townsperson is glad of it: experience like a good trade, maybe a level
+      t.xp += 6
+      if (t.level < 5 && t.xp >= LEVEL_XP[t.level - 1]) {
+        t.level++
+        this.events.onSpell?.('levelup', m.x, m.y + 2, m.z)
+      } else this.events.onSpell?.('job_done', m.x, m.y + 2, m.z)
+      m.keep = true
+      this.sim.spawnOrbs(m.x, m.y + 1, m.z, 4 + Math.floor(this.random() * 4))
+      this.events.onJob?.(p.id, null)
+      this.events.onFeat?.(p.id, 'job', 1)
+      inv.changed()
+    }
+    return this.tradeView(p, mobId, inv)
+  }
+
+  /** a monster brought down by a player on a slaying job counts */
+  private jobKill(playerId: string, type: number) {
+    const j = this.jobs.get(playerId)
+    if (!j || j.kind !== 'slay' || j.have >= j.need || !MOB_DEFS[type as MobTypeId]?.hostile) return
+    j.have++
+    this.events.onJob?.(playerId, j)
   }
 
   /**

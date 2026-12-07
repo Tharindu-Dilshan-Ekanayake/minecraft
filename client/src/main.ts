@@ -37,6 +37,16 @@ import './style.css'
 import { paintTitleBackground, showTitlePhoto } from './ui/titlebg'
 import { frameClock, isMobile } from './utils'
 import { stepKindOf } from './audio/underfoot'
+import Achievements from './achievements'
+import FeatsUI from './ui/feats'
+import Daily from './daily'
+import DailyUI from './ui/daily'
+import { getItem } from './items'
+import { rewardOf } from '../../server/src/sim/daily.ts'
+import { jobText } from '../../server/src/sim/jobs.ts'
+import { GameSession } from '../../server/src/sim/session.ts'
+import { PROFESSIONS } from '../../server/src/sim/content/data/townsfolk.ts'
+import { scopeOf } from './saves'
 import { supportBlock } from './control/physics'
 
 // boot timeline (performance marks 'mb:*': read by the load-time test; a handful, once)
@@ -58,26 +68,33 @@ if (import.meta.env.DEV) {
   })
 }
 
-// Boxity first: init() once, before any other SDK namespace is used
-boxity.init()
-boxity.loadingStep('Starting engine...')
+/**
+ * The platform SDK's script loads beside this one (index.html: async; on a slow phone it is in 1.5 s
+ * after the game's code). The engine and the terrain worker start meanwhile; the SDK is waited for only
+ * before its first use (boxity.init). Failed or blocked: the game runs without it (15 s at most).
+ */
+const sdkArrived = () => {
+  const w = window as unknown as { __sdkLoad?: Promise<boolean> }
+  return Promise.race([w.__sdkLoad ?? Promise.resolve(false), new Promise<boolean>(resolve => setTimeout(() => resolve(false), 15000))])
+}
 bootStep('Starting engine...', 75)
 // boot yields to the browser between its big steps: the loading bar moves, and the terrain worker
 // (which can only start loading once the page yields) generates the title world while the menu is built
 const nextTask = () => new Promise<void>(resolve => setTimeout(resolve, 0))
 await nextTask()
 
-const core = (() => {
-  try {
-    return new Core()
-  } catch (e) {
-    // no 3D graphics (WebGL blocked or switched off, or a very old device): the boot screen says so and
-    // what to try, instead of a blank page
-    bootFail('webgl')
-    boxity.loadingEnd()
-    throw e
-  }
-})()
+let core: Core
+try {
+  core = new Core()
+} catch (e) {
+  // no 3D graphics (WebGL blocked or switched off, or a very old device): the boot screen says so and
+  // what to try, instead of a blank page (the platform is told the loading is over)
+  bootFail('webgl')
+  await sdkArrived()
+  boxity.init()
+  boxity.loadingEnd()
+  throw e
+}
 const camera = core.camera
 const scene = core.scene
 const renderer = core.renderer
@@ -85,10 +102,14 @@ performance.mark('mb:engine')
 
 const player = new Player()
 const audio = new Audio(camera)
+// the terrain worker: its script downloads and starts while the SDK is still on its way
+const terrain = new VoxelTerrain(scene, camera)
 
+// Boxity: init() once, before any other SDK namespace is used
+await sdkArrived()
+boxity.init()
 boxity.loadingStep('Preparing the world...')
 bootStep('Preparing the world...', 85)
-const terrain = new VoxelTerrain(scene, camera)
 const sky = new Sky(scene, camera, core.ambient, core.sun)
 // rain, snow and thunderstorms (one draw call for all the drops; the same weather for everyone of a world)
 const weather = new Weather(scene, camera)
@@ -161,9 +182,122 @@ const particles = new BlockParticles(
     return Math.round((q === 'LOW' ? 0 : q === 'MEDIUM' ? 8 : 14) * PARTICLE_SHARE[options.get().particles])
   }
 )
-control.onBroken = (x, y, z, id) => particles.burst(x, y, z, id)
+// achievements: milestones kept per account on this device; a gold banner and a chime when one is reached
+const feats = new Achievements(() => scopeOf(boxity.getUser()?._id))
+const featsUI = new FeatsUI(feats)
+feats.onUnlock = f => {
+  featsUI.show(f)
+  audio.playEffect('achieve')
+}
+featsUI.onToggle = open => boxity.screen(open ? 'panel' : 'menu')
+document.querySelector('#feats')?.addEventListener('click', () => featsUI.open())
+control.inventory.onChange(() => feats.items(control.inventory.seen))
+world.onFeat = (kind, what) => feats.note(kind, what)
+{
+  const setCreative = world.setCreative.bind(world)
+  world.setCreative = on => {
+    setCreative(on)
+    feats.creative = on
+  }
+}
+{
+  const morning = world.onMorning
+  world.onMorning = () => {
+    morning?.()
+    feats.note('morning')
+  }
+  // a trade's new view while the screen is open: one went through
+  const trades = world.onTrades
+  world.onTrades = view => {
+    if (ui.anyScreenOpen()) feats.note('trade')
+    trades?.(view)
+  }
+}
+// the daily reward: a gift each day the player comes back, better through a week's streak
+const daily = new Daily(() => scopeOf(boxity.getUser()?._id))
+const dailyUI = new DailyUI()
+dailyUI.onToggle = open => {
+  boxity.screen(open ? 'panel' : 'menu')
+  if (!isMobile) open ? control.control.unlock() : ui.playing && control.control.lock()
+}
+ui.extraOpen = () => dailyUI.isOpen
+/** the server's word on an account's daily reward (multiplayer); null: guest / single player (the device's record) */
+let dailyServer: import('./network').DailyMessage | null = null
+let dailyOffered = false
+const rewarded = (day: number, streak: number) => {
+  audio.playEffect('reward')
+  ui.toast(`Day ${day} gift: ${rewardOf(day).map(s => `${s.count} ${getItem(s.id)?.name ?? s.id}`).join(' + ')}`, 3600)
+  feats.note('streak', streak)
+}
+network.onDaily = m => {
+  dailyServer = m
+  if (m.rec) daily.mirror(m.rec)
+  if (m.claimed) rewarded(m.day, m.streak)
+}
+const offerDaily = () => {
+  if (dailyOffered || !ui.playing || ui.anyScreenOpen()) return
+  const state = world.online && dailyServer ? dailyServer : daily.state()
+  if (!state.claimable) return
+  dailyOffered = true
+  dailyUI.show(state, () => {
+    if (world.online && dailyServer) {
+      world.claimDaily(state.day)
+      return
+    }
+    const streak = daily.claim()
+    if (!streak) return
+    world.claimDaily(state.day)
+    rewarded(state.day, streak)
+  })
+}
+control.onPlayable = () => setTimeout(offerDaily, 1800)
+// the job tracker: the errand taken from the townsfolk, top left while playing (jobs.ts)
+const jobHud = document.createElement('div')
+jobHud.className = 'job-hud hidden'
+document.body.appendChild(jobHud)
+let jobShown = ''
+const renderJob = () => {
+  const j = world.job
+  const text = !j || !ui.playing ? '' : `${PROFESSIONS[j.prof]?.name ?? ''}|${jobText(j, id => getItem(id)?.name ?? id)}|${j.kind === 'bring' ? Math.min(j.need, control.inventory.count(j.item ?? '')) : j.have}|${j.need}`
+  if (text === jobShown) return
+  jobShown = text
+  jobHud.classList.toggle('hidden', !text)
+  if (!text) return
+  const [by, what, have, need] = text.split('|')
+  jobHud.innerHTML = `<small>Job for the ${by}</small><b>${what}</b><em>${have} / ${need}</em>`
+  jobHud.classList.toggle('ready', Number(have) >= Number(need))
+}
+world.onJob = job => {
+  renderJob()
+  if (job) ui.toast(`Job taken: ${jobText(job, id => getItem(id)?.name ?? id)}`, 3000)
+}
+control.inventory.onChange(renderJob)
+// Star Fall: the streak across the sky, and a word on where it fell (the compass way from the player)
+const compass = (dx: number, dz: number) => {
+  const a = ((Math.atan2(dx, -dz) * 180) / Math.PI + 360) % 360
+  return ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'][Math.round(a / 45) % 8]
+}
+world.onStar = (kind, x, y, z, who) => {
+  const b = control.body
+  if (kind === 'fall') {
+    world.renderer.star(x, y, z, 3)
+    const d = Math.hypot(x - b.x, z - b.z)
+    ui.toast(`A star is falling to the ${compass(x - b.x, z - b.z)}, ${Math.round(d)} blocks away! First to reach it keeps it.`, 6000)
+    return
+  }
+  if (who === 'me') ui.toast(`You caught the fallen star! ${GameSession.STAR_LOOT.map(s => `${s.count} ${getItem(s.id)?.name ?? s.id}`).join(', ')}`, 5000)
+  else if (!world.online) ui.toast('The fallen star is gone.', 3000)
+}
+let featsAt = 0
+control.onBroken = (x, y, z, id) => {
+  particles.burst(x, y, z, id)
+  feats.note('break', id)
+}
 // a block put down: a little dust puffs out round its foot
-control.onPlaced = (x, y, z, id) => particles.settle(x, y, z, id)
+control.onPlaced = (x, y, z, id) => {
+  particles.settle(x, y, z, id)
+  feats.note('place', id)
+}
 // chips fly off the face being dug
 control.onDig = (x, y, z, id, nx, ny, nz) => particles.chips(x, y, z, id, nx, ny, nz)
 // content phase 12: star beacon beams
@@ -189,6 +323,11 @@ const SPELLS: Record<string, [string, number, boolean, EffectName | null]> = {
   cured: ['#44e070', 14, false, 'levelup'],
   work: ['#44e070', 6, false, null],
   levelup: ['#44e070', 14, false, 'levelup'],
+  // a job handed in to a townsperson (jobs.ts): gold, the reward chime
+  job_done: ['#ffd84a', 12, false, 'reward'],
+  // Star Fall: the shard lands (a pale burst), a player takes it (a shower of light, the chime)
+  star_land: ['#bfe8ff', 22, true, 'shatter'],
+  star_claim: ['#ffffff', 30, true, 'reward'],
   convert: ['#3a6a30', 10, false, 'groan'],
   peddler: ['#5a7ad0', 8, false, 'hmm'],
   // content phase 11: machines
@@ -322,7 +461,10 @@ const guardTriangles = (dt: number) => {
 
 // all the shaders at once while a world is entered (the models were just built): compiled and linked
 // in the GPU process alongside the loading, instead of one stall per new kind of thing mid-play
+let shadersWarm = false
 ui.warmShaders = () => {
+  if (shadersWarm) return
+  shadersWarm = true
   // the block pictures finished first (normally long done in the menu's idle moments): the warm-up
   // draws with them, so the GPU copy made here is the final one
   paintAtlas()
@@ -429,6 +571,17 @@ let lastTick = 0
   const now = frameTime ?? performance.now()
   const tick = now - lastTick
   lastTick = now
+  // achievements that depend on where the player is, once a second
+  if (now - featsAt > 1000) {
+    featsAt = now
+    renderJob()
+    if (ui.playing) feats.tick(control.body.x, control.body.y, control.body.z)
+    else {
+      feats.flush()
+      dailyOffered = false
+      dailyServer = null
+    }
+  }
   if (tick > 2 && tick < 50) refreshMs += (tick - refreshMs) * 0.1
   // a phone with a fast screen (120 / 144 Hz): Android draws every refresh, twice the work of 60 Hz, so
   // the phone heats up within minutes and then slows itself down (the lag that comes after a while).
@@ -534,9 +687,9 @@ let lastTick = 0
     // the sound system once the menu is up (the browser's audio engine held the menu back about 0.4 s
     // on a slow phone, and it stays silent until the first tap anyway; a tap before this makes it)
     setTimeout(() => audio.start(), 1000)
-    // the painted title picture, for a slow line or offline: it held the menu back a quarter second on a
-    // slow phone, mostly for a picture the photo covered at once
-    setTimeout(() => document.body.classList.contains('title-photo') || paintTitleBackground(), 0)
+    // the painted title picture, for a slow line or offline: a quarter second on a slow phone, so only if
+    // the photo (asked for at boot, 68 KB) is still not in a moment after the menu shows
+    setTimeout(() => document.body.classList.contains('title-photo') || paintTitleBackground(), 1200)
     // the icons and creature models nobody has shown yet: built in idle moments once the title has settled
     // in the menus (title, pause); in play only when a frame leaves plenty of idle time (a fast
     // computer): one model or a few icons take longer than a frame on a slow phone
@@ -544,6 +697,8 @@ let lastTick = 0
     // the creature models start soon: a player who taps Multiplayer within a few seconds would otherwise
     // meet all 39 being built at once when the world opens (about 0.9 s on a slow phone)
     setTimeout(() => world.renderer.warmModels(mayWarm), 600)
+    // the shaders too, once the title has settled (half a second on a slow phone, off the way into a world)
+    setTimeout(() => ui.playing || ui.warmShaders?.(), 2500)
     setTimeout(() => {
       warmIcons(mayWarm)
       preloadMultiplayer()

@@ -393,6 +393,9 @@ export type SimEvents = {
   onFireball?(fx: number, fy: number, fz: number, tx: number, ty: number, tz: number, t: number, big: boolean): void
   /** a player gets a lasting effect from the world (a wailer's wail: darkness; level: amplifier, -1 = one more than now) */
   onEffect?(playerId: string, effect: string, seconds: number, level?: number): void
+  /** a player (or their wolf) brought a creature down; a player tamed one (achievements, jobs) */
+  onKill?(playerId: string, type: number): void
+  onTame?(playerId: string, type: number): void
   /** content phase 10: something to see and hear: fangs (a hexer's, at x y z), drink (a hag), cure / cured, work (found work), convert (risen hollow), horn (a raid comes), victory, peddler */
   onSpell?(kind: string, x: number, y: number, z: number): void
   /** content phase 11: a player got onto a cart (mobId) or off it (null) */
@@ -907,6 +910,7 @@ export class MobSim {
       if (this.random() < def.tame.chance) {
         mob.owner = key
         mob.keep = true
+        this.events.onTame?.(player.id, mob.type)
         // a tamed wolf sits and toughens; a cat sits; a horse just trusts its owner
         if (mob.type !== MobType.horse) {
           mob.sitting = true
@@ -2284,7 +2288,10 @@ export class MobSim {
       this.spawnItems(mob.x, mob.y + 0.5, mob.z, loot, 0.3)
       // experience when a player (or their wolf) brought it down: animals 1-3 (Java)
       const animal = !def.hostile && (def.ai === 'passive' || def.ai === 'wolf' || def.ai === 'cat')
-      if (mob.lastBy && this.time - mob.lastByAt < 6) this.spawnOrbs(mob.x, mob.y + 0.5, mob.z, animal ? 1 + Math.floor(this.random() * 3) : (MOB_DATA[mob.type]?.xp ?? (def.hostile ? 5 : 2)))
+      if (mob.lastBy && this.time - mob.lastByAt < 6) {
+        this.spawnOrbs(mob.x, mob.y + 0.5, mob.z, animal ? 1 + Math.floor(this.random() * 3) : (MOB_DATA[mob.type]?.xp ?? (def.hostile ? 5 : 2)))
+        this.events.onKill?.(mob.lastBy, mob.type)
+      }
     }
     if (def.splits)
       for (let k = 0; k < def.splits.count; k++) {

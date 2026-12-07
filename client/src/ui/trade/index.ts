@@ -4,9 +4,10 @@ import { renderSlot } from '../hotbar'
 import { hideTooltip, tips } from '../tooltip'
 import { getItem } from '../../items'
 import type { TradeView } from '../../../../server/src/sim/session.ts'
+import { jobText } from '../../../../server/src/sim/jobs.ts'
 
 const LEVELS = ['Novice', 'Apprentice', 'Journeyman', 'Expert', 'Master']
-type Play = (name: 'trade' | 'deny' | 'click') => void
+type Play = (name: 'trade' | 'deny' | 'click' | 'reward') => void
 
 /**
  * Trading with a townsperson or the peddler (content phase 10): their offers (what they want, what
@@ -24,6 +25,7 @@ export default class TradeScreen {
     this.root.innerHTML = `
       <div class="inv-title tr-title"></div>
       <div class="tr-xp"><div></div></div>
+      <div class="tr-job hidden"><div class="item tr-job-icon"></div><div class="tr-job-text"><b></b><span></span><em></em></div><button class="button tr-job-btn" type="button"></button></div>
       <div class="tr-list"></div>
       <div class="st-hint tr-hint">Pick a trade: pay on the left, get what is on the right (shift: as many as you can)</div>
       <div class="inv-title">Inventory</div>
@@ -33,6 +35,9 @@ export default class TradeScreen {
     this.title = this.root.querySelector('.tr-title') as HTMLElement
     this.xpBar = this.root.querySelector('.tr-xp > div') as HTMLElement
     this.list = this.root.querySelector('.tr-list') as HTMLElement
+    this.jobEl = this.root.querySelector('.tr-job') as HTMLElement
+    this.jobBtn = this.root.querySelector('.tr-job-btn') as HTMLButtonElement
+    this.jobBtn.addEventListener('click', () => this.jobClick())
     const main = this.root.querySelector('.main-grid') as HTMLElement
     const hotbar = this.root.querySelector('.hotbar-grid') as HTMLElement
     for (let i = HOTBAR_SIZE; i < INVENTORY_SIZE; i++) main.appendChild(this.invSlot(i))
@@ -52,6 +57,38 @@ export default class TradeScreen {
   private list: HTMLElement
   private rows: { el: HTMLElement; buy: HTMLElement; buy2: HTMLElement; sell: HTMLElement; left: HTMLElement }[] = []
   private slotEls: HTMLElement[] = []
+  private jobEl: HTMLElement
+  private jobBtn: HTMLButtonElement
+
+  /** the job card's button: take the errand, hand it in, or give it up */
+  private jobClick() {
+    const v = this.view
+    const j = v?.job
+    if (!v || !j) return
+    const op = j.state === 'offer' ? 'take' : j.state === 'ready' ? 'turn_in' : j.state === 'active' ? 'drop' : null
+    if (!op) return
+    if (!this.world.jobOp(v.mobId, op)) {
+      this.play('deny')
+      return
+    }
+    this.play(op === 'turn_in' ? 'reward' : 'click')
+  }
+
+  private renderJob(v: TradeView) {
+    const j = v.job
+    this.jobEl.classList.toggle('hidden', !j)
+    if (!j) return
+    const name = (id: string) => getItem(id)?.name ?? id
+    const have = j.kind === 'bring' ? Math.min(j.need, this.inventory.count(j.item ?? '')) : j.have
+    renderSlot(this.jobEl.querySelector('.tr-job-icon') as HTMLElement, { id: j.kind === 'bring' ? (j.item ?? 'jade') : 'iron_sword', count: 1 })
+    const title = j.state === 'offer' ? `${v.name} needs a hand` : j.state === 'other' ? `You are on a job for the ${j.by}` : j.state === 'ready' ? 'Job done!' : 'Your job'
+    this.jobEl.querySelector('b')!.textContent = title
+    this.jobEl.querySelector('span')!.textContent = `${jobText(j, name)} for ${j.reward} jade`
+    this.jobEl.querySelector('em')!.textContent = j.state === 'offer' || j.state === 'other' ? '' : `${have} / ${j.need}`
+    this.jobBtn.classList.toggle('hidden', j.state === 'other')
+    this.jobBtn.textContent = j.state === 'offer' ? 'Take the job' : j.state === 'ready' ? 'Hand in' : 'Give up'
+    this.jobEl.classList.toggle('ready', j.state === 'ready')
+  }
 
   private invSlot(i: number) {
     const el = document.createElement('div')
@@ -136,6 +173,7 @@ export default class TradeScreen {
     this.title.textContent = v.peddler ? v.name : `${v.name} - ${LEVELS[v.level - 1] ?? ''}`
     this.xpBar.parentElement!.classList.toggle('hidden', v.peddler)
     this.xpBar.style.width = `${v.next ? Math.min(100, (v.xp / v.next) * 100) : 100}%`
+    this.renderJob(v)
     v.offers.forEach((o, i) => {
       const r = this.rows[i] ?? this.row(i)
       r.el.classList.remove('hidden')

@@ -67,6 +67,8 @@ export type WorldSave = {
   oneblock?: unknown
   /** head block of the player's bed (respawn point) */
   bed?: Spot | null
+  /** the job taken from the townsfolk (server/src/sim/jobs.ts Job) */
+  job?: unknown
 }
 
 const DB_NAME = 'mc-saves'

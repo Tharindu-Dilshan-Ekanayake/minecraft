@@ -3663,3 +3663,173 @@ body.mobile:not(.portrait) .ob-btn { padding: 5px 0; }
   /* the OK button already says Create: room for the difficulty line instead */
   .mp-create .worlds-title.small { display: none; }
 }
+
+/* ---------------------------------------------------------------- achievements */
+/* the banner: gold, over the view a moment (under the screens, like the One Block banner) */
+.feat-banner {
+  position: fixed;
+  left: 50%;
+  top: 16%;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: 94vw;
+  padding: 10px 26px 12px;
+  font-family: 'Pixelify Sans', Avenir, Helvetica, Arial, sans-serif;
+  color: #fff;
+  text-align: left;
+  text-shadow: 2px 2px 0 #000;
+  background: radial-gradient(ellipse at center, rgba(40, 28, 0, 0.78), rgba(40, 28, 0, 0) 74%);
+  transform: translate(-50%, -10px);
+  opacity: 0;
+  pointer-events: none;
+  visibility: hidden;
+}
+.feat-banner.show { visibility: visible; animation: ob-banner 4.2s ease-out forwards; }
+.feat-banner small { font-size: 0.78rem; letter-spacing: 4px; text-transform: uppercase; color: #ffd84a; text-shadow: 2px 2px 0 #000, 0 0 8px rgba(0, 0, 0, 0.85); }
+.feat-banner .feat-row { display: flex; align-items: center; gap: 12px; }
+.feat-banner b { display: block; font-size: clamp(1.3rem, 4.5vw, 1.9rem); font-weight: normal; line-height: 1.05; text-shadow: 3px 3px 0 #000, 0 0 16px #ffd84a; }
+.feat-banner span { display: block; font-size: 0.92rem; opacity: 0.92; }
+.feat-icon.item {
+  position: relative;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  background: rgba(0, 0, 0, 0.35);
+  border: 2px solid rgba(255, 216, 74, 0.7);
+  border-radius: 6px;
+  box-shadow: 0 0 12px rgba(255, 216, 74, 0.35);
+  image-rendering: pixelated;
+}
+.feat-banner.show .feat-icon { animation: ob-chest 1s 0.5s ease-in-out 2; }
+/* the list: the Guide's page, a card a feat */
+.features.feats .guide-title small { font-size: 0.7em; opacity: 0.75; margin-left: 8px; }
+.feat-card { display: flex; align-items: center; gap: 14px; opacity: 0.55; filter: saturate(0.3); }
+.feat-card.done { opacity: 1; filter: none; }
+.feat-card .feat-icon.item { width: 40px; height: 40px; }
+.feat-card.done .feat-icon.item { border-color: #ffd84a; }
+.feat-card h3 { margin: 0 0 2px; }
+.feat-card p { margin: 0; }
+.feat-text { flex: 1; min-width: 0; }
+.feat-when { display: block; margin-top: 3px; font-size: 0.82rem; color: #ffd84a; font-style: normal; }
+.feat-progress { display: block; height: 6px; margin: 6px 0 2px; background: rgba(0, 0, 0, 0.45); border-radius: 3px; overflow: hidden; }
+.feat-progress b { display: block; height: 100%; background: linear-gradient(90deg, #b07410, #ffd84a); }
+.feat-card em { font-size: 0.8rem; opacity: 0.8; font-style: normal; }
+@media (prefers-reduced-motion: reduce) {
+  .feat-banner.show { animation: none; opacity: 1; transform: translate(-50%, 0); }
+  .feat-banner.show .feat-icon { animation: none; }
+}
+
+/* ---- the daily reward card (ui/daily): seven days, today lit, a Claim button ---- */
+.daily {
+  z-index: 8;
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  padding: max(10px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+  background: rgba(0, 0, 0, 0.5);
+  color: #fff;
+  font-family: 'Pixelify Sans', Avenir, Helvetica, Arial, sans-serif;
+  text-shadow: 2px 2px 0 #000;
+  user-select: none;
+}
+.daily.hidden { display: none; }
+.daily-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  width: min(560px, 96vw);
+  max-height: 100%;
+  overflow: auto;
+  padding: 18px 20px 20px;
+  background: linear-gradient(180deg, #3a2a10, #221808);
+  border: 3px solid #000;
+  box-shadow: inset 0 0 0 2px #7a5a1e, 0 0 40px rgba(255, 216, 74, 0.25);
+  animation: daily-in 0.45s ease-out;
+}
+@keyframes daily-in { from { transform: translateY(18px) scale(0.96); opacity: 0; } to { transform: none; opacity: 1; } }
+.daily-panel small { font-size: 0.78rem; letter-spacing: 4px; text-transform: uppercase; color: #ffd84a; }
+.daily-title { margin: 0; font-size: clamp(1.4rem, 5vw, 2rem); font-weight: normal; text-shadow: 3px 3px 0 #000, 0 0 16px #ffd84a; }
+.daily-x { position: absolute; top: 8px; right: 8px; }
+.daily-days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; width: 100%; }
+.daily-day {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 6px 2px 8px;
+  background: rgba(0, 0, 0, 0.4);
+  border: 2px solid #000;
+  box-shadow: inset 0 0 0 1px #4a4a4a;
+  opacity: 0.6;
+  filter: saturate(0.4);
+}
+.daily-day b { font-size: 0.72rem; font-weight: normal; opacity: 0.85; }
+.daily-day em { font-size: 0.62rem; font-style: normal; text-align: center; line-height: 1.1; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.daily-icon.item { position: relative; width: 36px; height: 36px; background: rgba(0, 0, 0, 0.35); border: 2px solid #4a4a4a; border-radius: 6px; image-rendering: pixelated; }
+.daily-day.taken { opacity: 0.9; filter: none; box-shadow: inset 0 0 0 1px #7a5a1e; }
+.daily-day.taken .daily-icon.item { border-color: #b07410; }
+.daily-day.taken::after { content: '\2713'; position: absolute; color: #ffd84a; font-size: 1.1rem; }
+.daily-day { position: relative; }
+.daily-day.today { opacity: 1; filter: none; background: rgba(60, 44, 8, 0.85); border-color: #ffd84a; box-shadow: 0 0 14px rgba(255, 216, 74, 0.45); transform: scale(1.08); }
+.daily-day.today .daily-icon.item { border-color: #ffd84a; box-shadow: 0 0 12px rgba(255, 216, 74, 0.5); animation: ob-chest 1s 0.4s ease-in-out 2; }
+.daily-line { margin: 2px 0 0; font-size: 0.95rem; opacity: 0.92; text-align: center; }
+.daily-claim { min-width: 200px; font-size: 1.2rem; }
+@media (max-width: 480px) {
+  .daily-day em { display: none; }
+  .daily-day.today { transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .daily-panel { animation: none; }
+  .daily-day.today .daily-icon.item { animation: none; }
+}
+
+/* ---- jobs from the townsfolk (jobs.ts): the card on the trade screen, the tracker top left ---- */
+.trade-screen .tr-job {
+  display: flex; align-items: center; gap: 10px; margin: 0 0 8px; padding: 6px 8px; font-size: 12px; color: #3f3f3f;
+  background: #d9d3b8; border: 2px solid; border-color: #f3efe0 #7a6a40 #7a6a40 #f3efe0;
+}
+.trade-screen .tr-job.ready { background: #d8ecc8; border-color: #eef8e4 #4a7a30 #4a7a30 #eef8e4; }
+.trade-screen .tr-job .item { width: 40px; height: 40px; flex: none; }
+.trade-screen .tr-job-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.trade-screen .tr-job-text b { font-size: 13px; }
+.trade-screen .tr-job-text em { font-style: normal; color: #5a4a20; }
+.trade-screen .tr-job-btn { flex: none; min-width: 110px; padding: 6px 10px; font-size: 13px; }
+.job-hud {
+  position: fixed;
+  top: 10px;
+  left: 10px;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-width: 46vw;
+  padding: 6px 10px 7px;
+  font-family: 'Pixelify Sans', Avenir, Helvetica, Arial, sans-serif;
+  font-size: 0.9rem;
+  color: #fff;
+  text-shadow: 2px 2px 0 #000;
+  background: rgba(0, 0, 0, 0.4);
+  border-left: 3px solid #ffd84a;
+  pointer-events: none;
+}
+.job-hud.hidden { display: none; }
+.job-hud small { font-size: 0.72rem; letter-spacing: 2px; text-transform: uppercase; color: #ffd84a; }
+.job-hud b { font-weight: normal; }
+.job-hud em { font-style: normal; font-size: 0.82rem; opacity: 0.9; }
+.job-hud.ready { border-left-color: #7cf08a; }
+.job-hud.ready em { color: #7cf08a; }
+.job-hud.ready em::after { content: ' - hand it in'; }
+/* touch: the joystick and buttons keep the corners; the tracker sits under the top edge still */
+@media (max-width: 600px) { .job-hud { font-size: 0.78rem; max-width: 52vw; padding: 4px 8px 5px; } }
