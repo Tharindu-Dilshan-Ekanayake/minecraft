@@ -98,7 +98,7 @@ export const WorldState = schema(
     seed: t.float64(),
     // world generation version (1: worlds made before content phase 7, 2: finer biomes + structures)
     gen: t.uint8(),
-    // game mode: 0 survival, 1 creative (chosen when the world was made)
+    // game mode: 0 survival, 1 creative, 2 One Block (chosen when the world was made)
     mode: t.uint8(),
     // world time in seconds (day / night)
     time: t.float64(),

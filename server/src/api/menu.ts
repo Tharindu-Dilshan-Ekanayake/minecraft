@@ -22,7 +22,7 @@
 import { createEndpoint } from 'colyseus'
 import { verifyGameTokenCached } from '../bloxity/auth.ts'
 import { DEFAULT_WORLD, getStore, newInviteCode, worldModeOf, WORLD_ID_RE, type PlayerWorldPatch, type WorldSummary } from '../persist/index.ts'
-import { GEN_LATEST } from '../sim/worldgen.ts'
+import { GEN_LATEST, GEN_VOID } from '../sim/worldgen.ts'
 import { START_TIME } from '../sim/time.ts'
 import {
   ACTIVE_MS,
@@ -320,7 +320,8 @@ const reserve = createEndpoint('/api/worlds/reserve', { method: 'POST' }, async 
       if (id === DEFAULT_WORLD || (await store.leaseHolder(id))) continue
       const ok = await store.createWorldRecord(id, {
         seed: Math.random(),
-        gen: GEN_LATEST,
+        // One Block: the void (its islands are made as players come)
+        gen: mode === 'oneblock' ? GEN_VOID : GEN_LATEST,
         time: START_TIME,
         furnaces: [],
         mobs: [],

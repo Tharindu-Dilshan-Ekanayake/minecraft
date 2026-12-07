@@ -172,6 +172,11 @@ export const contentCoverage = (worldBlocks: Set<number> = sampleWorldBlocks()):
       grew = add('milk_bucket') || grew
     }
     if (have.has('glass_bottle')) grew = add('water_bottle') || grew
+    // Thirsty Moss put by poured water drinks it up and is Soaked Moss (soak.ts)
+    if (have.has('thirsty_moss') && have.has('water_bucket') && !blocks.has(B.soaked_moss)) {
+      blocks.add(B.soaked_moss)
+      grew = true
+    }
     if (have.has('book') && have.has('enchanting_altar')) grew = add('enchanted_book') || grew
     // an anvil wears as it works: chipped, then damaged
     if (have.has('anvil')) {

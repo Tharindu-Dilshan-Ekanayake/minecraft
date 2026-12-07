@@ -84,14 +84,14 @@ import {
   traceArrow,
   type ArrowPath
 } from './combat.ts'
-import { MobSim, MobType, weaponDamage, type SimPlayer, type SimWorld } from './mobs.ts'
+import { MobSim, MobType, weaponDamage, type MobTypeId, type SimPlayer, type SimWorld } from './mobs.ts'
 import { CIRCUIT_KIND, Circuits, type Stack1 } from './circuits.ts'
 import { driftArrival, exitGate, isDrift } from './drift.ts'
 import { BEACON_BASE, BEACON_EFFECTS, BEACON_NEEDS } from './content/data/drift.ts'
 import { isRail, shapeRail } from './rails.ts'
 import { findRecipe } from './crafting.ts'
 import { EYE_HEIGHT } from './constants.ts'
-import { findSpawn, findWorldSpawn, structureLootAt, villageAt } from './worldgen.ts'
+import { GEN_VOID, findSpawn, findWorldSpawn, structureLootAt, villageAt } from './worldgen.ts'
 import { VILLAGE_RADIUS } from './villages.ts'
 import { PROFESSIONS, nextLevelXp, offersOf, tradeDone, tradeList, tradePrice, type Offer } from './townsfolk.ts'
 import { findCinderSpot, isCinder, toCinder, toWorld } from './cinder.ts'
@@ -113,6 +113,8 @@ import { START_TIME, WAKE_TIME, isDaytime } from './time.ts'
 import { weatherAt, type Weather } from './weather.ts'
 import { chunkOf, editKey, parseEditKey } from './voxel.ts'
 import { WaterFlow, isWater, waterWants } from './water.ts'
+import { DRY_SECONDS, heatNear, isHeat, soakCells } from './soak.ts'
+import { ISLE_Y, OneBlock, WYRM_STAGE, islandView, isleStand, type Island, type IslandView, type IsleNews } from './oneblock.ts'
 
 /** how far apart two players' eyes may be for a hit (the browser's reach, 3.5 to the body, and slack) */
 const PVP_REACH = 5.5
@@ -184,6 +186,8 @@ export type SessionEvents = {
   onOpenCart?(playerId: string, key: string, size: number): void
   /** a hag's potion flies */
   onThrow?(fx: number, fy: number, fz: number, tx: number, ty: number, tz: number, t: number, color: string): void
+  /** One Block: something happened on an island (owner: its player's key, '' in single player): its panel shows it */
+  onIsland?(owner: string, view: IslandView, news: IsleNews): void
 }
 
 /** what the trading screen shows: who, their level, experience, and the offers */
@@ -280,6 +284,8 @@ export class GameSession {
         for (let k = 0; k < 12; k++) this.sim.spawnOrbs(x + (this.random() - 0.5) * 4, y, z + (this.random() - 0.5) * 4, 50)
         events.onSpell?.('victory', x, y, z)
       },
+      // One Block: the Wyrm circling an island fell: the reward, and the phases begin again
+      onIsleWyrmDead: (owner, x, y, z) => this.isleVictory(owner, x, y, z),
       // a broken cart's chest / funnel spills
       onCartGone: (key, x, y, z) => {
         const stacks = this.chests.remove(key)
@@ -335,8 +341,18 @@ export class GameSession {
   private cropPass = 0
   /** leaves that lost their tree: "x,y,z" -> world time they fall */
   private decay = new Map<string, number>()
+  /** Thirsty Moss to look at after this step ("x,y,z"): put down, or poured water came to it (soak.ts) */
+  private thirsty = new Set<string>()
+  /** Soaked Moss drying ("x,y,z" -> world time it is dry): beside heat, or in the Cinderlands (soak.ts) */
+  private drying = new Map<string, number>()
   /** world time in seconds (0 = first sunrise) */
   time = START_TIME
+  /** One Block mode (a GEN_VOID world): the islands (null in other worlds; ensureIsland / loadOneBlock make it) */
+  oneBlock: OneBlock | null = null
+  /** island blocks taken some other way than a break (blown up, pushed, washed away): owner -> world time it comes back */
+  private isleRegen = new Map<string, number>()
+  /** a new phase's monsters still to come, one by one (world time each comes) */
+  private isleWaves: { owner: string; type: MobTypeId; at: number }[] = []
   /** the players of the last tick (where a hit came from, relative to them) */
   private players: SimPlayer[] = []
   /** alembics that may be brewing (checked once a second) */
@@ -364,9 +380,12 @@ export class GameSession {
     if (seed !== undefined) weatherAt(seed, this.time, this.weather)
     this.sim.wet = this.weather.rain
     this.sim.tick(dt, players, isDaytime(this.time) && this.weather.storm <= 0.5)
+    if (this.oneBlock && (this.isleWaves.length || this.isleRegen.size)) this.tickIsles()
     if (this.playerShots.length) this.landPlayerShots()
     this.circuits.update(dt)
     this.water.tick(dt)
+    if (this.thirsty.size) this.drinkUp()
+    if (this.drying.size) this.dryOut()
     this.funnelCarts(dt)
     this.furnaces.tick(dt)
     this.cropTimer += dt
@@ -377,6 +396,7 @@ export class GameSession {
       this.brewAll()
       this.omens()
       this.shrines()
+      if (this.oneBlock) this.isleWatch()
     }
     if (this.decay.size) this.decayLeaves()
   }
@@ -397,6 +417,21 @@ export class GameSession {
     const key = editKey(x, y, z)
     if (GROW[id]) this.crops.add(key)
     else this.crops.delete(key)
+    // Thirsty Moss drinks the poured water it is put down by, or that comes to it; Soaked Moss dries on
+    // heat put by it, or that comes to it (soak.ts)
+    if (old !== id) {
+      if (id === B.thirsty_moss) this.thirsty.add(key)
+      else if (id === B.soaked_moss) this.dryLater(x, y, z, key)
+      else if ((isWater(id) && !isWater(old)) || (isHeat(id) && !isHeat(old)))
+        for (let d = 0; d < 6; d++) {
+          const nx = x + DIR6[d][0]
+          const ny = y + DIR6[d][1]
+          const nz = z + DIR6[d][2]
+          const n = this.world.getBlock(nx, ny, nz)
+          if (n === B.thirsty_moss && isWater(id)) this.thirsty.add(editKey(nx, ny, nz))
+          else if (n === B.soaked_moss && isHeat(id)) this.dryLater(nx, ny, nz, editKey(nx, ny, nz))
+        }
+    }
     // a sign that goes takes its writing with it
     if (old !== id && isSign(old)) this.signs.remove(key)
     // a 2 x 2 painting comes down whole (only the part broken drops the painting)
@@ -405,7 +440,49 @@ export class GameSession {
       bigPaintingParts(old, x, y, z, parts)
       for (let k = 0; k < parts.length; k += 4) if (this.world.getBlock(parts[k], parts[k + 1], parts[k + 2]) === parts[k + 3]) this.setBlock(parts[k], parts[k + 1], parts[k + 2], 0)
     }
+    // One Block: an island's block taken some other way than a break (blown up, pushed, washed out) comes back
+    if (this.oneBlock && y === ISLE_Y && (id === B.air || BLOCK_DEFS[id]?.liquid)) {
+      const isle = this.oneBlock.atCell(x, y, z)
+      if (isle) this.isleRegen.set(isle.owner, this.time + 1.5)
+    }
     if (!silent) this.events.onBlock(x, y, z, id)
+  }
+
+  /**
+   * Thirsty Moss drinks up the poured water joined to it (sources first: the rest of a stream dries by
+   * itself) and turns into Soaked Moss; water joined to the world's own (the sea's) it leaves be (soak.ts)
+   */
+  private drinkUp() {
+    const due = [...this.thirsty]
+    this.thirsty.clear()
+    for (const key of due) {
+      const [x, y, z] = parseEditKey(key)
+      if (this.world.getBlock(x, y, z) !== B.thirsty_moss) continue
+      const cells = soakCells(this.world, x, y, z)
+      if (cells === 'sea' || !cells.length) continue
+      for (let k = 0; k < cells.length; k += 3) this.setBlock(cells[k], cells[k + 1], cells[k + 2], B.air)
+      this.setBlock(x, y, z, B.soaked_moss)
+      this.events.onSpell?.('soak', x + 0.5, y + 0.5, z + 0.5)
+    }
+  }
+
+  /** Soaked Moss at (x, y, z) starts drying: at once in the Cinderlands, in DRY_SECONDS beside heat */
+  private dryLater(x: number, y: number, z: number, key: string) {
+    if (this.drying.has(key)) return
+    if (isCinder(x)) this.drying.set(key, this.time)
+    else if (heatNear(this.world, x, y, z)) this.drying.set(key, this.time + DRY_SECONDS)
+  }
+
+  /** Soaked Moss whose time came dries out in a puff of steam (if the heat is still there): thirsty again */
+  private dryOut() {
+    for (const [key, at] of this.drying) {
+      if (at > this.time) continue
+      this.drying.delete(key)
+      const [x, y, z] = parseEditKey(key)
+      if (this.world.getBlock(x, y, z) !== B.soaked_moss || (!isCinder(x) && !heatNear(this.world, x, y, z))) continue
+      this.setBlock(x, y, z, B.thirsty_moss)
+      this.events.onSpell?.('steam', x + 0.5, y + 0.5, z + 0.5)
+    }
   }
 
   /** write on the sign at (x, y, z) (all lines empty: rubbed out); false when there is no sign there or the text is not lines */
@@ -420,9 +497,13 @@ export class GameSession {
     return true
   }
 
-  /** find the crops of a loaded world (they are always edits): call once after loading */
+  /**
+   * find the crops of a loaded world (they are always edits), and its Soaked Moss (a look for heat by it
+   * DRY_SECONDS on: saved while drying, it dries): call once after loading
+   */
   loadCrops(chunkEdits: Map<number, Map<number, number>>) {
     this.crops.clear()
+    this.drying.clear()
     const parts: [number, number, number, number][] = []
     for (const [key, list] of chunkEdits) {
       const [cx, cz] = chunkOf(key)
@@ -430,6 +511,8 @@ export class GameSession {
         if (CIRCUIT_KIND[id]) parts.push([cx * 16 + (i & 15), i >> 8, cz * 16 + ((i >> 4) & 15), id])
         if ((id >= B.star_beacon && id < B.star_beacon + 12) || id === B.tide_heart || id === B.tide_heart + 1)
           (id >= B.star_beacon && id < B.star_beacon + 12 ? this.beacons : this.tideHearts).add(editKey(cx * 16 + (i & 15), i >> 8, cz * 16 + ((i >> 4) & 15)))
+        // Soaked Moss: dryOut looks for the heat (or the Cinderlands) again; none there, it stays soaked
+        if (id === B.soaked_moss) this.drying.set(editKey(cx * 16 + (i & 15), i >> 8, cz * 16 + ((i >> 4) & 15)), this.time + DRY_SECONDS)
         if (!GROW[id]) continue
         this.crops.add(editKey(cx * 16 + (i & 15), i >> 8, cz * 16 + ((i >> 4) & 15)))
       }
@@ -732,7 +815,11 @@ export class GameSession {
     const id = this.world.getBlock(x, y, z)
     if (!isContainer(id)) return
     this.world.setBlock(x, y, z, id)
-    const key = editKey(x, y, z)
+    this.stock(editKey(x, y, z), table)
+  }
+
+  /** a chest's loot (rolled from a table; a few tries at an empty roll), each stack in a random free slot */
+  private stock(key: string, table: string) {
     const slots = this.chests.ensure(key)
     let rolled = rollLoot(table, this.random)
     for (let tries = 0; tries < 3 && !rolled.length; tries++) rolled = rollLoot(table, this.random)
@@ -758,6 +845,8 @@ export class GameSession {
     if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(z) || !this.inReach(p, x, y, z)) return null
     const gate = this.world.getBlock(x, y, z)
     if (gate !== B.ember_gate && gate !== B.drift_gate) return null
+    // One Block: the realms are as empty as the rest of the void, the gates stay quiet
+    if (gen === GEN_VOID) return null
     const get = (bx: number, by: number, bz: number) => (this.world.probe ? this.world.probe(bx, by, bz) : this.world.getBlock(bx, by, bz))
     let dest: { x: number; y: number; z: number } | null
     // content phase 12: a Drift Gate goes to the Drift's main island, and from the Drift back to the world's spawn
@@ -961,10 +1050,13 @@ export class GameSession {
   bucket(p: SimPlayer, x: number, y: number, z: number, inv: Inventory) {
     if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(z) || y < 0 || y >= HEIGHT) return false
     if (!this.inReach(p, x, y, z)) return false
-    const r = bucketUse(inv.held?.id, this.world.getBlock(x, y, z))
+    const here = this.world.getBlock(x, y, z)
+    const r = bucketUse(inv.held?.id, here)
     if (!r) return false
     this.setBlock(x, y, z, r.block)
     if (r.block === B.water) this.hardenAround(x, y, z)
+    // Soaked Moss squeezed out into the bucket: a spray of drops
+    if (here === B.soaked_moss) this.events.onSpell?.('squeeze', x + 0.5, y + 0.5, z + 0.5)
     this.spillNear(x, y, z, swapHeld(inv, r.into))
     return true
   }
@@ -1059,7 +1151,9 @@ export class GameSession {
     const result = removalResult(this.world, x, y, z)
     if (id === B.heart_crystal) this.burstCrystal(x, y, z)
     if (isContainer(id)) this.lootFill(x, y, z)
-    this.setBlock(x, y, z, result)
+    // One Block: an island's block is gone only for a moment (the next one comes at the end), so nobody is told
+    const isle = this.oneBlock?.atCell(x, y, z)
+    this.setBlock(x, y, z, result, isle !== undefined)
     const held = inv.held
     const gentle = enchLevel(held, 'featherhand') > 0
     const creative = this.creative
@@ -1085,12 +1179,252 @@ export class GameSession {
     if (isWater(result)) this.hardenAround(x, y, z)
     if (isFurnace(id) || isCampfire(id)) this.dropFurnace(x, y, z)
     if (isContainer(id)) this.dropChest(x, y, z, id)
+    // One Block: the island's next block (before the pops: what stands on the block may stay on the new one)
+    const next = isle ? this.nextIsleBlock(isle) : result
     // a torch / plant / crop with its support gone pops off with its drops (a whole reed column too),
     // and so do wall torches / ladders on its sides and a lantern hanging under it
     this.popUnsupported(x, y + 1, z)
     this.popAttached(x, y, z)
     if (LOGS[id]) this.leavesLostLog(x, y, z)
-    return result
+    return next
+  }
+
+  // ------------------------------------------------------------ One Block (oneblock.ts)
+
+  /**
+   * One Block: the island of `owner` ('' in single player), made in the next free slot (its first block
+   * put down) when they have none; a block missing from it comes back. Null when no slot is left.
+   */
+  ensureIsland(owner: string): Island | null {
+    this.oneBlock ??= new OneBlock(this.random)
+    const got = this.oneBlock.ensure(owner)
+    if (!got) return null
+    const { isle } = got
+    if (got.made) this.setBlock(isle.x, isle.y, isle.z, OneBlock.FIRST_BLOCK)
+    else if (!this.isleSolid(isle)) this.setBlock(isle.x, isle.y, isle.z, this.oneBlock.refill(isle))
+    return isle
+  }
+
+  /** the islands, for a save (null: not a One Block world) */
+  oneBlockJSON() {
+    return this.oneBlock ? this.oneBlock.toJSON() : null
+  }
+
+  /** a save's islands (their blocks are edits, loaded with the world) */
+  loadOneBlock(data: unknown) {
+    ;(this.oneBlock ??= new OneBlock(this.random)).load(data)
+  }
+
+  /** what an owner's panel shows (null: they have no island) */
+  islandView(owner: string): IslandView | null {
+    const isle = this.oneBlock?.islands.get(owner)
+    return isle ? islandView(isle) : null
+  }
+
+  /** where an owner stands on their island (feet; null: no island) */
+  isleSpot(owner: string) {
+    const isle = this.oneBlock?.islands.get(owner)
+    return isle ? isleStand((x, y, z) => this.world.isSolid(x, y, z), isle) : null
+  }
+
+  /** One Block: the player was fetched back from the void (counted, the block put back if it is gone; their browser moves them) */
+  recoverIsland(owner: string) {
+    const isle = this.oneBlock?.islands.get(owner)
+    if (!isle) return
+    isle.recoveries++
+    if (!this.isleSolid(isle)) this.setBlock(isle.x, isle.y, isle.z, this.oneBlock!.refill(isle))
+    this.isleNews(isle, 'recover')
+  }
+
+  /** One Block: the panel's Repair: a block for the island's empty cell (false: it has one, nothing to do) */
+  repairIsland(owner: string) {
+    const isle = this.oneBlock?.islands.get(owner)
+    if (!isle) return false
+    if (this.isleSolid(isle)) {
+      this.isleNews(isle, 'fine')
+      return false
+    }
+    this.setBlock(isle.x, isle.y, isle.z, this.oneBlock!.refill(isle))
+    this.events.onSpell?.('isle_pop', isle.x + 0.5, isle.y + 0.5, isle.z + 0.5)
+    this.isleNews(isle, 'repair')
+    return true
+  }
+
+  private isleSolid(isle: Island) {
+    const id = this.world.getBlock(isle.x, isle.y, isle.z)
+    return id !== B.air && !BLOCK_DEFS[id]?.liquid
+  }
+
+  private isleNews(isle: Island, news: IsleNews) {
+    this.events.onIsland?.(isle.owner, islandView(isle), news)
+  }
+
+  /** the island's block was broken (it is air for now): the next one, its chest, creature, phase, wave or Wyrm */
+  private nextIsleBlock(isle: Island) {
+    const ob = this.oneBlock!
+    const r = ob.roll(isle)
+    const { x, y, z } = isle
+    this.setBlock(x, y, z, r.block)
+    if (r.chest) this.stock(editKey(x, y, z), r.chest)
+    let news: IsleNews = r.chest ? 'chest' : r.rare ? 'lucky' : 'block'
+    if (r.mob !== null && this.isleCreature(isle, r.mob)) news = 'mob'
+    if (r.stage !== null) {
+      news = r.wyrm ? 'wyrm' : 'phase'
+      // the phase's monsters come one by one after a few seconds (time to get to the shelter)
+      let at = this.time + 4
+      for (const [type, n] of r.wave)
+        for (let k = 0; k < n; k++) {
+          this.isleWaves.push({ owner: isle.owner, type, at })
+          at += 1.3
+        }
+      if (r.wave.length) this.events.onSpell?.('horn', x + 0.5, y + 1, z + 0.5)
+    }
+    // the Wyrm's stage: it comes (again, after a reload or after it flew off with nobody near)
+    if (isle.stage === WYRM_STAGE && !this.isleWyrm(isle.owner)) {
+      this.summonIsleWyrm(isle)
+      if (!r.wyrm) news = 'wyrm_back'
+    }
+    const kind = news === 'phase' || news === 'wyrm' ? 'isle_phase' : r.chest ? 'isle_chest' : r.rare ? 'isle_lucky' : 'isle_pop'
+    this.events.onSpell?.(kind, x + 0.5, y + 0.5, z + 0.5)
+    this.isleNews(isle, news)
+    return r.block
+  }
+
+  /**
+   * open places to stand within `radius` of the island's block: the top of each column (a roof counts,
+   * the room under it does not: monsters come out of doors), feet cells as x, y, z
+   */
+  private isleSpots(isle: Island, radius: number) {
+    const out: number[] = []
+    const top = Math.min(HEIGHT - 3, isle.y + 24)
+    const bottom = Math.max(1, isle.y - 24)
+    for (let dx = -radius; dx <= radius; dx++)
+      for (let dz = -radius; dz <= radius; dz++) {
+        const bx = isle.x + dx
+        const bz = isle.z + dz
+        for (let by = top; by >= bottom; by--) {
+          if (!this.world.isSolid(bx, by, bz)) continue
+          const b = this.world.getBlock(bx, by + 1, bz)
+          if (!this.world.isSolid(bx, by + 1, bz) && !this.world.isSolid(bx, by + 2, bz) && !BLOCK_DEFS[b]?.liquid) out.push(bx, by + 1, bz)
+          break
+        }
+      }
+    return out
+  }
+
+  /** a spot from isleSpots (k: its index / 3), away from the players when one is (null: none) */
+  private isleSpotPick(spots: number[]) {
+    const n = spots.length / 3
+    if (!n) return null
+    const far: number[] = []
+    for (let k = 0; k < n; k++) {
+      const sx = spots[k * 3] + 0.5
+      const sz = spots[k * 3 + 2] + 0.5
+      if (!this.players.some(p => (p.x - sx) ** 2 + (p.z - sz) ** 2 < 9)) far.push(k)
+    }
+    const k = far.length ? far[Math.floor(this.random() * far.length)] : Math.floor(this.random() * n)
+    return [spots[k * 3], spots[k * 3 + 1], spots[k * 3 + 2]] as const
+  }
+
+  /**
+   * a creature that came with a block (only on an island with some room: false when there is too little,
+   * or when the island has its fill: 12 kept animals about it, 8 of its own monsters)
+   */
+  private isleCreature(isle: Island, type: MobTypeId) {
+    const hostile = MOB_DEFS[type].hostile
+    let have = 0
+    for (const m of this.sim.mobs.values()) {
+      if (Math.abs(m.x - isle.x) > 32 || Math.abs(m.z - isle.z) > 32) continue
+      if (hostile ? m.isle === isle.owner : m.keep) have++
+    }
+    if (have >= (hostile ? 8 : 12)) return false
+    const spots = this.isleSpots(isle, 6)
+    if (spots.length < 12) return false
+    const at = this.isleSpotPick(spots)
+    if (!at) return false
+    const m = this.sim.spawnMob(type, at[0] + 0.5, at[1], at[2] + 0.5)
+    // an animal from the block is the island's for good; a monster came for a fight
+    if (hostile) m.isle = isle.owner
+    else m.keep = true
+    this.events.onSpell?.('blink', m.x, m.y + 0.6, m.z)
+    return true
+  }
+
+  private isleWyrm(owner: string) {
+    for (const m of this.sim.mobs.values()) if (m.type === MobType.void_wyrm && m.isle === owner) return m
+    return null
+  }
+
+  private summonIsleWyrm(isle: Island) {
+    const w = this.sim.spawnMob(MobType.void_wyrm, isle.x + 26.5, isle.y + 30, isle.z + 0.5)
+    w.isle = isle.owner
+    w.wyrm = { mode: 0, t: 10, a: 0, target: null, cx: isle.x + 0.5, cy: isle.y + 22, cz: isle.z + 0.5 }
+    this.events.onSpell?.('roar_wyrm', w.x, w.y, w.z)
+  }
+
+  /** the Wyrm over an island fell: experience, the reward chest by the block, and the phases begin again (a cycle on) */
+  private isleVictory(owner: string, x: number, y: number, z: number) {
+    const isle = this.oneBlock?.islands.get(owner)
+    for (let k = 0; k < 10; k++) this.sim.spawnOrbs(x + (this.random() - 0.5) * 4, y, z + (this.random() - 0.5) * 4, 40)
+    if (!isle) return
+    // the chest beside the block when there is room on the island, else the loot on the block
+    const spots = this.isleSpots(isle, 3)
+    let best = -1
+    let bestD = Infinity
+    for (let k = 0; k < spots.length; k += 3) {
+      const d = (spots[k] - isle.x) ** 2 + (spots[k + 2] - isle.z) ** 2
+      if (d > 0 && d < bestD) {
+        bestD = d
+        best = k
+      }
+    }
+    if (best >= 0) {
+      const [cx, cy, cz] = [spots[best], spots[best + 1], spots[best + 2]]
+      this.setBlock(cx, cy, cz, B.chest_n)
+      this.stock(editKey(cx, cy, cz), 'oneblock/victory')
+    } else {
+      const at = isleStand((bx, by, bz) => this.world.isSolid(bx, by, bz), isle)
+      this.sim.spawnItems(at.x, at.y + 0.5, at.z, enchantFinds(rollLoot('oneblock/victory', this.random), this.random), 0.5)
+    }
+    this.oneBlock!.victory(isle)
+    this.events.onSpell?.('victory', isle.x + 0.5, isle.y + 1, isle.z + 0.5)
+    this.isleNews(isle, 'victory')
+  }
+
+  /** island monsters whose time came, island blocks that come back */
+  private tickIsles() {
+    const ob = this.oneBlock!
+    for (let i = 0; i < this.isleWaves.length; i++) {
+      const w = this.isleWaves[i]
+      if (w.at > this.time) continue
+      this.isleWaves.splice(i--, 1)
+      const isle = ob.islands.get(w.owner)
+      if (!isle) continue
+      // nobody about the island (left, or gone): the wave waits for them no longer
+      if (!this.players.some(p => Math.hypot(p.x - isle.x, p.z - isle.z) < 64)) continue
+      const at = this.isleSpotPick(this.isleSpots(isle, 10)) ?? [isle.x, isle.y + 1, isle.z]
+      const m = this.sim.spawnMob(w.type, at[0] + 0.5, at[1], at[2] + 0.5)
+      m.isle = isle.owner
+      this.events.onSpell?.('blink', m.x, m.y + 0.8, m.z)
+    }
+    for (const [owner, at] of this.isleRegen) {
+      if (at > this.time) continue
+      this.isleRegen.delete(owner)
+      const isle = ob.islands.get(owner)
+      if (!isle || this.isleSolid(isle)) continue
+      this.setBlock(isle.x, isle.y, isle.z, ob.refill(isle))
+      this.events.onSpell?.('isle_pop', isle.x + 0.5, isle.y + 0.5, isle.z + 0.5)
+      this.isleNews(isle, 'repair')
+    }
+  }
+
+  /** (each second) an island's Wyrm with nobody near flies off (it comes back with the next block broken) */
+  private isleWatch() {
+    for (const m of this.sim.mobs.values()) {
+      const w = m.wyrm
+      if (m.isle === undefined || !w || w.cx === undefined || w.cz === undefined) continue
+      if (!this.players.some(p => Math.hypot(p.x - w.cx!, p.z - w.cz!) < 140)) this.sim.mobs.delete(m.id)
+    }
   }
 
   /** concrete powder next to water hardens into concrete */
@@ -1840,7 +2174,7 @@ export class GameSession {
   /** (once a second) a player with an Ill Omen who walks into a village where folk live brings a raid on it */
   private omens() {
     const seed = this.world.seed
-    if ((this.world.genVersion ?? 1) < 3 || seed === undefined) return
+    if ((this.world.genVersion ?? 1) < 3 || this.world.genVersion === GEN_VOID || seed === undefined) return
     for (const q of this.players) {
       if (q.dead) continue
       const inv = this.inventories(q.id)

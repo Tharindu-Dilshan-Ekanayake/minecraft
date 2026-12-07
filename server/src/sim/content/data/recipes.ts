@@ -76,6 +76,9 @@ export const RECIPES: RecipeData[] = [
   { id: 'mossy_stone_bricks', type: 'shapeless', ingredients: ['stone_bricks', 'moss_block'], result: { item: 'mossy_stone_bricks' } },
   { id: 'ivy', type: 'shapeless', ingredients: ['moss_block', 'string'], result: { item: 'ivy', count: 4 } },
   { id: 'fern', type: 'shapeless', ingredients: ['moss_block', 'bone_meal'], result: { item: 'fern', count: 3 } },
+  // Thirsty Moss (sim/soak.ts): a moss block dried in a furnace; a soaked one dries out again
+  { id: 'thirsty_moss', type: 'smelting', input: 'moss_block', result: { item: 'thirsty_moss' } },
+  { id: 'thirsty_moss_from_soaked', type: 'smelting', input: 'soaked_moss', result: { item: 'thirsty_moss' } },
   { id: 'chiseled_stone_bricks', type: 'shaped', pattern: ['S', 'S'], key: { S: 'stone_brick_slab' }, result: { item: 'chiseled_stone_bricks' } },
   { id: 'chiseled_stone_bricks_from_cutting', type: 'stonecutting', input: 'stone', result: { item: 'chiseled_stone_bricks' } },
   { id: 'packed_mud', type: 'shapeless', ingredients: ['mud', 'wheat'], result: { item: 'packed_mud' } },

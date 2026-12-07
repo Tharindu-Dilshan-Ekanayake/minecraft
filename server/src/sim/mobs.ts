@@ -18,7 +18,7 @@ import { BALANCE } from './content/data/balance.ts'
 import { B, BLOCK_DEFS, LEAVES, LIGHT_EMIT, LIQUID, LOGS } from './blocks.ts'
 import { EFFECT_REGISTRY, ITEM_REGISTRY, LOOT_REGISTRY, MOB_DATA, rollLoot, type MobAI, type MobSpawn } from './content/index.ts'
 import { DAY_LENGTH, EYE_HEIGHT } from './constants.ts'
-import { BIOME_NAMES, biomeAt, villageAt } from './worldgen.ts'
+import { BIOME_NAMES, GEN_VOID, biomeAt, villageAt } from './worldgen.ts'
 import { houseSpots } from './villages.ts'
 import { KIND_CODE, SHAPE_KIND, SHAPE_OPEN } from './shapes.ts'
 import { DRIFT_X0, DRIFT_Z0, crystalSpots, isDrift } from './drift.ts'
@@ -245,8 +245,13 @@ export type Mob = {
   curing?: number
   /** townsfolk: seconds to the next look at their work */
   think?: number
-  /** content phase 12: the Void Wyrm's flight: circling, diving at a player, climbing back */
-  wyrm?: { mode: 0 | 1 | 2; t: number; a: number; target: string | null }
+  /**
+   * content phase 12: the Void Wyrm's flight: circling, diving at a player, climbing back. cx, cy, cz:
+   * the middle and height it circles (One Block: an island's block; missing: the Drift's spires)
+   */
+  wyrm?: { mode: 0 | 1 | 2; t: number; a: number; target: string | null; cx?: number; cy?: number; cz?: number }
+  /** One Block: the owner of the island that sent it (a wave's monster, the Wyrm): it does not burn by day */
+  isle?: string
   /** content phase 11: a cart's motion, its rider (player id) and its container key ("c..." in the chest store) */
   cart?: { vx: number; vy: number; vz: number; rider: string | null; key?: string }
   /** sheep: its wool colour (index into COLORS; 0 = white) */
@@ -396,6 +401,8 @@ export type SimEvents = {
   onGraze?(x: number, y: number, z: number, to: number): void
   /** content phase 12: the Void Wyrm fell (the exit gate rises) */
   onWyrmDead?(x: number, y: number, z: number): void
+  /** One Block: the Void Wyrm circling an island fell (isle: the island's owner) */
+  onIsleWyrmDead?(isle: string, x: number, y: number, z: number): void
   /** a cart with a chest or funnel broke: its container (key) spills */
   onCartGone?(key: string, x: number, y: number, z: number): void
   /** a hag's potion flies (t s; colour of its effect) */
@@ -1451,7 +1458,7 @@ export class MobSim {
     }
 
     // the undead (not mummies) burn in daylight under open sky (1 damage per second)
-    mob.burning = (def.burns && this.isDay && this.world.skyExposed(Math.floor(mob.x), Math.floor(mob.y + 1), Math.floor(mob.z)) && !this.rainedOn(mob)) || this.time < mob.fireUntil
+    mob.burning = (def.burns && mob.isle === undefined && this.isDay && this.world.skyExposed(Math.floor(mob.x), Math.floor(mob.y + 1), Math.floor(mob.z)) && !this.rainedOn(mob)) || this.time < mob.fireUntil
     if (mob.burning && def.fireproof) mob.burning = false
     if (mob.burning) {
       mob.burnTimer += dt
@@ -2161,6 +2168,9 @@ export class MobSim {
     // fences, walls and closed gates stand 1.5 high (as players find them): not a step up, so pens hold
     if (ground > mob.y + 0.05 && this.tall(this.world.getBlock(bx, ground - 1, bz))) return false
     if (!knockback && !inWater && mob.y - ground > 3.5 && !mob.target && !mob.owner) return false // cliff
+    // a void world's edge (nothing below at all: VoxelWorld.groundY -100): nobody walks off, not even after
+    // someone; a knock still sends them over
+    if (!knockback && ground < -50) return false
     if (ground > mob.y + 0.05 && this.world.isSolid(bx, ground + 1, bz)) return false // no headroom
     const standOn = Math.max(feet, ground)
     // (the cell on the ground too: deep water or lava lies over it, under where the mob's feet are now)
@@ -2227,7 +2237,8 @@ export class MobSim {
   private kill(mob: Mob) {
     this.mobs.delete(mob.id)
     const def = MOB_DEFS[mob.type]
-    if (mob.type === MobType.void_wyrm) {
+    if (mob.type === MobType.void_wyrm && mob.isle !== undefined) this.events.onIsleWyrmDead?.(mob.isle, mob.x, mob.y, mob.z)
+    else if (mob.type === MobType.void_wyrm) {
       this.wyrmDefeated = true
       this.events.onWyrmDead?.(mob.x, mob.y, mob.z)
     }
@@ -2411,18 +2422,24 @@ export class MobSim {
 
   /**
    * The Void Wyrm: circles the spires (breathing void fire at players now and then), every so often
-   * dives at one (a heavy bite) and climbs back; while heart crystals stand it heals.
+   * dives at one (a heavy bite) and climbs back; while heart crystals stand it heals. Sent by a One
+   * Block island it circles that island's block instead (closer, no crystals).
    */
   private wyrmTick(mob: Mob, def: MobDef, dt: number, players: SimPlayer[]) {
     const w = (mob.wyrm ??= { mode: 0, t: 8, a: 0, target: null })
-    if ((this.crystalTimer -= dt) <= 0) {
+    const isle = w.cx !== undefined
+    const cx = w.cx ?? DRIFT_X0
+    const cz = w.cz ?? DRIFT_Z0
+    const cy = w.cy ?? 86
+    if (isle) this.crystalsAlive = 0
+    else if ((this.crystalTimer -= dt) <= 0) {
       this.crystalTimer = 2
       this.crystalsAlive = 0
       const seed = this.world.seed
       if (seed !== undefined) for (const c of crystalSpots(seed)) if (this.world.getBlock(c.x, c.y, c.z) === B.heart_crystal) this.crystalsAlive++
     }
     if (this.crystalsAlive > 0) mob.health = Math.min(def.health, mob.health + dt * (BALANCE.bosses.wyrmHeal + BALANCE.bosses.wyrmHealPerCrystal * this.crystalsAlive))
-    const near = players.filter(p => isDrift(p.z) && Math.hypot(p.x - DRIFT_X0, p.z - DRIFT_Z0) < 110)
+    const near = players.filter(p => !p.dead && (isle || isDrift(p.z)) && Math.hypot(p.x - cx, p.z - cz) < 110)
     w.t -= dt
     let tx: number
     let ty: number
@@ -2448,17 +2465,18 @@ export class MobSim {
     if (w.mode === 2) {
       tx = mob.x + Math.sin(mob.ry) * 10
       tz = mob.z + Math.cos(mob.ry) * 10
-      ty = 94
-      if (mob.y > 88 || w.t <= 0) {
+      ty = cy + 8
+      if (mob.y > cy + 2 || w.t <= 0) {
         w.mode = 0
         w.t = 10 + this.random() * 5
       }
     }
     if (w.mode === 0) {
       w.a += dt * 0.32
-      tx = DRIFT_X0 + Math.cos(w.a) * 40
-      tz = DRIFT_Z0 + Math.sin(w.a) * 40
-      ty = 86 + Math.sin(w.a * 2) * 6
+      const r = isle ? 26 : 40
+      tx = cx + Math.cos(w.a) * r
+      tz = cz + Math.sin(w.a) * r
+      ty = cy + Math.sin(w.a * 2) * 6
       // void fire at someone now and then
       if (mob.attackCd <= 0 && near.length) {
         mob.attackCd = def.flight!.every
@@ -2803,7 +2821,7 @@ export class MobSim {
   /** (generation version 3) townsfolk move into a village the first time a player comes near: one per house, two more by the well */
   private populate(players: SimPlayer[]) {
     const seed = this.world.seed
-    if ((this.world.genVersion ?? 1) < 3 || seed === undefined) return
+    if ((this.world.genVersion ?? 1) < 3 || this.world.genVersion === GEN_VOID || seed === undefined) return
     for (const p of players) {
       const v = villageAt(seed, p.x, p.z)
       if (!v || this.populated.has(v.id) || (p.x - v.x) ** 2 + (p.z - v.z) ** 2 > 80 * 80) continue
@@ -2853,7 +2871,7 @@ export class MobSim {
     const p = players[Math.floor(this.random() * players.length)]
     if (this.patrolTimer <= 0) {
       this.patrolTimer = BALANCE.visitors.patrolEvery + this.random() * BALANCE.visitors.patrolExtra
-      if ((this.world.genVersion ?? 1) >= 3 && this.random() < BALANCE.visitors.patrolChance) {
+      if ((this.world.genVersion ?? 1) >= 3 && this.world.genVersion !== GEN_VOID && this.random() < BALANCE.visitors.patrolChance) {
         const s = this.surfaceSpot(p, 28, 44)
         if (s && PATROL_BIOMES.has(s.biome)) {
           const n = 2 + Math.floor(this.random() * 3)
@@ -2996,7 +3014,8 @@ export class MobSim {
 
   private tickItems(dt: number, players: SimPlayer[]) {
     for (const [id, it] of this.items) {
-      if (this.time - it.bornAt > ITEM_LIFETIME) {
+      // (lifetime over, or fallen into a void world's void)
+      if (this.time - it.bornAt > ITEM_LIFETIME || it.y < -20) {
         this.items.delete(id)
         continue
       }

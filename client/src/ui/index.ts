@@ -14,7 +14,21 @@ import WaypointLabels from './waypoints'
 import MapTiles from '../map/tiles'
 import Waypoints from '../waypoints'
 import WorldsScreen from './worlds'
-import Saves, { modeOf, newWorldId, scopeOf, seedFrom, type GameMode, type WorldMeta, type WorldSave } from '../saves'
+import Saves, {
+  backupBlob,
+  backupFileName,
+  downloadFile,
+  GUEST_SCOPE,
+  modeName,
+  modeOf,
+  newWorldId,
+  scopeOf,
+  seedFrom,
+  type GameMode,
+  type WorldMeta,
+  type WorldSave
+} from '../saves'
+import OneBlockPanel from './oneblock'
 import { AnvilScreen, EnchantScreen, GrindstoneScreen, SmithingScreen } from './workstation'
 import AlembicScreen from './alembic'
 import { containerSize } from '../../../server/src/sim/blocks.ts'
@@ -45,8 +59,9 @@ import QueueManager from './queue'
 import VoxelTerrain from '../voxel'
 import GameWorld from '../world'
 import { boxity, type SettingKey } from '../bloxity'
+import { ONEBLOCK_OPEN } from '../features'
 import { DEFAULT_GRAPHICS, presetOf, quality, qualityFromSetting } from '../bloxity/quality'
-import { GEN_LATEST, findWorldSpawn } from '../../../server/src/sim/worldgen.ts'
+import { GEN_LATEST, GEN_VOID, findWorldSpawn } from '../../../server/src/sim/worldgen.ts'
 import type { InvOp } from '../inventory'
 import { B, SOLID, bedPartner, isBedHead } from '../../../server/src/sim/blocks.ts'
 
@@ -120,6 +135,22 @@ export default class UI {
     this.raidEl.innerHTML = '<div class="raid-title"></div><div class="raid-track"><div></div></div>'
     document.body.appendChild(this.raidEl)
     world.onRaid = info => this.setRaid(info)
+    // One Block: the island's panel; a fall into the void comes back home (counted)
+    this.oneBlock = new OneBlockPanel(isMobile)
+    this.oneBlock.say = (text, ms) => this.toast(text, ms)
+    // (the room's count: its state holds only the players near)
+    this.oneBlock.online = () => this.network.room?.state?.online || 1
+    this.oneBlock.onHome = () => this.isleHome()
+    this.oneBlock.onRepair = () => world.isleRepair()
+    world.onIsland = (view, news) => {
+      this.oneBlock.show(view, news)
+      control.onVoid = view
+        ? () => {
+            world.isleRecovered()
+            return world.isleHome()
+          }
+        : null
+    }
     world.onTrades = view => {
       if (this.tradeScreen.isOpen) {
         this.tradeScreen.update(view)
@@ -277,17 +308,31 @@ export default class UI {
           <span class="mode-go">Play &#9654;</span>
         </button>
         <button class="mode-card creative" type="button">
-          <span class="mode-soon">New!</span>
+          ${ONEBLOCK_OPEN ? '' : '<span class="mode-soon">New!</span>'}
           <i class="mode-icon"></i><span class="mode-name">Creative</span><span class="mode-sub">Every block, endless &amp; free</span>
           <span class="mode-go">Build &#9654;</span>
         </button>
+        <button class="mode-card oneblock${ONEBLOCK_OPEN ? '' : ' soon'}" type="button"${ONEBLOCK_OPEN ? '' : ' aria-disabled="true"'}>
+          <span class="mode-soon">${ONEBLOCK_OPEN ? 'New!' : 'Soon'}</span>
+          <i class="mode-icon"></i><span class="mode-text"><span class="mode-name">One Block</span><span class="mode-sub">One block in the void &mdash; break it and see what comes</span></span>
+          <span class="mode-go">${ONEBLOCK_OPEN ? 'Play &#9654;' : 'Coming soon'}</span>
+        </button>
       </div>`
-    const modeIcons = [getItem('iron_sword')?.icon, getItem('grass_block')?.icon]
+    const modeIcons = [getItem('iron_sword')?.icon, getItem('grass_block')?.icon, getItem('chest')?.icon]
     this.modePick.querySelectorAll<HTMLElement>('.mode-icon').forEach((el, i) => {
       if (modeIcons[i]) el.style.backgroundImage = `url(${modeIcons[i]})`
     })
     this.modePick.querySelector('.survival')?.addEventListener('click', () => this.chooseMode('survival'))
     this.modePick.querySelector('.creative')?.addEventListener('click', () => this.chooseMode('creative'))
+    // One Block is built but not out yet (features.ts): its card only says so, with a little shake
+    const oneBlockCard = this.modePick.querySelector<HTMLElement>('.oneblock')
+    oneBlockCard?.addEventListener('click', () => {
+      if (ONEBLOCK_OPEN) return this.chooseMode('oneblock')
+      oneBlockCard.classList.remove('nudge')
+      void oneBlockCard.offsetWidth
+      oneBlockCard.classList.add('nudge')
+      this.toast('One Block is coming soon!', 2200)
+    })
     this.modeBack.className = 'mode-back'
     this.modeBack.type = 'button'
     this.modeBack.innerHTML = '<span class="mode-back-arrow">&#9664;</span><i class="mode-icon"></i><span class="mode-back-name">Survival</span><small>Change mode</small>'
@@ -359,9 +404,19 @@ export default class UI {
         this.onExit()
         return
       }
-      if (!this.playing) return
-      void this.saveGame().then(ok => ok && this.flash(this.saveModal))
-      this.onExit()
+      if (!this.playing || this.exiting) return
+      // the world is saved before the game leaves it; if this device would not take it, the player gets
+      // it as a backup file instead (My World > Import brings it back): never lost without a word
+      this.exiting = true
+      void this.saveGame().then(ok => {
+        this.exiting = false
+        if (ok) this.flash(this.saveModal)
+        else if (this.failedSave) {
+          downloadFile(backupBlob(this.failedSave.meta, this.failedSave.save), backupFileName(this.failedSave.meta.name))
+          this.toast('This device would not keep your world, so it was downloaded as a backup file: My World > Import brings it back', 9000)
+        }
+        if (this.playing) this.onExit()
+      })
     })
 
     // guide: full screen (the cards scroll); the corner cross, Close and Esc all close it
@@ -673,6 +728,7 @@ export default class UI {
         this.waypoints.add('', b.x, b.y, b.z)
       }
       if (acts.includes('minimap') && this.playing) options.set({ minimap: !options.get().minimap })
+      if (acts.includes('isleHome') && inWorld && this.world.island && !this.anyScreenOpen()) this.isleHome()
       if (e.key === 'Escape') {
         if (this.sleeping) this.stopSleeping(false)
         this.closeScreens()
@@ -800,6 +856,12 @@ export default class UI {
   private unsavedPlay = 0
   private lastUpdate = performance.now()
   private saving: Promise<boolean> = Promise.resolve(true)
+  /** Save and Exit is waiting for its save */
+  private exiting = false
+  /** the last save this device would not take (Save and Exit hands it over as a backup file) */
+  private failedSave: { meta: WorldMeta; save: WorldSave } | null = null
+  /** when the player was last told a save failed (at most once a minute) */
+  private saveWarned = 0
   network: Network
   control: Control
   world: GameWorld
@@ -836,13 +898,27 @@ export default class UI {
   chooseMode(mode: GameMode) {
     this.gameMode = mode
     this.menu?.classList.toggle('creative-mode', mode === 'creative')
+    this.menu?.classList.toggle('oneblock-mode', mode === 'oneblock')
     const name = this.modeBack.querySelector('.mode-back-name')
-    if (name) name.textContent = mode === 'creative' ? 'Creative' : 'Survival'
+    if (name) name.textContent = modeName(mode)
     const icon = this.modeBack.querySelector('.mode-icon') as HTMLElement | null
-    const url = this.modeIcons[mode === 'creative' ? 1 : 0]
+    const url = this.modeIcons[mode === 'creative' ? 1 : mode === 'oneblock' ? 2 : 0]
     if (icon && url) icon.style.backgroundImage = `url(${url})`
     this.modeBack.classList.toggle('creative', mode === 'creative')
+    this.modeBack.classList.toggle('oneblock', mode === 'oneblock')
     this.setMenuStep('play')
+  }
+
+  /** One Block: the island's panel */
+  oneBlock: OneBlockPanel
+
+  /** One Block: back onto the island (the panel's Home, H) */
+  isleHome() {
+    if (!this.playing) return
+    const spot = this.world.isleHome()
+    if (!spot) return
+    this.control.teleport(spot.x, spot.y, spot.z)
+    this.control.audio.playEffect('blink')
   }
   addressEl = document.querySelector('#server-address')
 
@@ -978,8 +1054,9 @@ export default class UI {
       const spawn = w?.spawn ?? findWorldSpawn(snap.seed, snap.gen)
       this.enterWorld(w?.pos ?? spawn, spawn)
       if (w?.survival) this.control.survival.load(w.survival)
-      // the world's game mode (creative: the server runs it so too)
+      // the world's game mode (creative: the server runs it so too); One Block: the player's island
       this.world.setCreative(snap.mode === 'creative')
+      this.world.isleUpdate(snap.mode === 'oneblock' ? w?.isle ?? null : null, null)
       this.dueFlyHint()
       if (w && !w.persistent) console.log('[multiplayer] playing as a guest: progress on this server is not saved')
       // the creator is sent the address; whoever came in with it (a guest host too) has it already
@@ -1173,8 +1250,9 @@ export default class UI {
     const mode = this.gameMode
     this.current = { id: newWorldId(), owner: scopeOf(boxity.getUser()?._id), name, mode, seed, created: now, lastPlayed: now, playTime: 0, thumb: '' }
     this.unsavedPlay = 0
-    // new worlds get the newest generation (finer biomes, structures)
-    this.terrain.newWorld(seed, [], false, GEN_LATEST)
+    // new worlds get the newest generation (finer biomes, structures); One Block: the void
+    const gen = mode === 'oneblock' ? GEN_VOID : GEN_LATEST
+    this.terrain.newWorld(seed, [], false, gen)
     this.mapTiles.clear()
     this.waypoints.set([])
     this.bed = null
@@ -1185,7 +1263,7 @@ export default class UI {
     // creative: a hotbar of building blocks to start with (everything else is in the inventory, E)
     if (mode === 'creative') CREATIVE_HOTBAR.forEach((id, i) => getItem(id) && (this.control.inventory.slots[i] = { id, count: getItem(id)!.maxStack }))
     this.control.inventory.changed()
-    const spawn = findWorldSpawn(seed, GEN_LATEST)
+    const spawn = findWorldSpawn(seed, gen)
     this.enterWorld(spawn, spawn)
     void this.saveGame()
     // a second save once the view has loaded gives the world list a proper picture
@@ -1210,7 +1288,7 @@ export default class UI {
     this.mapTiles.clear()
     this.waypoints.set(d.waypoints ?? [])
     this.bed = d.bed ?? null
-    this.world.startLocal({ time: d.time, furnaces: d.furnaces, chests: d.chests, mobs: d.mobs, signs: d.signs })
+    this.world.startLocal({ time: d.time, furnaces: d.furnaces, chests: d.chests, mobs: d.mobs, signs: d.signs, oneblock: d.oneblock })
     this.control.inventory.clear()
     this.control.inventory.load(d.inventory)
     this.enterWorld(d.pos ?? findWorldSpawn(d.seed, gen), d.spawn ?? findWorldSpawn(d.seed, gen))
@@ -1221,34 +1299,47 @@ export default class UI {
     return true
   }
 
-  /** save the current single player world; resolves false when it could not be written */
+  /** save the current single player world; resolves false when it could not be written (the player is told) */
   saveGame(): Promise<boolean> {
     const meta = this.current
     if (!meta || !this.world.session || this.network.connected) return Promise.resolve(false)
+    // a guest world played signed in becomes the account's (made before signing in, or in the moment
+    // before the portal said who is playing): it stays in this player's list from now on
+    const scope = scopeOf(boxity.getUser()?._id)
+    if (meta.owner === GUEST_SCOPE && scope !== GUEST_SCOPE) meta.owner = scope
     const b = this.control.body
-    // a consistent copy now; the write itself is asynchronous
-    const live = structuredClone({
-      inventory: this.control.inventory.toJSON(),
-      survival: this.control.survival.toJSON(),
-      waypoints: this.waypoints.list,
-      ...this.world.saveData()
-    })
-    const save: WorldSave = {
-      v: 3,
-      seed: this.terrain.seed,
-      gen: this.terrain.genVersion,
-      edits: this.terrain.world.packAllEdits(),
-      pos: { x: b.x, y: b.y, z: b.z },
-      spawn: { ...this.spawn },
-      inventory: live.inventory,
-      survival: live.survival,
-      time: live.time,
-      furnaces: live.furnaces,
-      chests: live.chests ?? [],
-      mobs: live.mobs ?? [],
-      signs: live.signs ?? [],
-      waypoints: live.waypoints,
-      bed: this.bed ? { ...this.bed } : null
+    let save: WorldSave
+    try {
+      // a consistent copy now; the write itself is asynchronous
+      const live = structuredClone({
+        inventory: this.control.inventory.toJSON(),
+        survival: this.control.survival.toJSON(),
+        waypoints: this.waypoints.list,
+        ...this.world.saveData()
+      })
+      save = {
+        v: 3,
+        seed: this.terrain.seed,
+        gen: this.terrain.genVersion,
+        edits: this.terrain.world.packAllEdits(),
+        pos: { x: b.x, y: b.y, z: b.z },
+        spawn: { ...this.spawn },
+        inventory: live.inventory,
+        survival: live.survival,
+        time: live.time,
+        furnaces: live.furnaces,
+        chests: live.chests ?? [],
+        mobs: live.mobs ?? [],
+        signs: live.signs ?? [],
+        ...(live.oneblock ? { oneblock: live.oneblock } : {}),
+        waypoints: live.waypoints,
+        bed: this.bed ? { ...this.bed } : null
+      }
+    } catch (e) {
+      // something in the world would not copy: told, not lost in silence (the next save tries again)
+      console.error('[saves] could not gather the world to save', e)
+      this.saveFailed()
+      return Promise.resolve(false)
     }
     meta.lastPlayed = Date.now()
     meta.playTime += this.unsavedPlay
@@ -1261,8 +1352,28 @@ export default class UI {
     }
     const snapshot = { ...meta }
     // one write at a time, in order
-    this.saving = this.saving.then(() => this.saves.put(snapshot, save))
+    this.saving = this.saving
+      .then(() => this.saves.put(snapshot, save))
+      .then(ok => {
+        if (ok) {
+          this.failedSave = null
+          // the browser is asked to keep the worlds even when the device runs short of space
+          this.saves.keep()
+        } else {
+          this.failedSave = { meta: snapshot, save }
+          this.saveFailed()
+        }
+        return ok
+      })
     return this.saving
+  }
+
+  /** a save that did not go through: the player is told (at most once a minute), never left to find out later */
+  private saveFailed() {
+    const now = Date.now()
+    if (now - this.saveWarned < 60_000) return
+    this.saveWarned = now
+    this.toast('Your world could not be saved on this device (storage full or blocked). Save and Exit gives it to you as a backup file', 7000)
   }
 
   private refreshTitleButtons() {

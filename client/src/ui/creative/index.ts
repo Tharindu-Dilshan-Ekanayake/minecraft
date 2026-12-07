@@ -48,7 +48,7 @@ const colourOf = (id: string): [number, number] | null => {
   return null
 }
 const WOOD_IDS = WOODS.map(w => w.id)
-const NATURAL = /(^|_)ore$|grass_block|^dirt$|coarse_dirt|podzol|^sand$|red_sand$|ember_sand|gravel|^clay$|^mud$|ice$|snow|moss_block|leaves$|_log$|^stone$|^basalt$|^cobblestone$|obsidian|^cactus$|pumpkin$|melon$|^reed|bedrock|^marble$|^granite$|^slate$|cinder_rock|drift_stone/
+const NATURAL = /(^|_)ore$|grass_block|^dirt$|coarse_dirt|podzol|^sand$|red_sand$|ember_sand|gravel|^clay$|^mud$|ice$|snow|moss_block|thirsty_moss|soaked_moss|leaves$|_log$|^stone$|^basalt$|^cobblestone$|obsidian|^cactus$|pumpkin$|melon$|^reed|bedrock|^marble$|^granite$|^slate$|cinder_rock|drift_stone/
 const DECOR = /torch|lantern|^ivy$|^fern$|_painting$|^sign$|_chair$|_table$|flower_pot|^potted_|sapling|mushroom|toadstool|candle|bookshelf|_head$|_skull$|banner|^bed$|_bed$|lamp|chandelier/
 
 /** the tab an item is shown in, and its place there */

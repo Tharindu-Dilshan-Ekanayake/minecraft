@@ -191,7 +191,8 @@ export class FileStore implements Store {
         lastActiveAt: f.lastActiveAt,
         inviteCode: f.inviteCode,
         private: !!f.private,
-        mode: worldModeOf(f.mode)
+        mode: worldModeOf(f.mode),
+        ...(f.oneblock !== undefined && f.oneblock !== null ? { oneblock: f.oneblock } : {})
       }
       return rec
     })

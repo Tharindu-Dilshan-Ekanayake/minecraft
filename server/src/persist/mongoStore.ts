@@ -36,6 +36,7 @@ type WorldDoc = {
   furnaces?: WorldRecord['furnaces']
   signs?: WorldRecord['signs']
   mobs?: WorldRecord['mobs']
+  oneblock?: unknown
   updatedAt?: number
   publicName?: string
   creator?: string | null
@@ -186,7 +187,8 @@ export class MongoStore implements Store {
       lastActiveAt: d.lastActiveAt,
       inviteCode: d.inviteCode,
       private: !!d.private,
-      mode: worldModeOf(d.mode)
+      mode: worldModeOf(d.mode),
+      ...(d.oneblock !== undefined && d.oneblock !== null ? { oneblock: d.oneblock } : {})
     }
     return rec
   }
@@ -210,7 +212,8 @@ export class MongoStore implements Store {
           lastActiveAt: rec.lastActiveAt,
           inviteCode: rec.inviteCode,
           private: !!rec.private,
-          mode: worldModeOf(rec.mode)
+          mode: worldModeOf(rec.mode),
+          ...(rec.oneblock !== undefined ? { oneblock: rec.oneblock } : {})
         }
       }
     )

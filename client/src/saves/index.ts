@@ -8,8 +8,11 @@
  *   blocked storage); every access is wrapped so a failure never breaks play.
  * - The one save of older versions ("mc-world-v2") is imported once as "My World".
  * - Worlds are personal: each belongs to a scope, the Bloxity account ("user:<userId>") or
- *   "guest" for players who are not signed in. Listing, loading, renaming and deleting only
- *   work inside the current scope, so people sharing a device never see each other's worlds.
+ *   "guest" for players who are not signed in. An account's worlds show only to that account;
+ *   guest worlds show to everyone on the device (a world made before signing in, or in the
+ *   moment before the portal says who is playing, must never go missing). Played signed in,
+ *   a guest world becomes the account's (ui saveGame).
+ * - Backups: a world as one file (exportWorld / importWorld), to keep or to move to another device.
  */
 import { VoxelWorld } from '../../../server/src/sim/voxel.ts'
 
@@ -29,9 +32,11 @@ export type WorldMeta = {
   thumb: string
 }
 
-export type GameMode = 'survival' | 'creative'
+export type GameMode = 'survival' | 'creative' | 'oneblock'
 /** a saved world's game mode (anything unknown is survival) */
-export const modeOf = (w: { mode?: unknown }): GameMode => (w.mode === 'creative' ? 'creative' : 'survival')
+export const modeOf = (w: { mode?: unknown }): GameMode => (w.mode === 'creative' || w.mode === 'oneblock' ? w.mode : 'survival')
+/** a game mode's name on screen */
+export const modeName = (m: GameMode) => (m === 'creative' ? 'Creative' : m === 'oneblock' ? 'One Block' : 'Survival')
 
 export type Spot = { x: number; y: number; z: number }
 export type WorldSave = {
@@ -53,6 +58,8 @@ export type WorldSave = {
   mobs?: unknown
   /** what is written on signs (2026-12; older saves have none) */
   signs?: unknown
+  /** One Block worlds: the island (sim/oneblock.ts OneBlock.toJSON) */
+  oneblock?: unknown
   /** head block of the player's bed (respawn point) */
   bed?: Spot | null
 }
@@ -84,6 +91,60 @@ const done = (t: IDBTransaction) =>
 export const GUEST_SCOPE = 'guest'
 /** the scope of a Bloxity user id (null = not signed in) */
 export const scopeOf = (userId: string | null | undefined) => (userId ? `user:${userId}` : GUEST_SCOPE)
+/** a world this scope may see and play: its own, and the device's guest worlds */
+const seenBy = (m: WorldMeta, scope: string) => m.owner === scope || m.owner === GUEST_SCOPE
+
+/** what a backup file says it is */
+const BACKUP_KIND = 'minebuild-world'
+/** a backup file bigger than this is not a world (the biggest real worlds are a few MB) */
+const BACKUP_MAX = 64 * 1024 * 1024
+type Backup = {
+  kind: typeof BACKUP_KIND
+  v: 1
+  name: string
+  mode: GameMode
+  seed: number
+  created: number
+  lastPlayed: number
+  playTime: number
+  thumb: string
+  /** the WorldSave, its edits as base64 */
+  save: Omit<WorldSave, 'edits'> & { edits: string }
+}
+const num = (v: unknown, fallback: number) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback)
+
+/** a world (saved, or the one being played) as a backup file */
+export const backupBlob = (meta: WorldMeta, save: WorldSave) => {
+  const b: Backup = {
+    kind: BACKUP_KIND,
+    v: 1,
+    name: meta.name,
+    mode: modeOf(meta),
+    seed: meta.seed,
+    created: meta.created,
+    lastPlayed: meta.lastPlayed,
+    playTime: meta.playTime,
+    thumb: meta.thumb,
+    save: { ...save, edits: toBase64(save.edits) }
+  }
+  return new Blob([JSON.stringify(b)], { type: 'application/json' })
+}
+
+/** the file name of a world's backup ("My World" -> My-World.minebuild.json) */
+export const backupFileName = (name: string) => `${name.replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-') || 'world'}.minebuild.json`
+
+/** hand a file to the browser as a download */
+export const downloadFile = (blob: Blob, fileName: string) => {
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = fileName
+  a.rel = 'noopener'
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 60_000)
+}
 
 const MAX_NAME = 32
 /** a world name as shown in the list (no control characters / markup, 32 characters at most) */
@@ -164,7 +225,7 @@ export default class Saves {
     }
   }
 
-  /** this scope's worlds, most recently played first */
+  /** the worlds this scope sees (its own and the device's guest worlds), most recently played first */
   async list(scope: string): Promise<WorldMeta[]> {
     await (this.migrated ??= this.migrateLegacy(scope))
     const all = await this.allMeta()
@@ -174,13 +235,18 @@ export default class Saves {
       m.owner = scope
       await this.putMeta(m)
     }
-    return all.filter(m => m.owner === scope).sort((a, b) => b.lastPlayed - a.lastPlayed)
+    return all.filter(m => seenBy(m, scope)).sort((a, b) => b.lastPlayed - a.lastPlayed)
   }
 
-  /** a world of this scope (null when it is not theirs or cannot be read) */
+  /** how many worlds on this device belong to other accounts (the list says so: sign in to see them) */
+  async othersCount(scope: string) {
+    return (await this.allMeta()).filter(m => m.owner && !seenBy(m, scope)).length
+  }
+
+  /** a world this scope may play (null when it is another account's or cannot be read) */
   async load(id: string, scope: string): Promise<WorldSave | null> {
     const meta = await this.getMeta(id)
-    if (!meta || meta.owner !== scope) return null
+    if (!meta || !seenBy(meta, scope)) return null
     const db = await this.db
     try {
       if (db) return ((await request(db.transaction('data').objectStore('data').get(id))) as WorldSave) ?? null
@@ -216,17 +282,17 @@ export default class Saves {
     }
   }
 
-  /** a new name for a world of this scope; the updated entry (null when it is not theirs) */
+  /** a new name for a world this scope sees; the updated entry (null when it is not theirs) */
   async rename(id: string, name: string, scope: string): Promise<WorldMeta | null> {
     const meta = await this.getMeta(id)
-    if (!meta || meta.owner !== scope) return null
+    if (!meta || !seenBy(meta, scope)) return null
     meta.name = cleanWorldName(name, meta.name)
     return (await this.putMeta(meta)) ? meta : null
   }
 
   async remove(id: string, scope: string) {
     const meta = await this.getMeta(id)
-    if (!meta || meta.owner !== scope) return
+    if (!meta || !seenBy(meta, scope)) return
     const db = await this.db
     try {
       if (db) {
@@ -241,6 +307,60 @@ export default class Saves {
       }
     } catch (e) {
       console.warn('[saves] could not delete the world', e)
+    }
+  }
+
+  /** a saved world as a backup file (null when this scope may not see it or it cannot be read) */
+  async exportWorld(id: string, scope: string): Promise<Blob | null> {
+    const meta = await this.getMeta(id)
+    const save = meta && (await this.load(id, scope))
+    if (!meta || !save || !(save.edits instanceof Uint8Array)) return null
+    return backupBlob(meta, save)
+  }
+
+  /** a backup file back as a new world of this scope: its list entry, or null when the file is not a world */
+  async importWorld(file: Blob, scope: string): Promise<WorldMeta | null> {
+    if (file.size > BACKUP_MAX) return null
+    let b: Backup
+    let edits: Uint8Array
+    try {
+      b = JSON.parse(await file.text()) as Backup
+      if (!b || b.kind !== BACKUP_KIND || !b.save || typeof b.save.seed !== 'number' || !Number.isFinite(b.save.seed) || typeof b.save.edits !== 'string') return null
+      edits = fromBase64(b.save.edits)
+    } catch {
+      return null
+    }
+    // a place to stand only when it is one (else the world's spawn, as for a save without one)
+    const spot = (s: unknown) => {
+      const o = s as Spot | null
+      return o && [o.x, o.y, o.z].every(v => typeof v === 'number' && Number.isFinite(v)) ? { x: o.x, y: o.y, z: o.z } : undefined
+    }
+    const now = Date.now()
+    const meta: WorldMeta = {
+      id: newWorldId(),
+      owner: scope,
+      name: cleanWorldName(String(b.name ?? ''), 'Imported World'),
+      mode: modeOf(b),
+      seed: b.save.seed,
+      created: num(b.created, now),
+      lastPlayed: now,
+      playTime: Math.max(0, num(b.playTime, 0)),
+      thumb: typeof b.thumb === 'string' && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(b.thumb) ? b.thumb : ''
+    }
+    const save: WorldSave = { ...b.save, v: 3, edits, pos: spot(b.save.pos) as Spot, spawn: spot(b.save.spawn) as Spot }
+    return (await this.put(meta, save)) ? meta : null
+  }
+
+  private kept = false
+  /** ask the browser to keep this device's worlds even when it runs short of space (once a session) */
+  keep() {
+    if (this.kept) return
+    this.kept = true
+    try {
+      const s = navigator.storage
+      if (s?.persist && s.persisted) void s.persisted().then(p => p || s.persist()).catch(() => undefined)
+    } catch {
+      // not offered here
     }
   }
 

@@ -529,6 +529,28 @@ Object.assign(P, {
       const h = hash(x, y, 381)
       return shade(h > 0.8 ? [122, 164, 72] : [84, 126, 48], (0.85 + fbm(x, y, 382) * 0.25) * (h < 0.08 ? 0.82 : 1))
     }),
+  // Thirsty Moss: dry, pale moss full of little pores (a sponge); soaked, the same pores full of water
+  // with a glint in each, the moss dark and wet
+  thirsty_moss: (t: Tile) => {
+    const c = cells(11, 1601)
+    t.each((x, y) => {
+      const { d1 } = c(x, y)
+      const v = 0.9 + fbm(x, y, 1602) * 0.18
+      if (d1 < 1.25) return shade([88, 98, 46], v * (d1 < 0.7 ? 0.8 : 1))
+      if (d1 < 1.9) return shade([184, 196, 118], v)
+      return shade(hash(x, y, 1603) > 0.85 ? [164, 180, 94] : [138, 156, 76], v)
+    })
+  },
+  soaked_moss: (t: Tile) => {
+    const c = cells(11, 1601)
+    t.each((x, y) => {
+      const { d1, dx, dy } = c(x, y)
+      const v = 0.88 + fbm(x, y, 1602) * 0.16
+      if (d1 < 1.25) return dx < -0.2 && dy < -0.2 ? [178, 214, 236] : shade([42, 84, 124], v)
+      if (d1 < 1.9) return shade([88, 142, 86], v)
+      return shade(hash(x, y, 1603) > 0.85 ? [76, 128, 78] : [56, 104, 62], v)
+    })
+  },
   // clear blue ice: soft deeper patches, a few short diagonal glints (blue-white, never pure white: the
   // sunlit grade would turn that cream) and a couple of trapped bubbles
   ice: (t: Tile) =>

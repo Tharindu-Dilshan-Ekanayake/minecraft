@@ -59,6 +59,14 @@ export const BIOME_NAMES = ['ocean', 'beach', 'plains', 'forest', 'desert', 'sno
  * phase 12). New worlds get the latest; a world keeps its version for good.
  */
 export const GEN_LATEST = 4
+/**
+ * The One Block mode's empty world (oneblock.ts): no land at all, the realms neither, and nothing
+ * under y = 0 (a fall goes into the void). Kept as a generation "version" so it travels with the
+ * world's seed and version everywhere (saves, the room state, the terrain worker, the map).
+ */
+export const GEN_VOID = 100
+/** y of an island's own block in a void world (players stand on it at VOID_ISLE_Y + 1) */
+export const VOID_ISLE_Y = 63
 
 // ------------------------------------------------------------ seed context
 
@@ -150,6 +158,8 @@ export const refineBiome = (b: BiomeId, h: number, t: number, m: number): BiomeI
 export const BIOME_BASE: BiomeId[] = [0, 1, 2, 3, 4, 5, 6, 7, BIOME.plains, BIOME.plains, BIOME.forest, BIOME.forest, BIOME.mountains, BIOME.snowy, BIOME.cinder_wastes, BIOME.charwood, BIOME.ash_dunes, BIOME.drift]
 
 export const biomeAt = (seed: number, x: number, z: number, gen = 1) => {
+  // the void has no land: plain weather and plains creatures everywhere
+  if (gen === GEN_VOID) return BIOME.plains as BiomeId
   if (isCinder(x)) return (BIOME.cinder_wastes + cinderRegion(seed, x, z)) as BiomeId
   if (isDrift(z)) return BIOME.drift as BiomeId
   const h = terrainHeight(seed, x, z)
@@ -366,6 +376,11 @@ const fine = new Uint8Array(CHUNK * CHUNK)
 
 /** Generate chunk (cx, cz) into `out` (CHUNK * CHUNK * HEIGHT, index = y<<8 | z<<4 | x). */
 export const generateChunk = (seed: number, cx: number, cz: number, out: Uint16Array, opts: GenOptions = {}) => {
+  // One Block: nothing anywhere (its islands are edits)
+  if (opts.version === GEN_VOID) {
+    out.fill(B.air)
+    return
+  }
   // the far band is the Cinderlands (every generation version: never reachable on foot before)
   if (isCinderChunk(cx)) return generateCinder(seed, cx, cz, out)
   // content phase 12: the far z band is the Drift (every generation version: never reachable on foot before)
@@ -902,6 +917,7 @@ const placeStructures = (out: Uint16Array, seed: number, cx: number, cz: number,
 
 /** the loot table of a generated chest at (x, y, z) (null: not a structure's chest) */
 export const structureLootAt = (seed: number, gen: number, x: number, y: number, z: number): string | null => {
+  if (gen === GEN_VOID) return null
   if (isCinder(x)) return cinderLootAt(seed, x, y, z)
   if (isDrift(z)) return driftLootAt(seed, x, y, z)
   if (gen < 2) return null
@@ -991,6 +1007,7 @@ const placePlants = (out: Uint16Array, seed: number, c: Ctx, cx: number, cz: num
 
 /** A dry, open land column near (x0, z0) to spawn on. */
 export const findSpawn = (seed: number, x0 = 0, z0 = 0, gen = 1) => {
+  if (gen === GEN_VOID) return { x: x0 + 0.5, y: VOID_ISLE_Y + 1, z: z0 + 0.5 }
   for (let r = 0; r <= 512; r += 4) {
     const steps = r === 0 ? 1 : Math.ceil((2 * Math.PI * r) / 4)
     for (let s = 0; s < steps; s++) {
@@ -1034,6 +1051,7 @@ const treesAround = (seed: number, x: number, z: number, r: number) => {
 
 /** a dry, open, green spot at (x, z) or null; `woods`: in thick green woodland with trees all round */
 export const spawnSpot = (seed: number, x: number, z: number, gen: number, woods: boolean) => {
+  if (gen === GEN_VOID) return null
   const b = biomeAt(seed, x, z, gen)
   if (woods ? !WOODLAND.has(b) : !GREEN.has(b)) return null
   const h = terrainHeight(seed, x, z)
@@ -1058,6 +1076,8 @@ export const spawnSpot = (seed: number, x: number, z: number, gen: number, woods
  * dry land as before. Worked out from the seed each time, the same on the server and in the browser.
  */
 export const findWorldSpawn = (seed: number, gen = 1) => {
+  // One Block: on the first island's block
+  if (gen === GEN_VOID) return { x: 0.5, y: VOID_ISLE_Y + 1, z: 0.5 }
   for (const [woods, far] of [[true, 640], [false, 768]] as const)
     for (let r = 0; r <= far; r += 8) {
       const steps = r === 0 ? 1 : Math.ceil((2 * Math.PI * r) / 8)

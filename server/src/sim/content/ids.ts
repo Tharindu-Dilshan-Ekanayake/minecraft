@@ -384,6 +384,9 @@ export const B = {
   wall_lamp_n: 2376,
   /** coloured beds (BED_COLORS): colour * 8 + (head 4) + facing (the red one is bed_foot_n...) */
   color_bed_0: 2384,
+  /** Thirsty Moss drinks the poured water about it (sim/soak.ts) and becomes Soaked Moss (a furnace dries it again) */
+  thirsty_moss: 2448,
+  soaked_moss: 2449,
   /** client only: chunk not loaded yet (solid, invisible, unbreakable) */
   unloaded: 255
 } as const

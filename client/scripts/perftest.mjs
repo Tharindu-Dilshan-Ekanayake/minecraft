@@ -7,7 +7,8 @@
  *   npm run perftest -- --only phone
  *
  * Places: open land, a village, the Cinderlands, the Drift, a level V raid on the village, a 20 x 20
- * field of spark wire being switched, 40 carts running. In each: the terrain settles, then the camera
+ * field of spark wire being switched, 40 carts running, a One Block island (146 breaks, its creatures
+ * and drops, a monster wave). In each: the terrain settles, then the camera
  * turns slowly for 3 s while frames, draw calls and triangles are counted. Exits 1 when a budget breaks.
  */
 import { spawn } from 'node:child_process'
@@ -154,6 +155,17 @@ for (const d of devices) {
     for (let i = 0; i < 80 && !(await page.eval('G.control.body.z > 393216 && G.terrain.isReady(G.control.body.x, G.control.body.z)')); i++) await sleep(300)
     await play(`G.control.survival.health = 20; G.control.camera.rotation.set(0.15, 0, 0, 'YXZ')`)
     await measure('the Drift (the Wyrm awake)')
+    // 8. One Block: a new world in the void, a 11 x 11 island, the block broken 146 times (two phases, their
+    // creatures and drops), the Underground's monster wave on it
+    await play(`G.ui.onExit(); G.ui.chooseMode('oneblock'); G.ui.createWorld('Perftest isle', '')`)
+    for (let i = 0; i < 160 && !(await page.eval('G.ui.playing && !!G.world.island && G.terrain.isReady(G.control.body.x, G.control.body.z)')); i++) await sleep(250)
+    await play(`const s = G.world.session; s.time = 1200 * 2 + 300
+      for (let x = -5; x <= 5; x++) for (let z = -5; z <= 5; z++) if (x || z) s.setBlock(x, 63, z, B.grass_block)
+      for (let k = 0; k < 146; k++) G.world.breakBlock(0, 63, 0, G.terrain.getBlock(0, 63, 0))
+      G.control.teleport(0.5, 64, 6.5); G.control.camera.rotation.set(-0.35, 0, 0, 'YXZ')`)
+    await sleep(9000)
+    await play(`G.control.survival.health = 20`)
+    await measure('One Block island (a wave)')
   } finally {
     await page.close()
   }

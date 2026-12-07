@@ -231,6 +231,8 @@ export const bucketUse = (held: string | null | undefined, here: number): { bloc
     if (here === B.water) return { block: B.air, into: 'water_bucket' }
     if (here === B.lava) return { block: B.air, into: 'lava_bucket' }
     if (here === full) return { block: B.cauldron, into: 'water_bucket' }
+    // Soaked Moss squeezed out into the bucket (soak.ts): thirsty again
+    if (here === B.soaked_moss) return { block: B.thirsty_moss, into: 'water_bucket' }
     return null
   }
   // content phase 9: a glass bottle fills from water (the water stays) or a cauldron (a third goes)

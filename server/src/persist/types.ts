@@ -36,10 +36,12 @@ export type WorldRecord = {
   mode?: WorldMode
   /** what is written on signs: ["x,y,z", lines] (sim/signs.ts) */
   signs?: [string, string[]][]
+  /** One Block worlds: the players' islands (sim/oneblock.ts OneBlock.toJSON) */
+  oneblock?: unknown
 }
-export type WorldMode = 'survival' | 'creative'
+export type WorldMode = 'survival' | 'creative' | 'oneblock'
 /** a stored / sent mode, cleaned (anything else is survival) */
-export const worldModeOf = (m: unknown): WorldMode => (m === 'creative' ? 'creative' : 'survival')
+export const worldModeOf = (m: unknown): WorldMode => (m === 'creative' || m === 'oneblock' ? m : 'survival')
 
 /** invite secrets: 3 characters without look-alikes (no 0/O, 1/I) */
 export const INVITE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'

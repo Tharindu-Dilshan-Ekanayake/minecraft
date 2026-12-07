@@ -235,6 +235,8 @@ export default class Control {
   onUse: ((x: number, y: number, z: number) => boolean) | null = null
   /** landed on farmland from a jump or fall: it turns back into dirt (the world decides) */
   onTrample: ((x: number, y: number, z: number) => void) | null = null
+  /** One Block: the player fell into the void: where they come back (their island), or null */
+  onVoid: (() => { x: number; y: number; z: number } | null) | null = null
   /** the arm swings (mining, placing, using): the first-person hand plays it */
   onSwing: (() => void) | null = null
   /** left click: true when a mob under the crosshair within maxDistance took the hit (crit: falling, fully charged) */
@@ -597,7 +599,8 @@ export default class Control {
       if (t.id === B.cauldron || (t.id >= B.water_cauldron_1 && t.id <= full)) return [t.x, t.y, t.z]
       return [t.x + t.nx, t.y + t.ny, t.z + t.nz]
     }
-    if (t.valid && t.id === full) return [t.x, t.y, t.z]
+    // a full cauldron, or Soaked Moss to squeeze out (a glass bottle does nothing to it: bucketUse)
+    if (t.valid && (t.id === full || t.id === B.soaked_moss)) return [t.x, t.y, t.z]
     // march along the view (liquids are not targeted) until a liquid or the targeted block
     this.camera.getWorldDirection(look)
     const eye = this.camera.position
@@ -854,8 +857,10 @@ export default class Control {
     // buckets: scoop up the water / lava looked at (or a full cauldron), or pour (into a cauldron, else beside the block)
     if (def && (def.id === 'bucket' || def.id === 'water_bucket' || def.id === 'lava_bucket' || def.id === 'glass_bottle')) {
       const cell = this.bucketCell(def.id)
+      // squeezing Soaked Moss out sounds with the squeeze (the world's spell, heard by those near)
+      const squeeze = !!cell && this.terrain.getBlock(cell[0], cell[1], cell[2]) === B.soaked_moss
       if (cell && this.onBucket?.(cell[0], cell[1], cell[2])) {
-        this.audio.playSound(def.id === 'bucket' ? 'sand' : 'grass')
+        if (!squeeze) this.audio.playSound(def.id === 'bucket' ? 'sand' : 'grass')
         this.onSwing?.()
       }
       return
@@ -1342,10 +1347,11 @@ export default class Control {
       this.wasAirborne = true
     }
 
-    // the void
-    if (b.y < -64) {
+    // the void (One Block: sooner, and back home onto the island)
+    if (b.y < (this.onVoid ? -12 : -64)) {
       this.survival.damage(4)
-      if (!this.survival.dead) this.teleport(b.x, 100, b.z)
+      const home = this.onVoid?.()
+      if (!this.survival.dead) this.teleport(home ? home.x : b.x, home ? home.y : 100, home ? home.z : b.z)
     }
 
     this.jumpWas = k.jump

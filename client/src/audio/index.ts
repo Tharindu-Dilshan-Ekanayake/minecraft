@@ -77,6 +77,14 @@ const EFFECT_VOLUME: Record<EffectName, number> = {
   blink: 0.16,
   shatter: 0.24,
   brush: 0.14,
+  slurp: 0.2,
+  squeeze: 0.2,
+  steam: 0.17,
+  drip: 0.12,
+  isle_pop: 0.13,
+  isle_chest: 0.2,
+  isle_lucky: 0.2,
+  isle_phase: 0.24,
 }
 /** each creature's sound (by mob type); a hurt one sounds the same, higher */
 const MOB_SOUND: Record<number, EffectName> = { 0: 'groan', 1: 'rattle', 2: 'squelch', 3: 'moo', 4: 'oink', 5: 'baa', 6: 'cluck', 7: 'snort', 8: 'bark', 33: 'neigh', 34: 'meow', 9: 'chitter', 10: 'squelch', 11: 'squelch', 12: 'groan', 13: 'rattle', 14: 'crackle', 15: 'wail', 16: 'squelch', 17: 'squelch', 18: 'groan', 19: 'hmm', 20: 'groan', 21: 'grunt', 22: 'grunt', 23: 'grunt', 24: 'cackle', 25: 'roar', 26: 'hmm', 30: 'blink', 31: 'roar', 32: 'groan' }
@@ -344,6 +352,23 @@ export default class Audio {
     const near = 1 - d / MOB_HEARING
     sound.setVolume(EFFECT_VOLUME[name] * near * near * (kind === 'hurt' ? 1.2 : 1))
     sound.detune = (kind === 'hurt' ? 350 : 0) + (Math.random() - 0.5) * 240
+    sound.play()
+  }
+
+  /**
+   * a short effect from a place in the world: fainter with distance, unheard past `hearing` blocks, a
+   * little higher or lower each time (its own volume each play: only for effects played this way)
+   */
+  playEffectAt(name: EffectName, x: number, y: number, z: number, hearing: number) {
+    if (this.muted || !this.playing) return
+    this.camera.getWorldPosition(earPos)
+    const d = Math.hypot(x - earPos.x, y - earPos.y, z - earPos.z)
+    if (d > hearing) return
+    const sound = this.effects[name]?.find(a => !a.isPlaying)
+    if (!sound) return
+    const near = 1 - d / hearing
+    sound.setVolume(EFFECT_VOLUME[name] * near * near)
+    sound.detune = (Math.random() - 0.5) * 300
     sound.play()
   }
 

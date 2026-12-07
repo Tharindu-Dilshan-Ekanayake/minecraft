@@ -1,6 +1,7 @@
 import { boxity } from '../../bloxity'
 import { ApiError, displayName, modeOfWorld, myWorlds, parseWorldCode, reserveWorld, type MyWorld } from '../../network/api'
 import type { WorldTarget } from '../../network'
+import type { GameMode } from '../../saves'
 
 const MAX_NAME = 32
 
@@ -111,14 +112,17 @@ export default class PrivateServerScreen {
   onJoin: ((target: WorldTarget, label: string) => Promise<unknown>) | null = null
   onBack: (() => void) | null = null
   /** the game mode chosen on the title: new servers are made in it, the list shows its servers */
-  gameMode: () => 'survival' | 'creative' = () => 'survival'
+  gameMode: () => GameMode = () => 'survival'
 
   open() {
     this.isOpen = true
-    const creative = this.gameMode() === 'creative'
-    ;(this.root.querySelector('.ps-host-mode') as HTMLElement).textContent = creative
-      ? 'A new creative world (every block, nothing runs out), saved under its address. Share the address like a server address.'
-      : 'A new survival world, saved under its address. Share the address like a server address.'
+    const mode = this.gameMode()
+    ;(this.root.querySelector('.ps-host-mode') as HTMLElement).textContent =
+      mode === 'creative'
+        ? 'A new creative world (every block, nothing runs out), saved under its address. Share the address like a server address.'
+        : mode === 'oneblock'
+          ? 'A new One Block world (an island each, in the void), saved under its address. Share the address like a server address.'
+          : 'A new survival world, saved under its address. Share the address like a server address.'
     this.root.classList.remove('hidden')
     this.setStatus('')
     this.codeInput.value = ''
