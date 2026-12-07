@@ -100,6 +100,8 @@ export const WorldState = schema(
     gen: t.uint8(),
     // game mode: 0 survival, 1 creative, 2 One Block (chosen when the world was made)
     mode: t.uint8(),
+    // a Peaceful Survival world: no monsters, no raids, no PvP (chosen by its creator, never changed)
+    peaceful: t.boolean(),
     // world time in seconds (day / night)
     time: t.float64(),
 

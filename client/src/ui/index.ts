@@ -17,6 +17,7 @@ import WorldsScreen from './worlds'
 import Saves, {
   backupBlob,
   backupFileName,
+  difficultyOfWorld,
   downloadFile,
   GUEST_SCOPE,
   modeName,
@@ -60,6 +61,7 @@ import VoxelTerrain from '../voxel'
 import GameWorld from '../world'
 import { boxity, type SettingKey } from '../bloxity'
 import { ONEBLOCK_OPEN } from '../features'
+import type { Difficulty } from '../../../server/src/sim/difficulty.ts'
 import { DEFAULT_GRAPHICS, presetOf, quality, qualityFromSetting } from '../bloxity/quality'
 import { GEN_LATEST, GEN_VOID, findWorldSpawn } from '../../../server/src/sim/worldgen.ts'
 import type { InvOp } from '../inventory'
@@ -186,6 +188,12 @@ export default class UI {
     }
     this.machineScreen = new ContainerScreen(control.inventory, ops, { title: machineTitle, space: 'chest', size: 9, slots: () => world.chest?.slots ?? null, cls: 'machine9-screen' })
     this.funnelScreen = new ContainerScreen(control.inventory, ops, { title: machineTitle, space: 'chest', size: 5, slots: () => world.chest?.slots ?? null, cls: 'machine5-screen' })
+    // while an inventory / chest / machine screen is open the touch buttons shrink to a close button:
+    // one class on .touch-ui, set when a screen shows or hides (a body:has(...) rule for this made the
+    // browser restyle the whole page on every open and close, a 40 ms stall on phones)
+    const invOpen = () => document.querySelector('.touch-ui')?.classList.toggle('inv-open', !!document.querySelector('.inv-screen:not(.hidden)'))
+    const invWatch = new MutationObserver(invOpen)
+    document.querySelectorAll('.inv-screen').forEach(el => invWatch.observe(el, { attributes: true, attributeFilter: ['class'] }))
     world.onCartOpen = size => {
       if (!this.playing || this.anyScreenOpen()) return
       const screen = size === 5 ? this.funnelScreen : this.chestScreen
@@ -226,9 +234,9 @@ export default class UI {
         else this.openWorlds()
       })
     }
-    this.worldsScreen.onCreate = (name, seed, mode) => {
+    this.worldsScreen.onCreate = (name, seed, mode, difficulty) => {
       this.chooseMode(mode)
-      this.createWorld(name, seed)
+      this.createWorld(name, seed, difficulty)
       !isMobile && control.control.lock()
     }
     this.worldsScreen.onCancel = () => boxity.screen('menu')
@@ -909,6 +917,11 @@ export default class UI {
     this.setMenuStep('play')
   }
 
+  /** a Peaceful world says so as it starts (the difficulty never changes, so once per entry) */
+  private peacefulHint() {
+    if (this.world.peaceful) this.toast('Peaceful world: no monsters, no raids, no PvP', 3500)
+  }
+
   /** One Block: the island's panel */
   oneBlock: OneBlockPanel
 
@@ -1054,8 +1067,11 @@ export default class UI {
       const spawn = w?.spawn ?? findWorldSpawn(snap.seed, snap.gen)
       this.enterWorld(w?.pos ?? spawn, spawn)
       if (w?.survival) this.control.survival.load(w.survival)
-      // the world's game mode (creative: the server runs it so too); One Block: the player's island
+      // the world's game mode (creative: the server runs it so too) and difficulty (Peaceful: the server
+      // keeps monsters out; here hunger stays full and health comes back); One Block: the player's island
       this.world.setCreative(snap.mode === 'creative')
+      this.world.setPeaceful(snap.difficulty === 'peaceful' && snap.mode === 'survival')
+      this.peacefulHint()
       this.world.isleUpdate(snap.mode === 'oneblock' ? w?.isle ?? null : null, null)
       this.dueFlyHint()
       if (w && !w.persistent) console.log('[multiplayer] playing as a guest: progress on this server is not saved')
@@ -1240,15 +1256,16 @@ export default class UI {
     boxity.screen('panel')
   }
 
-  /** a new single player world (saved at once, so it shows in the list) */
-  createWorld(name: string, seedText: string) {
+  /** a new single player world (saved at once, so it shows in the list); difficulty: a Survival world's, for good */
+  createWorld(name: string, seedText: string, difficulty: Difficulty = 'normal') {
     if (this.network.connected) this.network.leave()
     // dev tooling can pin the seed (window.__seed)
     const devSeed = import.meta.env.DEV ? (window as unknown as { __seed?: number }).__seed : undefined
     const seed = typeof devSeed === 'number' ? devSeed : seedFrom(seedText)
     const now = Date.now()
     const mode = this.gameMode
-    this.current = { id: newWorldId(), owner: scopeOf(boxity.getUser()?._id), name, mode, seed, created: now, lastPlayed: now, playTime: 0, thumb: '' }
+    const level = mode === 'survival' ? difficulty : 'normal'
+    this.current = { id: newWorldId(), owner: scopeOf(boxity.getUser()?._id), name, mode, difficulty: level, seed, created: now, lastPlayed: now, playTime: 0, thumb: '' }
     this.unsavedPlay = 0
     // new worlds get the newest generation (finer biomes, structures); One Block: the void
     const gen = mode === 'oneblock' ? GEN_VOID : GEN_LATEST
@@ -1256,7 +1273,8 @@ export default class UI {
     this.mapTiles.clear()
     this.waypoints.set([])
     this.bed = null
-    this.world.startLocal()
+    this.world.startLocal(undefined, { peaceful: level === 'peaceful' })
+    this.peacefulHint()
     this.control.inventory.clear()
     this.world.setCreative(mode === 'creative')
     this.dueFlyHint()
@@ -1288,7 +1306,12 @@ export default class UI {
     this.mapTiles.clear()
     this.waypoints.set(d.waypoints ?? [])
     this.bed = d.bed ?? null
-    this.world.startLocal({ time: d.time, furnaces: d.furnaces, chests: d.chests, mobs: d.mobs, signs: d.signs, oneblock: d.oneblock })
+    // the difficulty it was made with (it never changes)
+    this.world.startLocal(
+      { time: d.time, furnaces: d.furnaces, chests: d.chests, mobs: d.mobs, signs: d.signs, oneblock: d.oneblock },
+      { peaceful: difficultyOfWorld(meta) === 'peaceful' }
+    )
+    this.peacefulHint()
     this.control.inventory.clear()
     this.control.inventory.load(d.inventory)
     this.enterWorld(d.pos ?? findWorldSpawn(d.seed, gen), d.spawn ?? findWorldSpawn(d.seed, gen))

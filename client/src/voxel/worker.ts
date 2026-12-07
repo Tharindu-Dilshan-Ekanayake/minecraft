@@ -3,7 +3,8 @@
  * joins them into render regions (regions.ts) off the main thread.
  *
  * Main -> worker: init {seed, gen, version, cut, grass, lod}, centre {cx, cz},
- *   want {chunks: [{cx, cz, mesh, edits}]}, drop {keys}, edit {x, y, z, id}, grass {show}, flowers {on}, lod {chunks}
+ *   want {chunks: [{cx, cz, mesh, edits}]}, drop {keys}, edit {x, y, z, id, urgent}, grass {show}, flowers {on}, lod {chunks}
+ *   (urgent: the player's own edit - remeshed first, no burst delay, its region sent at once)
  * Worker -> main: data {cx, cz, data}, mesh {cx, cz, vis} (a chunk's mesh is ready: its cave-culling
  *   table), region / patch (regions.ts)
  */
@@ -12,7 +13,7 @@ import { CHUNK_VOLUME, chunkKey, blockIndex } from '../../../server/src/sim/voxe
 import { CHUNK } from '../../../server/src/sim/constants.ts'
 import { meshChunk, setCutoutTiles, setHideGrass, shapeOf } from './mesher'
 import { sectionVisibility } from './sections'
-import { RegionBuilder } from './regions'
+import { RegionBuilder, regionKeyOf } from './regions'
 
 type Want = { cx: number; cz: number; mesh: boolean }
 type Msg =
@@ -23,7 +24,7 @@ type Msg =
   | { type: 'centre'; cx: number; cz: number }
   | { type: 'want'; chunks: { cx: number; cz: number; mesh: boolean; edits: [number, number][] }[] }
   | { type: 'drop'; keys: number[] }
-  | { type: 'edit'; x: number; y: number; z: number; id: number }
+  | { type: 'edit'; x: number; y: number; z: number; id: number; urgent?: boolean }
 
 const APRON = 8
 let seed = 0
@@ -43,6 +44,13 @@ const REMESH_GAP_MS = 150
 const lastMeshed = new Map<number, number>()
 let wakeTimer: ReturnType<typeof setTimeout> | 0 = 0
 const pendingEdits = new Map<number, [number, number][]>()
+/**
+ * chunks to remesh for the player's own edit (placing, breaking, using a door): first, without the
+ * REMESH_GAP_MS wait, and their regions sent at once (the gaps are for circuits and flowing water)
+ */
+const urgentChunks = new Set<number>()
+/** an urgent chunk was just meshed: send its region now, not at the end of the time slice */
+let urgentMeshed = false
 let centreX = 0
 let centreZ = 0
 let scheduled = false
@@ -126,12 +134,13 @@ self.onmessage = (e: MessageEvent<Msg>) => {
       dirty.delete(key)
       lastMeshed.delete(key)
       pendingEdits.delete(key)
+      urgentChunks.delete(key)
       farChunks.delete(key)
       flowerChunks.delete(key)
       regions.remove(key)
     }
   } else if (m.type === 'edit') {
-    applyEdit(m.x, m.y, m.z, m.id)
+    applyEdit(m.x, m.y, m.z, m.id, !!m.urgent)
   } else if (m.type === 'grass') {
     // the quality preset changed: every chunk already meshed is meshed again (nearest first)
     setHideGrass(!m.show)
@@ -146,7 +155,7 @@ self.onmessage = (e: MessageEvent<Msg>) => {
   schedule()
 }
 
-const applyEdit = (x: number, y: number, z: number, id: number) => {
+const applyEdit = (x: number, y: number, z: number, id: number, urgent: boolean) => {
   const cx = Math.floor(x / CHUNK)
   const cz = Math.floor(z / CHUNK)
   const key = chunkKey(cx, cz)
@@ -166,7 +175,9 @@ const applyEdit = (x: number, y: number, z: number, id: number) => {
   for (const dz of zs)
     for (const dx of xs) {
       const k = chunkKey(cx + dx, cz + dz)
-      if (meshed.has(k)) dirty.add(k)
+      if (!meshed.has(k)) continue
+      dirty.add(k)
+      if (urgent) urgentChunks.add(k)
     }
 }
 
@@ -210,6 +221,10 @@ const mesh = (key: number, w: Want) => {
   meshed.add(key)
   dirty.delete(key)
   lastMeshed.set(key, performance.now())
+  if (urgentChunks.delete(key)) {
+    regions.urge(regionKeyOf(w.cx, w.cz))
+    urgentMeshed = true
+  }
   // kept here: its region is merged from it (at the end of this time slice)
   regions.set(w.cx, w.cz, { opaque: r.opaque, water: r.water, minY: r.minY, maxY: r.maxY })
   // cave culling: which faces of each section connect (from the chunk's blocks, edits included)
@@ -228,15 +243,18 @@ const step = () => {
     const w = wanted.get(key)
     if (!w || !w.mesh) {
       dirty.delete(key)
+      urgentChunks.delete(key)
       continue
     }
+    // the player's own edit: before anything else, never held back
+    const urgent = urgentChunks.has(key)
     // remeshed a moment ago: later (one remesh for the rest of the burst)
     const last = lastMeshed.get(key)
-    if (last !== undefined && now - last < REMESH_GAP_MS) {
+    if (!urgent && last !== undefined && now - last < REMESH_GAP_MS) {
       wake = Math.min(wake, last + REMESH_GAP_MS)
       continue
     }
-    const d = dist(w)
+    const d = urgent ? -1 : dist(w)
     if (d < bestD) {
       bestD = d
       best = [key, w]
@@ -283,7 +301,14 @@ const work = () => {
   const t0 = performance.now()
   let more = true
   // time slice so new messages (edits, moves) are handled quickly
-  while (more && performance.now() - t0 < 12) more = step()
+  while (more && performance.now() - t0 < 12) {
+    more = step()
+    // the player's block goes out now (a slow phone's next chunk can take tens of ms)
+    if (urgentMeshed && !urgentChunks.size) {
+      urgentMeshed = false
+      flushRegions()
+    }
+  }
   flushRegions()
   if (more) schedule()
 }

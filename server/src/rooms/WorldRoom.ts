@@ -14,7 +14,7 @@ import { ACT_MASK, CHUNK, EYE_HEIGHT, HEIGHT } from '../sim/constants.ts'
 import { mobFlags, mobVariant, type SimPlayer } from '../sim/mobs.ts'
 import type { FurnaceData, FurnaceSlot } from '../sim/furnace.ts'
 import { cleanWaypoints, type Waypoint } from '../sim/waypoints.ts'
-import { DEFAULT_WORLD, getStore, newInviteCode, worldModeOf, WORLD_ID_RE, type ChestRecord, type ChunkEdits, type PlayerRecord, type Store, type WorldRecord } from '../persist/index.ts'
+import { DEFAULT_WORLD, getStore, newInviteCode, worldDifficultyOf, worldModeOf, WORLD_ID_RE, type ChestRecord, type ChunkEdits, type PlayerRecord, type Store, type WorldRecord } from '../persist/index.ts'
 import { StateView } from '@colyseus/schema'
 import type { ChestView } from '../sim/session.ts'
 import { isDaytime } from '../sim/time.ts'
@@ -109,6 +109,8 @@ export type JoinOptions = {
   privateWorld?: boolean
   /** a new world's game mode (with createWorld): 'creative', 'oneblock', else survival */
   mode?: string
+  /** a new Survival world's difficulty (with createWorld): 'peaceful', else normal; never changed later */
+  difficulty?: string
   /** secret part of the creator's invite code ("W05-7KQ" -> "7KQ"); a wrong one is refused, a right one makes a member */
   invite?: string
   /** a visit while waiting for another world: the world played last stays the same */
@@ -249,7 +251,7 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
   /** the player whose own chest action is being applied (they get it with their ack) */
   private chestActor = ''
   /** the world's lasting details (saved with it) */
-  private meta: Pick<WorldRecord, 'publicName' | 'creator' | 'createdAt' | 'lastActiveAt' | 'inviteCode' | 'private' | 'mode'> = {}
+  private meta: Pick<WorldRecord, 'publicName' | 'creator' | 'createdAt' | 'lastActiveAt' | 'inviteCode' | 'private' | 'mode' | 'difficulty'> = {}
   /** a creative world: nothing runs out or wears, no drops, monsters leave players alone */
   private get creative() {
     return this.meta.mode === 'creative'
@@ -941,7 +943,7 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
         savedIsles = rec.oneblock ?? null
         chunks = await this.store.loadChunks(id)
         chests = await this.store.loadChests(id)
-        this.meta = { publicName: rec.publicName || id, creator: rec.creator ?? null, createdAt: rec.createdAt ?? rec.updatedAt, lastActiveAt: rec.lastActiveAt ?? rec.updatedAt, inviteCode: rec.inviteCode, private: !!rec.private, mode: worldModeOf(rec.mode) }
+        this.meta = { publicName: rec.publicName || id, creator: rec.creator ?? null, createdAt: rec.createdAt ?? rec.updatedAt, lastActiveAt: rec.lastActiveAt ?? rec.updatedAt, inviteCode: rec.inviteCode, private: !!rec.private, mode: worldModeOf(rec.mode), difficulty: worldDifficultyOf(worldModeOf(rec.mode), rec.difficulty) }
         // worlds made before invite codes get theirs now
         if (!this.meta.inviteCode) {
           this.meta.inviteCode = newInviteCode()
@@ -950,7 +952,10 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
       } else {
         // a brand-new world: saved straight away
         const name = typeof options.publicName === 'string' ? options.publicName.replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 32) : ''
-        this.meta = { publicName: name || id, creator: null, createdAt: Date.now(), lastActiveAt: Date.now(), inviteCode: newInviteCode(), private: !!options.createWorld && !!options.privateWorld, mode: worldModeOf(options.createWorld ? options.mode : undefined) }
+        const mode = worldModeOf(options.createWorld ? options.mode : undefined)
+        // the difficulty is the creator's choice, made only here (the default world is Normal)
+        const difficulty = worldDifficultyOf(mode, options.createWorld ? options.difficulty : undefined)
+        this.meta = { publicName: name || id, creator: null, createdAt: Date.now(), lastActiveAt: Date.now(), inviteCode: newInviteCode(), private: !!options.createWorld && !!options.privateWorld, mode, difficulty }
         // a world made with Create World gets its first player as creator; the default world is the server's
         this.creating = !!options.createWorld
         this.worldDirty = true
@@ -968,6 +973,7 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
     this.state.seed = seed
     this.state.gen = gen
     this.state.mode = this.creative ? 1 : gen === GEN_VOID ? 2 : 0
+    this.state.peaceful = this.meta.difficulty === 'peaceful'
     this.world = new VoxelWorld(seed, { generate: true, maxChunks: 1024, gen: { version: gen } })
     for (const c of chunks) this.world.setChunkEdits(c.cx, c.cz, c.packed)
     // edits reach players as 'block' messages (session onBlock) and as chunk replies, not as room state
@@ -1065,6 +1071,8 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
     )
     if (time !== null) this.session.time = time
     this.session.creative = this.creative
+    // Peaceful: set before any mob is loaded, so saved monsters never come back
+    this.session.peaceful = this.meta.difficulty === 'peaceful'
     // the spawn guard: a player who just (re)spawned cannot be hurt by other players for a moment
     this.session.canBeHit = id => Date.now() >= (this.players.get(id)?.protectUntil ?? 0)
     if (chests.length) this.session.chests.load(chests.map(c => [c.key, c.slots]))

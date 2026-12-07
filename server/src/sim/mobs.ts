@@ -492,6 +492,12 @@ export class MobSim {
   isDay = true
   /** how hard it rains (sim/weather.ts; the session sets it): rain puts out the burning undead */
   wet = 0
+  /**
+   * A Peaceful world (chosen when it was made; the session sets it once, before anything spawns):
+   * no monster ever comes into it, from anywhere (spawning, patrols, raids, saves); the bosses still
+   * wait where they always do (the Void Wyrm in the Drift, the Ashen Revenant if summoned).
+   */
+  peaceful = false
   private nextId = 1
   private spawnTimer = 0
   /** path searches left this tick */
@@ -1078,6 +1084,8 @@ export class MobSim {
     else if (type === MobType.sheep) m.color = this.naturalWool()
     else if (type === MobType.horse) m.color = Math.floor(this.random() * HORSE_COATS)
     else if (type === MobType.cat) m.color = Math.floor(this.random() * CAT_COATS)
+    // Peaceful: a monster is never let into the world (whoever asked gets it back, but it is nowhere)
+    if (this.peaceful && def.hostile && !BOSSES.has(type)) return m
     this.mobs.set(m.id, m)
     return m
   }
@@ -1279,6 +1287,8 @@ export class MobSim {
     }
     if (type < 0) return
     const t = type as MobTypeId
+    // Peaceful: the dark brings nothing (animals still come by day)
+    if (this.peaceful && MOB_DEFS[t].hostile) return
     this.spawnMob(t, x + 0.5, spot.y, z + 0.5)
     // herds: the rest of the group nearby, on the same kind of ground
     const g = MOB_DEFS[t].spawn?.group
@@ -2871,7 +2881,7 @@ export class MobSim {
     const p = players[Math.floor(this.random() * players.length)]
     if (this.patrolTimer <= 0) {
       this.patrolTimer = BALANCE.visitors.patrolEvery + this.random() * BALANCE.visitors.patrolExtra
-      if ((this.world.genVersion ?? 1) >= 3 && this.world.genVersion !== GEN_VOID && this.random() < BALANCE.visitors.patrolChance) {
+      if (!this.peaceful && (this.world.genVersion ?? 1) >= 3 && this.world.genVersion !== GEN_VOID && this.random() < BALANCE.visitors.patrolChance) {
         const s = this.surfaceSpot(p, 28, 44)
         if (s && PATROL_BIOMES.has(s.biome)) {
           const n = 2 + Math.floor(this.random() * 3)
@@ -2907,7 +2917,8 @@ export class MobSim {
    * False when one is on there already, or nobody lives there.
    */
   startRaid(village: string, x: number, z: number, level: number) {
-    if (this.raids.some(r => r.village === village)) return false
+    // Peaceful: no raids (nor their reward for a raid nobody fought)
+    if (this.peaceful || this.raids.some(r => r.village === village)) return false
     let folk = false
     for (const m of this.mobs.values()) if (m.type === MobType.townsfolk && (m.x - x) ** 2 + (m.z - z) ** 2 < 56 * 56) folk = true
     if (!folk) return false

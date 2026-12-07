@@ -193,6 +193,8 @@ export default class Joystick {
     this.inited = true
     htmlToDom(UI)
     this.root = document.querySelector('.touch-ui') as HTMLElement
+    // an inventory / chest screen already open (the UI keeps this class in step from now on)
+    this.root.classList.toggle('inv-open', !!document.querySelector('.inv-screen:not(.hidden)'))
     const canvas = this.canvas
 
     // ---- buttons

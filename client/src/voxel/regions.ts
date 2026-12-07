@@ -17,7 +17,8 @@ export const REGION = 2
 /**
  * A region brought up to date this recently (ms) waits before the next change: a circuit switching
  * remeshes its chunks one after another over several frames, and the region then takes them in one
- * merge instead of one per chunk. The first change of a burst (a block placed) shows at once.
+ * merge instead of one per chunk. The player's own edits (placing, breaking, using) never wait: see
+ * `urge` (building 8 blocks a second showed each block 20 - 200 ms late, in clumps, before).
  */
 export const REGION_GAP_MS = 200
 
@@ -29,8 +30,8 @@ export type VertexArrays = { position: Uint16Array; uv: Uint16Array; rep: Uint8A
 /** one chunk's new vertices for its slot from vertex `vb` (positions already shifted; null: unchanged) */
 export type VertexWrite = { vb: number; position: Uint16Array | null; uv: Uint16Array; rep: Uint8Array; kind: Uint8Array; color: Uint8Array; light: Uint8Array }
 
-/** a whole region (both null: it has nothing left, remove it) */
-export type RegionMsg = { type: 'region'; gen: number; rk: number; solid: MeshArrays | null; water: MeshArrays | null; minY: number; maxY: number }
+/** a whole region (both null: it has nothing left, remove it); urgent: the player's own edit is in it */
+export type RegionMsg = { type: 'region'; gen: number; rk: number; solid: MeshArrays | null; water: MeshArrays | null; minY: number; maxY: number; urgent?: boolean }
 
 /**
  * Changed chunks written into a region's buffers in place: vertices lo .. hi of the solid buffers
@@ -49,6 +50,8 @@ export type PatchMsg = {
   whi: number
   index: { list: Uint16Array | Uint32Array; bands: Int32Array } | null
   cut: { list: Uint16Array | Uint32Array; bands: Int32Array } | null
+  /** the player's own edit is in it: the game thread puts it first */
+  urgent?: boolean
 }
 
 const sameArray = (a: ArrayLike<number>, b: ArrayLike<number>) => {
@@ -184,11 +187,21 @@ export class RegionBuilder {
   private chunks = new Map<number, ChunkMesh>()
   private regions = new Map<number, RegionState>()
   private dirty = new Set<number>()
+  /** regions holding the player's own edit: sent at the next flush, whatever REGION_GAP_MS says */
+  private urgentRegions = new Set<number>()
+  /** the message being sent is urgent */
+  private sendingUrgent = false
 
   clear() {
     this.chunks.clear()
     this.regions.clear()
     this.dirty.clear()
+    this.urgentRegions.clear()
+  }
+
+  /** the player changed a block in this region: no waiting for it */
+  urge(rk: number) {
+    this.urgentRegions.add(rk)
   }
 
   set(cx: number, cz: number, m: ChunkMesh) {
@@ -207,14 +220,17 @@ export class RegionBuilder {
     let wake = Infinity
     for (const rk of this.dirty) {
       const old = this.regions.get(rk)
-      if (old && now - old.at < REGION_GAP_MS) {
+      const urgent = this.urgentRegions.has(rk)
+      if (old && !urgent && now - old.at < REGION_GAP_MS) {
         wake = Math.min(wake, old.at + REGION_GAP_MS)
         continue
       }
       this.dirty.delete(rk)
+      this.urgentRegions.delete(rk)
+      this.sendingUrgent = urgent
       const [rx, rz] = chunkOf(rk)
-      if (old && this.patch(gen, rk, rx, rz, old, now)) continue
-      this.rebuild(gen, rk, rx, rz, old, now)
+      if (!(old && this.patch(gen, rk, rx, rz, old, now))) this.rebuild(gen, rk, rx, rz, old, now)
+      this.sendingUrgent = false
     }
     return wake
   }
@@ -309,7 +325,7 @@ export class RegionBuilder {
     }
     if (!solid.length && !water.length && !index && !cut) return true
     region.at = now
-    this.post({ type: 'patch', gen, rk, solid, water, lo, hi, moved, wlo, whi, index, cut }, transfer)
+    this.post({ type: 'patch', gen, rk, solid, water, lo, hi, moved, wlo, whi, index, cut, urgent: this.sendingUrgent }, transfer)
     return true
   }
 
@@ -340,7 +356,7 @@ export class RegionBuilder {
     if (!opaque.length && !water.length) {
       if (!old) return
       this.regions.delete(rk)
-      this.post({ type: 'region', gen, rk, solid: null, water: null, minY: 0, maxY: 0 }, [])
+      this.post({ type: 'region', gen, rk, solid: null, water: null, minY: 0, maxY: 0, urgent: this.sendingUrgent }, [])
       return
     }
     // the same chunks as before, one of them changed (circuits, building): its slots get room to grow.
@@ -367,6 +383,6 @@ export class RegionBuilder {
       big: !!solidMerge?.big,
       at: now
     })
-    this.post({ type: 'region', gen, rk, solid, water: waterMerged, minY, maxY }, [...transferOf(solid), ...transferOf(waterMerged)])
+    this.post({ type: 'region', gen, rk, solid, water: waterMerged, minY, maxY, urgent: this.sendingUrgent }, [...transferOf(solid), ...transferOf(waterMerged)])
   }
 }

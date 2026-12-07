@@ -198,8 +198,13 @@ export default class VoxelTerrain {
   }
   /** chunks get a mesh out to radius + meshMargin (quality preset) */
   meshMargin = 0.5
-  /** region updates (uploads) per frame at most (the quality preset sets it) */
+  /** region updates (uploads) per frame at most (the quality preset sets it); the player's own edits do not count */
   regionRebuilds = 8
+  /**
+   * set while the player's own action runs (placing, breaking, a door, a bucket): its block changes
+   * skip the worker's burst delays and the upload queue, so they show the next frame
+   */
+  urgent = false
 
   // ------------------------------------------------------------ blocks
 
@@ -207,13 +212,13 @@ export default class VoxelTerrain {
     return this.world.getBlock(x, y, z)
   }
 
-  /** Change a block locally (mirror + worker remesh). */
-  setBlock(x: number, y: number, z: number, id: number) {
+  /** Change a block locally (mirror + worker remesh). urgent: the player's own edit (shown first) */
+  setBlock(x: number, y: number, z: number, id: number, urgent = this.urgent) {
     if (this.world.getBlock(x, y, z) === id && this.world.editAt(x, y, z) === id) return
     // remote: a chunk whose edits we do not have yet gets this one in the server's reply
     if (this.remote && !this.known.has(chunkKey(Math.floor(x / CHUNK), Math.floor(z / CHUNK)))) return
     this.world.setBlock(x, y, z, id)
-    this.worker.postMessage({ type: 'edit', x, y, z, id })
+    this.worker.postMessage({ type: 'edit', x, y, z, id, urgent })
     this.onEdit?.(x, y, z)
   }
 
@@ -403,7 +408,26 @@ export default class VoxelTerrain {
         for (let i = 0; i < q.length; i++) if (q[i].rk !== m.rk) q[j++] = q[i]
         q.length = j
       }
-      q.push(m)
+      if (!m.urgent) {
+        q.push(m)
+        return
+      }
+      // the player's own edit: ahead of the queue (after earlier urgent ones), and with it whatever
+      // of its region still waits, in order (an older patch applied after it would undo the block)
+      let head = 0
+      while (head < q.length && q[head].urgent) head++
+      const own: (RegionMsg | PatchMsg)[] = []
+      let j = head
+      for (let i = head; i < q.length; i++) {
+        const x = q[i]
+        if (x.rk === m.rk) {
+          x.urgent = true
+          own.push(x)
+        } else q[j++] = x
+      }
+      q.length = j
+      own.push(m)
+      q.splice(head, 0, ...own)
       return
     }
     const key = chunkKey(m.cx, m.cz)
@@ -560,7 +584,8 @@ export default class VoxelTerrain {
     let n = 0
     let i = 0
     const t0 = performance.now()
-    while (i < q.length && n < max && (n === 0 || performance.now() - t0 <= REGION_FRAME_MS)) {
+    // the player's own edits first, whatever the cap; then the rest within the cap and the time
+    while (i < q.length && (q[i].urgent || (n < max && (n === 0 || performance.now() - t0 <= REGION_FRAME_MS)))) {
       const m = q[i++]
       n += m.type === 'region' ? this.setRegion(m) : this.patchRegion(m)
     }

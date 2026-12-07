@@ -11,11 +11,14 @@ import {
   updateMyWorld,
   worldInfo,
   modeOfWorld,
+  difficultyOfListed,
   type MyWorld,
   type WorldInfo
 } from '../../network/api'
 import type { WorldTarget } from '../../network'
 import { modeName, type GameMode } from '../../saves'
+import { DIFFICULTY_TEXT } from '../worlds'
+import type { Difficulty } from '../../../../server/src/sim/difficulty.ts'
 
 const MAX_NAME = 32
 /** online counts refresh this often while the screen is open */
@@ -67,6 +70,14 @@ export default class MultiplayerScreen {
           <div class="worlds-title small">Create World</div>
           <label>World Name<input class="mp-create-name" maxlength="${MAX_NAME}" /></label>
           <div class="worlds-mode mp-create-mode">Game Mode: Survival. Everyone sees this name; you get an invite code to share.</div>
+          <div class="worlds-diff mp-diff">
+            <div class="worlds-mode-label">Difficulty <small>(only you choose it; it cannot be changed later)</small></div>
+            <div class="worlds-diff-pick">
+              <button class="button w-diff normal" type="button">Normal</button>
+              <button class="button w-diff peaceful" type="button">Peaceful</button>
+            </div>
+            <div class="worlds-diff-text"></div>
+          </div>
         </div>
         <div class="mp-panel mp-code hidden">
           <div class="worlds-title small">Join by Code</div>
@@ -114,6 +125,8 @@ export default class MultiplayerScreen {
       })
     })
     q('.mp-open-create').addEventListener('click', () => this.showPanel('create'))
+    q('.mp-diff .w-diff.normal').addEventListener('click', () => this.pickDifficulty('normal'))
+    q('.mp-diff .w-diff.peaceful').addEventListener('click', () => this.pickDifficulty('peaceful'))
     q('.mp-open-code').addEventListener('click', () => this.showPanel('code'))
     q('.mp-open-friends').addEventListener('click', () => this.showPanel('friends'))
     q('.mp-back').addEventListener('click', () => {
@@ -152,6 +165,8 @@ export default class MultiplayerScreen {
   private signedIn = false
   private loaded = false
   private renaming: MyWorld | null = null
+  /** Create World: the new Survival world's difficulty (the maker's choice, for good) */
+  private newDifficulty: Difficulty = 'normal'
   private continueTarget: WorldTarget | null = null
   private continueText = ''
   private timer: ReturnType<typeof setInterval> | null = null
@@ -308,6 +323,9 @@ export default class MultiplayerScreen {
           : this.gameMode() === 'oneblock'
             ? 'Game Mode: One Block (everyone gets an island of their own, far apart in the void). Everyone sees this name; you get an invite code to share.'
             : 'Game Mode: Survival. Everyone sees this name; you get an invite code to share.'
+      // only Survival has a difficulty; it is picked here, by the world's maker, once
+      this.root.querySelector('.mp-diff')!.classList.toggle('hidden', this.gameMode() !== 'survival')
+      this.pickDifficulty('normal')
       this.focus(this.createInput)
     } else if (p === 'code') {
       this.codeInput.value = ''
@@ -318,6 +336,13 @@ export default class MultiplayerScreen {
       this.focus(this.renameInput)
     } else if (p === 'friends') void this.loadFriends()
     else if (p === 'list') this.renderList()
+  }
+
+  /** a new Survival world's difficulty: its button lit, what it means */
+  private pickDifficulty(d: Difficulty) {
+    this.newDifficulty = d
+    this.root.querySelectorAll('.mp-diff .w-diff').forEach(b => b.classList.toggle('selected', b.classList.contains(d)))
+    ;(this.root.querySelector('.mp-diff .worlds-diff-text') as HTMLElement).textContent = DIFFICULTY_TEXT[d]
   }
 
   private focus(input: HTMLInputElement) {
@@ -338,7 +363,8 @@ export default class MultiplayerScreen {
       }
     } else if (this.panel === 'create') {
       const name = this.createInput.value.replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, MAX_NAME) || 'New World'
-      void this.join({ create: true, publicName: name, mode: this.gameMode() }, name)
+      const mode = this.gameMode()
+      void this.join({ create: true, publicName: name, mode, difficulty: mode === 'survival' ? this.newDifficulty : 'normal' }, name)
     } else if (this.panel === 'code') {
       const code = parseWorldCode(this.codeInput.value)
       if (!code) {
@@ -516,6 +542,12 @@ export default class MultiplayerScreen {
     return el
   }
 
+  /** a Survival world's difficulty, on every row (Creative / One Block have none) */
+  private diffTags(w: WorldInfo): HTMLElement[] {
+    if (modeOfWorld(w) !== 'survival') return []
+    return difficultyOfListed(w) === 'peaceful' ? [this.tag('Peaceful', 'mp-peaceful')] : [this.tag('Normal', 'mp-normal')]
+  }
+
   private idTag(id: string) {
     const el = document.createElement('span')
     el.className = 'mp-id'
@@ -525,7 +557,7 @@ export default class MultiplayerScreen {
 
   private myRow(w: MyWorld) {
     const name = displayName(w)
-    const meta: (string | HTMLElement)[] = [this.idTag(w.worldId), this.online(w)]
+    const meta: (string | HTMLElement)[] = [this.idTag(w.worldId), ...this.diffTags(w), this.online(w)]
     if (w.member) meta.push(this.tag('member', 'mp-member'))
     if (w.inactive) meta.push(this.tag('inactive', 'mp-inactive'))
     if (w.nickname) meta.push(`"${w.publicName}"`)
@@ -560,7 +592,7 @@ export default class MultiplayerScreen {
     const target: WorldTarget = w.invite ? { worldId: w.worldId, invite: w.invite } : { worldId: w.worldId }
     return this.row(
       name,
-      [this.idTag(w.worldId), this.online(w), `played ${ago(w.at)}`],
+      [this.idTag(w.worldId), ...this.diffTags(w), this.online(w), `played ${ago(w.at)}`],
       [
         this.button('Play', () => void this.join(target, name), 'mp-play'),
         this.button('Remove', () => {
@@ -575,7 +607,7 @@ export default class MultiplayerScreen {
   private browseRow(w: WorldInfo) {
     const mine = this.mine.find(m => m.worldId === w.worldId)
     const name = displayName({ ...w, nickname: mine?.nickname })
-    return this.row(name, [this.idTag(w.worldId), this.online(w)], [this.button('Play', () => void this.join({ worldId: w.worldId }, name), 'mp-play')], !!mine?.pinned)
+    return this.row(name, [this.idTag(w.worldId), ...this.diffTags(w), this.online(w)], [this.button('Play', () => void this.join({ worldId: w.worldId }, name), 'mp-play')], !!mine?.pinned)
   }
 
   // ------------------------------------------------------------ Join Friend
@@ -625,7 +657,7 @@ export default class MultiplayerScreen {
       const mine = this.mine.find(m => m.worldId === w.worldId)
       const worldName = displayName({ ...w, nickname: mine?.nickname })
       this.friendList.appendChild(
-        this.row(f.name, [`in ${worldName}`, this.idTag(w.worldId), this.online(w)], [this.button('Join', () => void this.join({ worldId: w.worldId }, worldName), 'mp-join-friend')])
+        this.row(f.name, [`in ${worldName}`, this.idTag(w.worldId), ...this.diffTags(w), this.online(w)], [this.button('Join', () => void this.join({ worldId: w.worldId }, worldName), 'mp-join-friend')])
       )
     }
   }

@@ -2284,21 +2284,23 @@ body.portrait .touch-ui {
 body:has(.worldmap-screen:not(.hidden), .worlds-screen:not(.hidden), .menu:not(.hidden)) .touch-ui {
   display: none;
 }
-/* an inventory / chest / machine screen is open: only a close button (the inventory button) */
-body:has(.inv-screen:not(.hidden)) .touch-ui {
+/* an inventory / chest / machine screen is open: only a close button (the inventory button). The UI
+   sets .inv-open on .touch-ui itself, so opening a screen restyles these few buttons only (a
+   body:has(.inv-screen:not(.hidden)) rule restyled the whole page: a 40 ms stall on phones) */
+.touch-ui.inv-open {
   z-index: 6;
 }
-body:has(.inv-screen:not(.hidden)) .touch-ui > :not(.tc-top),
-body:has(.inv-screen:not(.hidden)) #tc-map,
-body:has(.inv-screen:not(.hidden)) #tc-pause,
-body:has(.inv-screen:not(.hidden)) #tc-inv .ic-bag,
+.touch-ui.inv-open > :not(.tc-top),
+.touch-ui.inv-open #tc-map,
+.touch-ui.inv-open #tc-pause,
+.touch-ui.inv-open #tc-inv .ic-bag,
 #tc-inv .ic-close {
   display: none;
 }
-body:has(.inv-screen:not(.hidden)) #tc-inv .ic-close {
+.touch-ui.inv-open #tc-inv .ic-close {
   display: block;
 }
-body:has(.inv-screen:not(.hidden)) #tc-inv {
+.touch-ui.inv-open #tc-inv {
   background: rgba(160, 40, 40, 0.75);
 }
 .tc-btn {
@@ -3569,4 +3571,42 @@ body.mobile:not(.portrait) .ob-btn { padding: 5px 0; }
 .worlds-mode-pick .button:disabled { opacity: 0.45; cursor: default; }
 @media (prefers-reduced-motion: reduce) {
   .mode-card.nudge { animation: none; }
+}
+/* difficulty (Survival only): Normal / Peaceful, picked once when a world is made */
+.worlds-diff { margin-top: 8px; }
+.worlds-diff-pick {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+.worlds-diff-pick .button {
+  width: 100%;
+  margin: 0;
+  font-size: 0.95rem;
+}
+.worlds-diff-pick .button.selected {
+  color: #ffff8a;
+  border-color: #fff;
+  box-shadow: inset 0 0 0 2px #fff;
+}
+.worlds-diff-pick .button.peaceful.selected { color: #b6f59a; }
+.worlds-diff-text {
+  min-height: 2.4em;
+  font-size: 0.8rem;
+  color: #a8a8a8;
+}
+.worlds-mode-label small { font-size: 0.75em; color: #8c8c8c; }
+.mp-peaceful { color: #9ee67f; border-color: #3d6b35; }
+.mp-normal { color: #d9c27a; border-color: #6b5a2c; }
+.ps-card .worlds-diff { margin-top: 0; }
+.ps-card .worlds-diff-pick { gap: 6px; margin-bottom: 2px; }
+.ps-card .worlds-diff-pick .button { margin: 0; padding: 4px 6px; font-size: 0.85rem; }
+.ps-card .worlds-diff-text { min-height: 0; font-size: 0.72rem; }
+@media (max-height: 520px) {
+  .worlds-diff { margin-top: 4px; }
+  .worlds-diff-pick .button { padding: 4px 6px; font-size: 0.85rem; }
+  .worlds-diff-text { min-height: 0; font-size: 0.72rem; }
+  /* the OK button already says Create: room for the difficulty line instead */
+  .mp-create .worlds-title.small { display: none; }
 }

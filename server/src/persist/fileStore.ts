@@ -25,7 +25,7 @@ import {
   type WorldRecord,
   type WorldSummary
 } from './types.ts'
-import { worldModeOf } from './types.ts'
+import { worldDifficultyOf, worldModeOf } from './types.ts'
 
 /** online: players online, valid while the lease is; leaves: when players last left */
 type WorldFile = WorldRecord & { leaseOwner?: string; leaseUntil?: number; online?: number; leaves?: number[] }
@@ -38,6 +38,7 @@ const summaryOf = (id: string, f: WorldFile, now: number): WorldSummary => ({
   inviteCode: f.inviteCode ?? '',
   private: !!f.private,
   mode: worldModeOf(f.mode),
+  difficulty: worldDifficultyOf(worldModeOf(f.mode), f.difficulty),
   lastActiveAt: f.lastActiveAt ?? f.updatedAt ?? 0,
   leaves: f.leaves ?? []
 })
@@ -192,6 +193,7 @@ export class FileStore implements Store {
         inviteCode: f.inviteCode,
         private: !!f.private,
         mode: worldModeOf(f.mode),
+        difficulty: worldDifficultyOf(worldModeOf(f.mode), f.difficulty),
         ...(f.oneblock !== undefined && f.oneblock !== null ? { oneblock: f.oneblock } : {})
       }
       return rec

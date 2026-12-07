@@ -129,7 +129,8 @@ export default class GameWorld {
     }
 
     // server events (multiplayer)
-    network.onBlock = (x, y, z, id) => terrain.setBlock(x, y, z, id)
+    // (the answer to the player's own use of a block - a door, a lever - shows first: urgent)
+    network.onBlock = (x, y, z, id) => terrain.setBlock(x, y, z, id, this.awaited(x, y, z))
     // the world streams per chunk: edits first, then the chunk (see Terrain remote mode)
     terrain.requestEdits = flat => network.requestChunks(flat)
     network.onChunkEdits = buf => terrain.receiveEdits(buf)
@@ -385,8 +386,8 @@ export default class GameWorld {
 
   // ------------------------------------------------------------ lifecycle
 
-  /** single player: run the rules locally on the local inventory */
-  startLocal(saved?: Partial<SaveData>) {
+  /** single player: run the rules locally on the local inventory (peaceful: the world's difficulty, fixed when it was made) */
+  startLocal(saved?: Partial<SaveData>, opts: { peaceful?: boolean } = {}) {
     this.stop()
     const c = this.control
     this.session = new GameSession(
@@ -416,6 +417,8 @@ export default class GameWorld {
       },
       () => this.inventory
     )
+    // the difficulty first: a Peaceful world lets no saved monster back in
+    this.setPeaceful(!!opts.peaceful)
     if (saved?.time) this.session.time = saved.time
     if (saved?.furnaces) this.session.furnaces.load(saved.furnaces)
     if (saved?.chests) this.session.chests.load(saved.chests)
@@ -485,6 +488,17 @@ export default class GameWorld {
   }
   creative = false
 
+  /**
+   * The world's difficulty (fixed when it was made): Peaceful = no monsters, raids or player blows (the
+   * rules: the local session, or the server's in multiplayer), hunger stays full and health comes back.
+   */
+  setPeaceful(on: boolean) {
+    this.peaceful = on
+    if (this.session) this.session.peaceful = on
+    this.control.survival.peaceful = on
+  }
+  peaceful = false
+
   /** creative pick block: the block's item selected in the hotbar (into a free slot, else the held one) */
   pickBlock(blockId: number) {
     if (!this.creative) return
@@ -504,6 +518,7 @@ export default class GameWorld {
 
   stop() {
     if (this.creative) this.setCreative(false)
+    if (this.peaceful) this.setPeaceful(false)
     if (this.island) this.isleUpdate(null, null)
     this.signs.clear()
     this.session = null
@@ -708,7 +723,33 @@ export default class GameWorld {
    * right-click a block: till (hoe), strip (axe), bone meal, pick berries (blocks.ts useAction).
    * False when nothing happens.
    */
+  /**
+   * The player's own action: the blocks it changes skip the terrain's burst delays and upload queue
+   * (terrain.urgent), so a placed / broken block, a door or a bucket of water shows the next frame.
+   */
+  private own<T>(f: () => T): T {
+    this.terrain.urgent = true
+    try {
+      return f()
+    } finally {
+      this.terrain.urgent = false
+    }
+  }
+
+  /** multiplayer: the cell the player last used (the server's answer for it, a door's other half too, is urgent) */
+  private awaitCell: [number, number, number] | null = null
+  private awaitUntil = 0
+  private awaited(x: number, y: number, z: number) {
+    const c = this.awaitCell
+    if (!c || performance.now() > this.awaitUntil) return false
+    return Math.abs(x - c[0]) <= 1 && Math.abs(y - c[1]) <= 1 && Math.abs(z - c[2]) <= 1
+  }
+
   useOn(x: number, y: number, z: number) {
+    return this.own(() => this.useOnNow(x, y, z))
+  }
+
+  private useOnNow(x: number, y: number, z: number) {
     const held = this.inventory.held
     const id = this.terrain.getBlock(x, y, z)
     const action = useAction(id, held?.id, x, y, z, (bx, by, bz) => this.terrain.getBlock(bx, by, bz))
@@ -723,6 +764,9 @@ export default class GameWorld {
       if (potting) this.terrain.setBlock(x, y, z, potting)
       const unpotting = action === 'pot' ? POT_PLANT[id] : undefined
       if (unpotting) this.terrain.setBlock(x, y, z, B.flower_pot)
+      // a door, a lever, picked berries...: the server's answer shows first when it comes
+      this.awaitCell = [x, y, z]
+      this.awaitUntil = performance.now() + 2000
       this.predict(
         inv => {
           if (action === 'till' || action === 'strip') inv.damageHeld(1)
@@ -740,6 +784,10 @@ export default class GameWorld {
 
   /** a bucket at cell (x, y, z): scoop up water / lava, pour, fill or empty a cauldron (the server checks in multiplayer) */
   bucket(x: number, y: number, z: number) {
+    return this.own(() => this.bucketNow(x, y, z))
+  }
+
+  private bucketNow(x: number, y: number, z: number) {
     const r = bucketUse(this.inventory.held?.id, this.terrain.getBlock(x, y, z))
     if (!r) return false
     if (this.online) {
@@ -805,6 +853,10 @@ export default class GameWorld {
   }
 
   breakBlock(x: number, y: number, z: number, id: number) {
+    this.own(() => this.breakNow(x, y, z, id))
+  }
+
+  private breakNow(x: number, y: number, z: number, id: number) {
     if (this.online) {
       // apply at once; the server echoes the final block (or corrects us). One Block: an island's
       // block is never shown as air (the next one comes from the server; the player stands on it)
@@ -818,6 +870,10 @@ export default class GameWorld {
   }
 
   placeBlock(x: number, y: number, z: number, id: number) {
+    this.own(() => this.placeNow(x, y, z, id))
+  }
+
+  private placeNow(x: number, y: number, z: number, id: number) {
     if (this.online) {
       this.terrain.setBlock(x, y, z, id)
       if (isBed(id) && !isBedHead(id)) {
