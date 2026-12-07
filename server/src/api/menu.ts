@@ -13,7 +13,7 @@
  *   POST /api/queue                    { worldId, invite? } wait for a seat / still waiting: position,
  *                                      wait estimate, and a seat offer when it is the player's turn (token)
  *   POST /api/queue/leave              { worldId } stop waiting                               (token)
- *   POST /api/worlds/reserve           { publicName } a new private server: its address (W12-7KQ) now,
+ *   POST /api/worlds/reserve           { publicName, mode, difficulty } a new private server: its address (W12-7KQ) now,
  *                                      before anyone plays; its first room loads it  (token optional)
  *
  * The token is the Boxity game token (Authorization: Bearer ...), verified with Boxity; only the
@@ -21,7 +21,7 @@
  */
 import { createEndpoint } from 'colyseus'
 import { verifyGameTokenCached } from '../bloxity/auth.ts'
-import { DEFAULT_WORLD, getStore, newInviteCode, worldModeOf, WORLD_ID_RE, type PlayerWorldPatch, type WorldSummary } from '../persist/index.ts'
+import { DEFAULT_WORLD, getStore, newInviteCode, worldDifficultyOf, worldModeOf, WORLD_ID_RE, type PlayerWorldPatch, type WorldSummary } from '../persist/index.ts'
 import { GEN_LATEST, GEN_VOID } from '../sim/worldgen.ts'
 import { START_TIME } from '../sim/time.ts'
 import {
@@ -85,7 +85,7 @@ const account = async (ctx: Ctx): Promise<string | Response> => {
 }
 
 /** the public view of a world */
-const publicWorld = (w: WorldSummary) => ({ worldId: w.worldId, publicName: w.publicName, online: w.online, mode: w.mode })
+const publicWorld = (w: WorldSummary) => ({ worldId: w.worldId, publicName: w.publicName, online: w.online, mode: w.mode, difficulty: w.difficulty })
 
 /** a nickname as stored ('' = none): no control characters or markup, 32 characters at most */
 const cleanNickname = (v: unknown) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, MAX_NICKNAME) : '')
@@ -307,9 +307,11 @@ const reserve = createEndpoint('/api/worlds/reserve', { method: 'POST' }, async 
   }
   const who = key ?? `ip:${(req?.headers.get('x-forwarded-for') ?? '').split(',')[0].trim() || req?.headers.get('x-real-ip') || 'local'}`
   if (!reserveAllowed(who)) return json(429, { error: 'too many new servers: try again in a minute' })
-  const body = ((ctx as Ctx).body ?? {}) as { publicName?: unknown; mode?: unknown }
+  const body = ((ctx as Ctx).body ?? {}) as { publicName?: unknown; mode?: unknown; difficulty?: unknown }
   const name = cleanNickname(body.publicName) || 'Private Server'
   const mode = worldModeOf(body.mode)
+  // chosen once, here, by whoever makes the server; nothing changes it later
+  const difficulty = worldDifficultyOf(mode, body.difficulty)
   try {
     const store = await getStore()
     const now = Date.now()
@@ -333,7 +335,8 @@ const reserve = createEndpoint('/api/worlds/reserve', { method: 'POST' }, async 
         lastActiveAt: now,
         inviteCode,
         private: true,
-        mode
+        mode,
+        difficulty
       })
       if (ok) return json(200, { worldId: id, invite: `${id}-${inviteCode}`, publicName: name })
     }

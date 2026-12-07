@@ -104,6 +104,20 @@ id the client connects to `ws://<page host>:2567` (the local server above).
 
 ## Survival
 
+- **Difficulty: Normal or Peaceful**, picked when a Survival world is made (single player: Create New
+  World; multiplayer: Create World and Private Server's Host, by the world's creator only). It is the
+  world's for good: nothing in the game or the menu API changes it (`WorldRecord.difficulty`, set only
+  by the room that creates a world or by `/api/worlds/reserve`; joins, messages and `/api/me/world`
+  ignore it; Creative and One Block are always Normal). Browse Worlds, My Worlds, Join Friend and Your
+  Private Servers show a Peaceful / Normal tag on every Survival world; the single player list says
+  "Survival Mode (Peaceful)". Peaceful (`server/src/sim/difficulty.ts`, `MobSim.peaceful`,
+  `GameSession.peaceful`): no monster ever spawns (night, caves, patrols, structures; saved ones are
+  left out when the world loads), no raids, no PvP (blows, arrows, pets biting players); animals,
+  pets, townsfolk and the peddler stay; the Void Wyrm still comes (the way to the Drift is intact).
+  Hunger never drops (it refills by 1 a second) and health comes back by 1 every 1.5 s. Some monster
+  drops cannot be found (50 of 932 items: Husk Skull, so no Ashen Revenant or Star Beacon, Wail
+  Tears, Ember Gel, Spider Eyes and the potions made from them); everything else, crafting, mining
+  and building are the same.
 - Health, hunger and saturation follow Java Edition rules (normal difficulty): fall damage
   above 3 blocks, but 70 % gentler (`BALANCE.player.fallDamage` 0.3: a 5-block drop takes half a
   heart, 10 blocks a heart, 23 blocks 3 hearts instead of all 10), regeneration when hunger is 18+,
@@ -1428,9 +1442,24 @@ to 0-8 ms. It does four things:
   same (`REGION_GAP_MS`). The first change of a burst (a block placed) still shows at once.
 - **Spread out.** A patch counts as a quarter of a merge against `regionRebuilds` (a full one
   with new index lists), and past the first update a frame stops after 2 ms (`REGION_FRAME_MS`).
+- **The player's own edits first.** A block the player places, breaks, fills or uses
+  (`GameWorld.own`; in multiplayer also the server's answer for the cell just used, a door's other
+  half too) is sent as urgent: its chunks skip `REMESH_GAP_MS`, mesh before anything else, their
+  region skips `REGION_GAP_MS` and goes out at once, and the game thread applies it the same frame,
+  past the per-frame caps. Building or mining 8 blocks a second on the slowed phone showed each block
+  after 22-35 ms (worst 28-36) instead of 90-109 ms (worst about 200); in multiplayer a placed block
+  shows in about 20 ms on desktop and 33 ms on the slowed phone.
 
 `regionUpdates` (dev) counts patches, merges and chunk meshes. While a field was switched 12
 times, 100 updates were patches and 14 were merges.
+
+**Screens without a page restyle** (`client/src/ui/index.ts`, `client/src/style.css`). The touch
+buttons change while an inventory, chest or machine screen is open (only the red close button).
+That was a `body:has(.inv-screen:not(.hidden))` rule, and Chrome restyled the whole page on every
+open and close (171 elements). A MutationObserver on the screens now sets `.inv-open` on
+`.touch-ui` itself: 67 elements restyled on open (the screen itself), 4 on close. On the slowed
+phone an inventory open went from 52-86 ms to 39-45 ms. New rules that react to a screen opening
+should use a class like this, not `body:has(...)`.
 
 **One side, one pass** (`client/src/voxel/material.ts`, `client/src/sky/index.ts`). three.js draws
 a transparent double-sided mesh twice a frame (backs, then fronts) and marks its material changed

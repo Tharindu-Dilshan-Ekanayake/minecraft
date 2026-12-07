@@ -1,6 +1,18 @@
 import type Saves from '../../saves'
-import { backupFileName, cleanWorldName, downloadFile, modeName, modeOf, type GameMode, type WorldMeta } from '../../saves'
+import { backupFileName, cleanWorldName, difficultyOfWorld, downloadFile, modeName, modeOf, type GameMode, type WorldMeta } from '../../saves'
 import { ONEBLOCK_OPEN } from '../../features'
+import { difficultyName, type Difficulty } from '../../../../server/src/sim/difficulty.ts'
+
+/** what a difficulty means, under its buttons (Create New World; the multiplayer create panel too) */
+export const DIFFICULTY_TEXT: Record<Difficulty, string> = {
+  normal: 'Monsters come out at night and in caves; keep yourself fed',
+  peaceful: 'No monsters or raids, and players cannot hurt each other; hunger stays full, health comes back. The Void Wyrm still fights; some monster drops cannot be found'
+}
+/** a world's mode as its list row shows it: "Survival Mode (Peaceful)", "Creative Mode" */
+export const modeLine = (w: { mode?: unknown; difficulty?: unknown }) => {
+  const mode = modeOf(w)
+  return mode === 'survival' ? `Survival Mode (${difficultyName(difficultyOfWorld(w))})` : `${modeName(mode)} Mode`
+}
 
 const MAX_NAME = 32
 
@@ -45,6 +57,14 @@ export default class WorldsScreen {
             <button class="button w-mode oneblock" type="button"${ONEBLOCK_OPEN ? '' : ' disabled title="Coming soon"'}>${ONEBLOCK_OPEN ? 'One Block' : 'One Block <small>Soon</small>'}</button>
           </div>
           <div class="worlds-mode"></div>
+          <div class="worlds-diff">
+            <div class="worlds-mode-label">Difficulty <small>(it cannot be changed later)</small></div>
+            <div class="worlds-diff-pick">
+              <button class="button w-diff normal" type="button">Normal</button>
+              <button class="button w-diff peaceful" type="button">Peaceful</button>
+            </div>
+            <div class="worlds-diff-text"></div>
+          </div>
         </div>
         <div class="worlds-confirm hidden">
           <div class="worlds-title small">Delete this world?</div>
@@ -119,6 +139,8 @@ export default class WorldsScreen {
     q('.w-mode.survival').addEventListener('click', () => this.pickMode('survival'))
     q('.w-mode.creative').addEventListener('click', () => this.pickMode('creative'))
     q('.w-mode.oneblock').addEventListener('click', () => this.pickMode('oneblock'))
+    q('.w-diff.normal').addEventListener('click', () => this.pickDifficulty('normal'))
+    q('.w-diff.peaceful').addEventListener('click', () => this.pickDifficulty('peaceful'))
     // online or not: a note that the worlds here never need the internet
     const net = () => q('.worlds-offline').classList.toggle('hidden', navigator.onLine)
     window.addEventListener('online', net)
@@ -151,9 +173,11 @@ export default class WorldsScreen {
   worlds: WorldMeta[] = []
   selected = ''
   onPlay: ((meta: WorldMeta) => void) | null = null
-  onCreate: ((name: string, seed: string, mode: GameMode) => void) | null = null
+  onCreate: ((name: string, seed: string, mode: GameMode, difficulty: Difficulty) => void) | null = null
   /** the mode a new world is made in (Create New World: the title's, or the one picked) */
   newMode: GameMode = 'survival'
+  /** a new Survival world's difficulty (Normal unless Peaceful is picked; it is the world's for good) */
+  newDifficulty: Difficulty = 'normal'
   onCancel: (() => void) | null = null
 
   async open() {
@@ -241,12 +265,13 @@ export default class WorldsScreen {
     while (names.has(n === 1 ? 'New World' : `New World (${n})`)) n++
     this.nameInput.value = n === 1 ? 'New World' : `New World (${n})`
     this.pickMode(this.gameMode())
+    this.pickDifficulty('normal')
     this.seedInput.value = ''
     this.nameInput.focus()
     this.nameInput.select()
   }
 
-  /** the mode for the new world: its button lit, a line on what it means */
+  /** the mode for the new world: its button lit, a line on what it means (a difficulty only for Survival) */
   private pickMode(mode: GameMode) {
     this.newMode = mode
     this.root.querySelectorAll('.w-mode').forEach(b => b.classList.toggle('selected', b.classList.contains(mode)))
@@ -256,6 +281,14 @@ export default class WorldsScreen {
         : mode === 'oneblock'
           ? 'One block in the void: break it, a new one comes. Grow an island, phase by phase'
           : 'Gather, craft and build; keep fed and survive the night'
+    this.root.querySelector('.worlds-diff')!.classList.toggle('hidden', mode !== 'survival')
+  }
+
+  /** a new Survival world's difficulty: its button lit, what it means */
+  private pickDifficulty(d: Difficulty) {
+    this.newDifficulty = d
+    this.root.querySelectorAll('.w-diff').forEach(b => b.classList.toggle('selected', b.classList.contains(d)))
+    ;(this.root.querySelector('.worlds-diff-text') as HTMLElement).textContent = DIFFICULTY_TEXT[d]
   }
 
   private showConfirm() {
@@ -285,7 +318,7 @@ export default class WorldsScreen {
   private create() {
     const name = cleanWorldName(this.nameInput.value)
     this.close()
-    this.onCreate?.(name, this.seedInput.value, this.newMode)
+    this.onCreate?.(name, this.seedInput.value, this.newMode, this.newMode === 'survival' ? this.newDifficulty : 'normal')
   }
 
   private playSelected() {
@@ -330,7 +363,7 @@ export default class WorldsScreen {
       const played = document.createElement('div')
       played.textContent = `Last played: ${new Date(w.lastPlayed).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}`
       const mode = document.createElement('div')
-      mode.textContent = `${modeName(modeOf(w))} Mode · Total time: ${playTime(w.playTime)}`
+      mode.textContent = `${modeLine(w)} · Total time: ${playTime(w.playTime)}`
       text.append(name, played, mode)
       row.append(img, text)
       row.addEventListener('click', () => {

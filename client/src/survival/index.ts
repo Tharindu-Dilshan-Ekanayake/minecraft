@@ -1,8 +1,10 @@
 /**
  * Survival stats: health, hunger, saturation and exhaustion with Java
- * Edition's rules (normal difficulty), fall damage (70 % gentler than Java's: BALANCE.player.fallDamage) and death.
+ * Edition's rules (normal difficulty; a Peaceful world: hunger stays full, health comes back), fall
+ * damage (70 % gentler than Java's: BALANCE.player.fallDamage) and death.
  */
 import { BALANCE } from '../../../server/src/sim/content/data/balance.ts'
+import { PEACEFUL_RULES } from '../../../server/src/sim/difficulty.ts'
 
 export const MAX_HEALTH = 20
 export const MAX_HUNGER = 20
@@ -19,8 +21,14 @@ export default class Survival {
   absorb = 0
   /** a creative world: nothing hurts, hunger never drops (the world sets it) */
   creative = false
+  /**
+   * a Peaceful world (the world sets it): hunger never falls (it fills back up) and health comes back
+   * on its own, fed or not; falls, fire, lava and drowning still hurt
+   */
+  peaceful = false
 
   private regenTimer = 0
+  private feedTimer = 0
   private starveTimer = 0
   private hurtTimer = 0
   private listeners = new Set<() => void>()
@@ -105,13 +113,37 @@ export default class Survival {
     this.exhaustion = 0
     this.dead = false
     this.absorb = 0
-    this.regenTimer = this.starveTimer = this.hurtTimer = 0
+    this.regenTimer = this.starveTimer = this.hurtTimer = this.feedTimer = 0
     this.changed()
   }
 
   tick(delta: number) {
     if (this.dead) return
     if (this.hurtTimer > 0) this.hurtTimer -= delta
+
+    // Peaceful: hunger fills back up and health comes back by itself (no exhaustion, no starving)
+    if (this.peaceful) {
+      this.exhaustion = 0
+      this.starveTimer = 0
+      if (this.hunger < MAX_HUNGER) {
+        this.feedTimer += delta
+        if (this.feedTimer >= PEACEFUL_RULES.feedEvery) {
+          this.feedTimer = 0
+          this.hunger = Math.min(MAX_HUNGER, this.hunger + 1)
+          this.saturation = Math.max(this.saturation, Math.min(5, this.hunger))
+          this.changed()
+        }
+      } else this.feedTimer = 0
+      if (this.health < MAX_HEALTH) {
+        this.regenTimer += delta
+        if (this.regenTimer >= PEACEFUL_RULES.healEvery) {
+          this.regenTimer = 0
+          this.health = Math.min(MAX_HEALTH, this.health + 1)
+          this.changed()
+        }
+      } else this.regenTimer = 0
+      return
+    }
 
     // exhaustion -> saturation -> hunger
     while (this.exhaustion >= 4) {

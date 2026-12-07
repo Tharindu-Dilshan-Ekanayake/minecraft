@@ -1,11 +1,18 @@
 import { boxity } from '../../bloxity'
-import { ApiError, displayName, modeOfWorld, myWorlds, parseWorldCode, reserveWorld, type MyWorld } from '../../network/api'
+import { ApiError, difficultyOfListed, displayName, modeOfWorld, myWorlds, parseWorldCode, reserveWorld, type MyWorld } from '../../network/api'
 import type { WorldTarget } from '../../network'
 import type { GameMode } from '../../saves'
+import type { Difficulty } from '../../../../server/src/sim/difficulty.ts'
 
 const MAX_NAME = 32
 
 const esc = (s: string) => s.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`)
+
+/** a difficulty in a few words (the host card is small; Create World has the long text) */
+const DIFFICULTY_SHORT: Record<Difficulty, string> = {
+  normal: 'Monsters at night and in caves. Cannot be changed later.',
+  peaceful: 'No monsters, raids or PvP; hunger stays full. Cannot be changed later.'
+}
 
 type Made = { worldId: string; invite: string; publicName: string }
 
@@ -37,6 +44,13 @@ export default class PrivateServerScreen {
           <div class="worlds-title small">Host a Private World</div>
           <div class="worlds-mode ps-host-mode">A new survival world, saved under its address. Share the address like a server address.</div>
           <label class="ps-name-row">World Name<input class="ps-name" maxlength="${MAX_NAME}" autocomplete="off" /></label>
+          <div class="worlds-diff ps-diff">
+            <div class="worlds-diff-pick">
+              <button class="button w-diff normal" type="button">Normal</button>
+              <button class="button w-diff peaceful" type="button">Peaceful</button>
+            </div>
+            <div class="worlds-diff-text"></div>
+          </div>
           <button class="button ps-host">Create New World</button>
           <div class="ps-new hidden">
             <div class="ps-new-label">New server address</div>
@@ -56,6 +70,9 @@ export default class PrivateServerScreen {
     this.codeInput = q('.ps-code')
     this.nameInput = q('.ps-name')
     this.nameRow = q('.ps-name-row')
+    this.diffBox = q('.ps-diff')
+    q('.ps-diff .w-diff.normal').addEventListener('click', () => this.pickDifficulty('normal'))
+    q('.ps-diff .w-diff.peaceful').addEventListener('click', () => this.pickDifficulty('peaceful'))
     this.mine = q('.ps-mine')
     this.status = q('.ps-status')
     this.joinBtn = q('.ps-join')
@@ -93,6 +110,9 @@ export default class PrivateServerScreen {
   private codeInput: HTMLInputElement
   private nameInput: HTMLInputElement
   private nameRow: HTMLElement
+  private diffBox: HTMLElement
+  /** the new Survival server's difficulty (its maker's choice, for good) */
+  private newDifficulty: Difficulty = 'normal'
   private mine: HTMLElement
   private status: HTMLElement
   private joinBtn: HTMLButtonElement
@@ -128,8 +148,16 @@ export default class PrivateServerScreen {
     this.codeInput.value = ''
     const who = boxity.getUser()?.username ?? boxity.getGuest()?.username ?? ''
     this.nameInput.value = (who ? `${who}'s Server` : 'My Server').slice(0, MAX_NAME)
+    this.pickDifficulty('normal')
     this.showMade(null)
     void this.refresh()
+  }
+
+  /** Normal / Peaceful for a new Survival server: its button lit, a line on what it means */
+  private pickDifficulty(d: Difficulty) {
+    this.newDifficulty = d
+    this.diffBox.querySelectorAll('.w-diff').forEach(b => b.classList.toggle('selected', b.classList.contains(d)))
+    ;(this.diffBox.querySelector('.worlds-diff-text') as HTMLElement).textContent = DIFFICULTY_SHORT[d]
   }
 
   close() {
@@ -171,13 +199,19 @@ export default class PrivateServerScreen {
     this.mine.innerHTML = this.worlds
       .map(w => {
         const online = w.online ? `<span class="mp-online">${w.online} online</span>` : '<span>nobody online</span>'
+        const level =
+          modeOfWorld(w) !== 'survival'
+            ? ''
+            : difficultyOfListed(w) === 'peaceful'
+              ? '<span class="mp-sep">  ·  </span><span class="mp-tag mp-peaceful">Peaceful</span>'
+              : '<span class="mp-sep">  ·  </span><span class="mp-tag mp-normal">Normal</span>'
         const address = w.invite
           ? `<span class="ps-address">${esc(w.invite)}</span> <button class="mp-copy" data-act="copy" data-id="${esc(w.worldId)}">Copy</button>`
           : `<span class="mp-id">${esc(w.worldId)}</span> <span>(member)</span>`
         return `<div class="mp-row">
           <div class="worlds-text">
             <div class="worlds-name-line">${esc(displayName(w))}</div>
-            <div class="mp-meta">${address}<span class="mp-sep">  ·  </span>${online}</div>
+            <div class="mp-meta">${address}${level}<span class="mp-sep">  ·  </span>${online}</div>
           </div>
           <div class="mp-actions"><button class="button mp-btn" data-act="play" data-id="${esc(w.worldId)}">Play</button></div>
         </div>`
@@ -204,7 +238,8 @@ export default class PrivateServerScreen {
     this.setStatus('Creating your server...')
     const gen = this.generation
     try {
-      const made = await reserveWorld(name, this.gameMode())
+      const mode = this.gameMode()
+      const made = await reserveWorld(name, mode, mode === 'survival' ? this.newDifficulty : 'normal')
       if (gen !== this.generation) return
       this.showMade(made)
       this.setStatus('Your server is ready: share its address, then start it.')
@@ -222,6 +257,8 @@ export default class PrivateServerScreen {
     this.newBox.classList.toggle('hidden', !made)
     this.hostBtn.classList.toggle('hidden', !!made)
     this.nameRow.classList.toggle('hidden', !!made)
+    // only Survival has a difficulty, and only until the server is made
+    this.diffBox.classList.toggle('hidden', !!made || this.gameMode() !== 'survival')
     this.newCode.textContent = made?.invite ?? ''
   }
 

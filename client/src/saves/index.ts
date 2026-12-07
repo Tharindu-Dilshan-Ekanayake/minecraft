@@ -15,6 +15,7 @@
  * - Backups: a world as one file (exportWorld / importWorld), to keep or to move to another device.
  */
 import { VoxelWorld } from '../../../server/src/sim/voxel.ts'
+import { difficultyOf, type Difficulty } from '../../../server/src/sim/difficulty.ts'
 
 export type WorldMeta = {
   id: string
@@ -23,6 +24,8 @@ export type WorldMeta = {
   name: string
   /** the game mode it was made in (worlds from before creative have survival) */
   mode: GameMode
+  /** a Survival world's difficulty, chosen when it was made and never changed (none: Normal) */
+  difficulty?: Difficulty
   seed: number
   created: number
   lastPlayed: number
@@ -37,6 +40,8 @@ export type GameMode = 'survival' | 'creative' | 'oneblock'
 export const modeOf = (w: { mode?: unknown }): GameMode => (w.mode === 'creative' || w.mode === 'oneblock' ? w.mode : 'survival')
 /** a game mode's name on screen */
 export const modeName = (m: GameMode) => (m === 'creative' ? 'Creative' : m === 'oneblock' ? 'One Block' : 'Survival')
+/** a saved world's difficulty (only a Survival world can be Peaceful; anything else is Normal) */
+export const difficultyOfWorld = (w: { mode?: unknown; difficulty?: unknown }): Difficulty => (modeOf(w) === 'survival' ? difficultyOf(w.difficulty) : 'normal')
 
 export type Spot = { x: number; y: number; z: number }
 export type WorldSave = {
@@ -103,6 +108,8 @@ type Backup = {
   v: 1
   name: string
   mode: GameMode
+  /** none in backups made before difficulties: Normal */
+  difficulty?: Difficulty
   seed: number
   created: number
   lastPlayed: number
@@ -120,6 +127,7 @@ export const backupBlob = (meta: WorldMeta, save: WorldSave) => {
     v: 1,
     name: meta.name,
     mode: modeOf(meta),
+    difficulty: difficultyOfWorld(meta),
     seed: meta.seed,
     created: meta.created,
     lastPlayed: meta.lastPlayed,
@@ -341,6 +349,8 @@ export default class Saves {
       owner: scope,
       name: cleanWorldName(String(b.name ?? ''), 'Imported World'),
       mode: modeOf(b),
+      // a backup keeps the difficulty the world was made with
+      difficulty: difficultyOfWorld(b),
       seed: b.save.seed,
       created: num(b.created, now),
       lastPlayed: now,

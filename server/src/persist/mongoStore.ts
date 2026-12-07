@@ -22,7 +22,7 @@ import {
   type WorldRecord,
   type WorldSummary
 } from './types.ts'
-import { worldModeOf } from './types.ts'
+import { worldDifficultyOf, worldModeOf } from './types.ts'
 
 type ChunkDoc = { _id: string; w: string; x: number; z: number; e: Binary }
 type ChestDoc = { _id: string; w: string; k: string; s: unknown[] }
@@ -45,6 +45,7 @@ type WorldDoc = {
   inviteCode?: string
   private?: boolean
   mode?: string
+  difficulty?: string
   version?: 1 | 2
   leaseOwner?: string
   leaseUntil?: number
@@ -61,7 +62,7 @@ const queueEntryOf = (d: QueueDoc): QueueEntry => ({ worldId: d.w, key: d.k, mem
 /** w / k: world id and player key, so a player's worlds can be listed */
 type PlayerDoc = PlayerRecord & { _id: string; w?: string; k?: string }
 
-const SUMMARY_FIELDS = { _id: 1, seed: 1, publicName: 1, creator: 1, inviteCode: 1, private: 1, mode: 1, lastActiveAt: 1, updatedAt: 1, leaseUntil: 1, online: 1, leaves: 1 } as const
+const SUMMARY_FIELDS = { _id: 1, seed: 1, publicName: 1, creator: 1, inviteCode: 1, private: 1, mode: 1, difficulty: 1, lastActiveAt: 1, updatedAt: 1, leaseUntil: 1, online: 1, leaves: 1 } as const
 const summaryOf = (d: WorldDoc, now: number): WorldSummary => ({
   worldId: d._id,
   publicName: d.publicName || d._id,
@@ -70,6 +71,7 @@ const summaryOf = (d: WorldDoc, now: number): WorldSummary => ({
   inviteCode: d.inviteCode ?? '',
   private: !!d.private,
   mode: worldModeOf(d.mode),
+  difficulty: worldDifficultyOf(worldModeOf(d.mode), d.difficulty),
   lastActiveAt: d.lastActiveAt ?? d.updatedAt ?? 0,
   leaves: d.leaves ?? []
 })
@@ -188,6 +190,7 @@ export class MongoStore implements Store {
       inviteCode: d.inviteCode,
       private: !!d.private,
       mode: worldModeOf(d.mode),
+      difficulty: worldDifficultyOf(worldModeOf(d.mode), d.difficulty),
       ...(d.oneblock !== undefined && d.oneblock !== null ? { oneblock: d.oneblock } : {})
     }
     return rec
@@ -213,6 +216,7 @@ export class MongoStore implements Store {
           inviteCode: rec.inviteCode,
           private: !!rec.private,
           mode: worldModeOf(rec.mode),
+          difficulty: worldDifficultyOf(worldModeOf(rec.mode), rec.difficulty),
           ...(rec.oneblock !== undefined ? { oneblock: rec.oneblock } : {})
         }
       }

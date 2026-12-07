@@ -5,6 +5,7 @@
  */
 import { boxity, HOSTING_ID } from '../bloxity'
 import type { GameMode } from '../saves'
+import { difficultyOf, type Difficulty } from '../../../server/src/sim/difficulty.ts'
 
 /**
  * Local dev server (no Boxity hosting id configured): the Colyseus server
@@ -21,9 +22,12 @@ export const localServerUrl = () => {
 export const apiBase = () => (HOSTING_ID ? `https://${HOSTING_ID}.host.bloxity.io` : localServerUrl().replace(/^ws/, 'http'))
 
 /** a world as everyone sees it */
-export type WorldInfo = { worldId: string; publicName: string; online: number; mode?: GameMode }
+export type WorldInfo = { worldId: string; publicName: string; online: number; mode?: GameMode; difficulty?: Difficulty }
 /** a listed world's game mode (servers from before creative send none: survival) */
 export const modeOfWorld = (w: { mode?: string }): GameMode => (w.mode === 'creative' || w.mode === 'oneblock' ? w.mode : 'survival')
+/** a listed world's difficulty (only Survival worlds can be Peaceful; older servers send none: normal) */
+export const difficultyOfListed = (w: { mode?: string; difficulty?: string }): Difficulty =>
+  modeOfWorld(w) === 'survival' ? difficultyOf(w.difficulty) : 'normal'
 /** one of the player's worlds, with what only they see */
 export type MyWorld = WorldInfo & {
   nickname: string
@@ -131,8 +135,11 @@ export const quickPlay = (exclude: string[] = [], mode: GameMode = 'survival') =
 
 /** wait for a seat in a full world (call every few seconds while waiting) */
 /** a new private server, saved now: its address can be shown before it starts (signed in: you are its creator) */
-export const reserveWorld = (publicName: string, mode: GameMode = 'survival') =>
-  call<{ worldId: string; invite: string; publicName: string }>('/api/worlds/reserve', { auth: 'optional', body: { publicName, mode } })
+export const reserveWorld = (publicName: string, mode: GameMode = 'survival', difficulty: Difficulty = 'normal') =>
+  call<{ worldId: string; invite: string; publicName: string }>('/api/worlds/reserve', {
+    auth: 'optional',
+    body: { publicName, mode, ...(mode === 'survival' && difficulty === 'peaceful' ? { difficulty } : {}) }
+  })
 
 export const queueJoin = (worldId: string, invite?: string) => call<QueueStatus>('/api/queue', { auth: true, body: { worldId, ...(invite ? { invite } : {}) } })
 

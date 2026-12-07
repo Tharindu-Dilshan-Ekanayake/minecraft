@@ -8,6 +8,7 @@
 import type { FurnaceData } from '../sim/furnace.ts'
 import type { Waypoint } from '../sim/waypoints.ts'
 import type { SavedMob } from '../sim/mobs.ts'
+import { difficultyOf, type Difficulty } from '../sim/difficulty.ts'
 
 export type WorldRecord = {
   seed: number
@@ -34,6 +35,8 @@ export type WorldRecord = {
   private?: boolean
   /** its game mode, chosen when it was made (missing = survival: every world from before creative) */
   mode?: WorldMode
+  /** a Survival world's difficulty, chosen by its creator when it was made and never changed (missing = normal) */
+  difficulty?: Difficulty
   /** what is written on signs: ["x,y,z", lines] (sim/signs.ts) */
   signs?: [string, string[]][]
   /** One Block worlds: the players' islands (sim/oneblock.ts OneBlock.toJSON) */
@@ -42,6 +45,8 @@ export type WorldRecord = {
 export type WorldMode = 'survival' | 'creative' | 'oneblock'
 /** a stored / sent mode, cleaned (anything else is survival) */
 export const worldModeOf = (m: unknown): WorldMode => (m === 'creative' || m === 'oneblock' ? m : 'survival')
+/** a stored / sent difficulty for a world of this mode (only Survival can be Peaceful) */
+export const worldDifficultyOf = (mode: WorldMode, d: unknown): Difficulty => (mode === 'survival' ? difficultyOf(d) : 'normal')
 
 /** invite secrets: 3 characters without look-alikes (no 0/O, 1/I) */
 export const INVITE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
@@ -61,6 +66,7 @@ export type WorldSummary = {
   /** a private server (see WorldRecord.private) */
   private: boolean
   mode: WorldMode
+  difficulty: Difficulty
   lastActiveAt: number
   /** when players last left (newest last, at most 10): the queue's wait estimate */
   leaves: number[]

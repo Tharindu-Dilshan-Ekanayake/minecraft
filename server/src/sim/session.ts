@@ -308,7 +308,7 @@ export class GameSession {
     }
     this.circuits = new Circuits(this.circuitHost())
     // tamed wolves bite only players open to a hit (not just spawned)
-    this.sim.canBite = id => this.canBeHit(id)
+    this.sim.canBite = id => this.pvpOpen(id)
     this.water = new WaterFlow(this.world, (x, y, z, id) => this.setBlock(x, y, z, id))
     this.furnaces.onLit = (key, lit) => {
       const [x, y, z] = parseEditKey(key)
@@ -332,6 +332,21 @@ export class GameSession {
   signs = new SignStore()
   /** a creative world: broken blocks drop nothing and give no experience (the inventories are `infinite`) */
   creative = false
+  /**
+   * A Peaceful world (its difficulty, chosen when it was made and never changed; set once as it starts,
+   * before anything is loaded): no monsters come (the sim keeps them out), no raids, and players cannot
+   * hurt each other (nor their pets bite). Hunger and healing are the player's own (client Survival).
+   */
+  get peaceful() {
+    return this.sim.peaceful
+  }
+  set peaceful(on: boolean) {
+    this.sim.peaceful = on
+  }
+  /** may this player be hurt by another player (or their pet) now? Never in a Peaceful world */
+  private pvpOpen(playerId: string) {
+    return !this.sim.peaceful && this.canBeHit(playerId)
+  }
   /** planted things ("x,y,z") that may still grow: crops, stems, bushes, saplings, reeds, cacti */
   crops = new Set<string>()
   private cropTimer = 0
@@ -1588,7 +1603,7 @@ export class GameSession {
   attackPlayer(p: SimPlayer, targetId: string, inv: Inventory, crit = false) {
     if (p.dead || p.creative || this.creative || targetId === p.id) return 0
     const target = this.players.find(q => q.id === targetId)
-    if (!target || target.dead || target.hidden || target.creative || !this.canBeHit(targetId)) return 0
+    if (!target || target.dead || target.hidden || target.creative || !this.pvpOpen(targetId)) return 0
     // within reach (eye to eye: the client's reach to the body plus slack for the network)
     if ((target.x - p.x) ** 2 + (target.y - p.y) ** 2 + (target.z - p.z) ** 2 > PVP_REACH * PVP_REACH) return 0
     const id = inv.held?.id ?? null
@@ -1677,7 +1692,7 @@ export class GameSession {
     this.arrowTargets.length = 0
     if (this.creative || shooter.creative) return boxes
     for (const q of this.players) {
-      if (q.id === shooter.id || q.dead || q.hidden || q.creative || !this.canBeHit(q.id)) continue
+      if (q.id === shooter.id || q.dead || q.hidden || q.creative || !this.pvpOpen(q.id)) continue
       boxes.push({ id: -2 - this.arrowTargets.length, x: q.x, y: q.y - EYE_HEIGHT, z: q.z, w: 0.6, h: 1.8 })
       this.arrowTargets.push(q)
     }
@@ -1692,7 +1707,7 @@ export class GameSession {
       this.playerShots.splice(i, 1)
       const q = this.players.find(o => o.id === s.target)
       // it flew for a while: they must still be about where it was aimed, alive and open to a hit
-      if (!q || q.dead || Math.abs(q.x - s.x) > 1.5 || Math.abs(q.z - s.z) > 1.5 || !this.canBeHit(q.id)) continue
+      if (!q || q.dead || Math.abs(q.x - s.x) > 1.5 || Math.abs(q.z - s.z) > 1.5 || !this.pvpOpen(q.id)) continue
       this.defend(q.id, s.damage, s.fromX, s.fromZ, 'arrow')
       if (s.fire) {
         const inv = this.inventories(q.id)
