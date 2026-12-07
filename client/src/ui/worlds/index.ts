@@ -1,5 +1,6 @@
 import type Saves from '../../saves'
-import { cleanWorldName, modeOf, type GameMode, type WorldMeta } from '../../saves'
+import { backupFileName, cleanWorldName, downloadFile, modeName, modeOf, type GameMode, type WorldMeta } from '../../saves'
+import { ONEBLOCK_OPEN } from '../../features'
 
 const MAX_NAME = 32
 
@@ -11,10 +12,11 @@ const playTime = (s: number) => {
 }
 
 /**
- * My World (opened by Single Player on the title): the player's own worlds on this device (per Bloxity account;
- * guests have their own), Survival and Creative together, newest first, each with its picture, last
- * played date, mode and play time; play, create (name, optional seed, the mode), rename or delete (asks
- * first). Everything is on the device (IndexedDB): it all works with no internet.
+ * My World (opened by Single Player on the title): the player's own worlds on this device (per Bloxity account,
+ * with the device's guest worlds too), every mode together, newest first, each with its picture, last
+ * played date, mode and play time; play, create (name, optional seed, the mode), rename, delete (asks
+ * first), back up to a file and import one. Everything is on the device (IndexedDB): it all works with
+ * no internet. Worlds of another account are kept but not shown (a line says how many).
  */
 export default class WorldsScreen {
   /** scope: whose worlds ("user:<id>" / "guest"); who: a name for the subtitle (null = guest) */
@@ -28,6 +30,7 @@ export default class WorldsScreen {
     this.root.innerHTML = `
       <div class="worlds-title">My World</div>
       <div class="worlds-sub">Your worlds are saved on this device</div>
+      <div class="worlds-others hidden"></div>
       <div class="worlds-offline hidden">You are offline. Your worlds still work: play on!</div>
       <div class="worlds-box">
         <div class="worlds-list"></div>
@@ -39,6 +42,7 @@ export default class WorldsScreen {
           <div class="worlds-mode-pick">
             <button class="button w-mode survival" type="button">Survival</button>
             <button class="button w-mode creative" type="button">Creative</button>
+            <button class="button w-mode oneblock" type="button"${ONEBLOCK_OPEN ? '' : ' disabled title="Coming soon"'}>${ONEBLOCK_OPEN ? 'One Block' : 'One Block <small>Soon</small>'}</button>
           </div>
           <div class="worlds-mode"></div>
         </div>
@@ -57,8 +61,11 @@ export default class WorldsScreen {
         <button class="button w-new">Create New World</button>
         <button class="button w-rename">Rename</button>
         <button class="button w-delete">Delete</button>
+        <button class="button w-backup" title="Download the selected world as a file, to keep it safe or play it on another device">Backup</button>
+        <button class="button w-import" title="Add a world from a backup file">Import</button>
         <button class="button w-cancel wide">Cancel</button>
       </div>
+      <input class="worlds-file hidden" type="file" accept=".json,application/json" />
       <div class="worlds-buttons rename hidden">
         <button class="button w-rename-ok">Rename</button>
         <button class="button w-rename-back">Back</button>
@@ -81,7 +88,20 @@ export default class WorldsScreen {
     this.renameBtn = q('.w-rename')
     this.renameInput = q('.worlds-rename-name')
     this.subEl = q('.worlds-sub')
+    this.othersEl = q('.worlds-others')
+    this.hintEl = q('.worlds-hint')
+    this.backupBtn = q('.w-backup')
+    const file = q<HTMLInputElement>('.worlds-file')
 
+    q('.w-backup').addEventListener('click', () => void this.backupSelected())
+    q('.w-import').addEventListener('click', () => {
+      file.value = ''
+      file.click()
+    })
+    file.addEventListener('change', () => {
+      const f = file.files?.[0]
+      if (f) void this.importFile(f)
+    })
     q('.w-play').addEventListener('click', () => this.playSelected())
     q('.w-new').addEventListener('click', () => this.showCreate())
     q('.w-delete').addEventListener('click', () => this.showConfirm())
@@ -98,6 +118,7 @@ export default class WorldsScreen {
     q('.w-rename-back').addEventListener('click', () => this.showList())
     q('.w-mode.survival').addEventListener('click', () => this.pickMode('survival'))
     q('.w-mode.creative').addEventListener('click', () => this.pickMode('creative'))
+    q('.w-mode.oneblock').addEventListener('click', () => this.pickMode('oneblock'))
     // online or not: a note that the worlds here never need the internet
     const net = () => q('.worlds-offline').classList.toggle('hidden', navigator.onLine)
     window.addEventListener('online', net)
@@ -120,6 +141,12 @@ export default class WorldsScreen {
   seedInput: HTMLInputElement
   playBtn: HTMLButtonElement
   deleteBtn: HTMLButtonElement
+  backupBtn: HTMLButtonElement
+  /** "N more worlds here belong to another account" (signed out, or someone else signed in) */
+  othersEl: HTMLElement
+  /** the line under the list: how to play, or what Backup / Import just did */
+  hintEl: HTMLElement
+  private hintTimer: ReturnType<typeof setTimeout> | null = null
   isOpen = false
   worlds: WorldMeta[] = []
   selected = ''
@@ -146,11 +173,43 @@ export default class WorldsScreen {
     this.subEl.textContent = who ? `Your worlds are saved on this device (${who})` : 'Your worlds are saved on this device'
     this.list.textContent = 'Loading...'
     const worlds = await this.saves.list(scope)
+    const others = await this.saves.othersCount(scope)
     // the account may have changed while loading: only the latest answer counts
     if (scope !== this.scope()) return
     this.worlds = worlds
     if (!this.worlds.some(w => w.id === this.selected)) this.selected = this.worlds[0]?.id ?? ''
+    // worlds of another account are kept, not shown: say so (signed out by the portal, they are still here)
+    this.othersEl.classList.toggle('hidden', others === 0)
+    this.othersEl.textContent =
+      others === 0 ? '' : `${others} more world${others === 1 ? '' : 's'} on this device belong${others === 1 ? 's' : ''} to ${who ? 'another' : 'a signed-in'} account: sign in with it to see ${others === 1 ? 'it' : 'them'}`
     this.renderList()
+  }
+
+  /** a short note in the line under the list (Backup / Import), then the usual hint again */
+  private say(text: string, ms = 5000) {
+    this.hintEl.textContent = text
+    this.hintTimer && clearTimeout(this.hintTimer)
+    this.hintTimer = setTimeout(() => (this.hintEl.textContent = 'Select a world and click Play Selected World'), ms)
+  }
+
+  /** the selected world as a file (kept safe off the browser; Import brings it back here or on another device) */
+  private async backupSelected() {
+    const w = this.worlds.find(x => x.id === this.selected)
+    if (!w) return
+    const blob = await this.saves.exportWorld(w.id, this.scope())
+    if (!blob) return this.say(`'${w.name}' could not be read for a backup`)
+    downloadFile(blob, backupFileName(w.name))
+    this.say(`'${w.name}' downloaded as ${backupFileName(w.name)}: keep it safe, Import brings it back`, 7000)
+  }
+
+  /** a backup file as a new world in the list (selected, ready to play) */
+  private async importFile(file: File) {
+    const meta = await this.saves.importWorld(file, this.scope())
+    if (!meta) return this.say(`'${file.name}' is not a MineBuild world backup (or this device would not keep it)`, 7000)
+    await this.refresh()
+    this.selected = meta.id
+    this.renderList()
+    this.say(`'${meta.name}' imported: select it and click Play Selected World`, 7000)
   }
 
   close() {
@@ -192,7 +251,11 @@ export default class WorldsScreen {
     this.newMode = mode
     this.root.querySelectorAll('.w-mode').forEach(b => b.classList.toggle('selected', b.classList.contains(mode)))
     ;(this.root.querySelector('.worlds-mode') as HTMLElement).textContent =
-      mode === 'creative' ? 'Every block, nothing runs out, no damage, and you can fly' : 'Gather, craft and build; keep fed and survive the night'
+      mode === 'creative'
+        ? 'Every block, nothing runs out, no damage, and you can fly'
+        : mode === 'oneblock'
+          ? 'One block in the void: break it, a new one comes. Grow an island, phase by phase'
+          : 'Gather, craft and build; keep fed and survive the night'
   }
 
   private showConfirm() {
@@ -245,6 +308,7 @@ export default class WorldsScreen {
     this.playBtn.disabled = !this.selected
     this.deleteBtn.disabled = !this.selected
     this.renameBtn.disabled = !this.selected
+    this.backupBtn.disabled = !this.selected
     if (!this.worlds.length) {
       const empty = document.createElement('div')
       empty.className = 'worlds-empty'
@@ -266,7 +330,7 @@ export default class WorldsScreen {
       const played = document.createElement('div')
       played.textContent = `Last played: ${new Date(w.lastPlayed).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}`
       const mode = document.createElement('div')
-      mode.textContent = `${modeOf(w) === 'creative' ? 'Creative' : 'Survival'} Mode · Total time: ${playTime(w.playTime)}`
+      mode.textContent = `${modeName(modeOf(w))} Mode · Total time: ${playTime(w.playTime)}`
       text.append(name, played, mode)
       row.append(img, text)
       row.addEventListener('click', () => {

@@ -17,6 +17,7 @@ import Network, { preloadMultiplayer } from './network'
 import { startOnlineCount } from './network/online'
 import FirstPersonHand, { type HandState } from './hand'
 import BlockParticles from './particles'
+import Drips from './world/drips'
 import Beams from './beams'
 import type { EffectName } from './audio/effects'
 import { isCinder } from '../../server/src/sim/cinder.ts'
@@ -165,6 +166,8 @@ control.onPlaced = (x, y, z, id) => particles.settle(x, y, z, id)
 control.onDig = (x, y, z, id, nx, ny, nz) => particles.chips(x, y, z, id, nx, ny, nz)
 // content phase 12: star beacon beams
 const beams = new Beams(scene, terrain)
+// Soaked Moss drips now and then (looks only: off with the particles); a drop that lands near plinks
+const drips = new Drips(terrain, particles, (x, y, z) => audio.playEffectAt('drip', x, y, z, 7))
 world.onHitMob = (x, y, z, crit) => crit && particles.sparks(x, y, z)
 // creatures: hearts when in love, their sounds near the player
 world.renderer.onHearts = (x, y, z) => particles.hearts(x, y, z)
@@ -199,7 +202,16 @@ const SPELLS: Record<string, [string, number, boolean, EffectName | null]> = {
   roar_wyrm: ['#a060ff', 0, false, 'roar'],
   roar_revenant: ['#ff7a30', 12, true, 'roar'],
   // a monster gone in a puff where a player (re)spawns (its sound below: once for the lot)
-  poof: ['#d4d4d4', 12, true, null]
+  poof: ['#d4d4d4', 12, true, null],
+  // Thirsty Moss drinking (its drops below); Soaked Moss squeezed into a bucket (a spray, below), drying on heat
+  soak: ['#5290ea', 0, false, 'slurp'],
+  squeeze: ['#5290ea', 0, false, 'squeeze'],
+  steam: ['#e6ecf0', 16, false, 'steam'],
+  // One Block: the island's next block (a puff of light), a chest (gold), a rare block (glitter), a new phase
+  isle_pop: ['#efe6ff', 8, false, 'isle_pop'],
+  isle_chest: ['#ffd84a', 18, true, 'isle_chest'],
+  isle_lucky: ['#7fffd4', 24, true, 'isle_lucky'],
+  isle_phase: ['#ffffff', 30, true, 'isle_phase']
 }
 let poofAt = 0
 world.onSpell = (kind, x, y, z) => {
@@ -211,6 +223,8 @@ world.onSpell = (kind, x, y, z) => {
     poofAt = performance.now()
     audio.playEffect('fizz')
   }
+  if (kind === 'soak') particles.drink(x, y, z)
+  if (kind === 'squeeze') particles.splash(x, y + 0.2, z, '#5290ea', false)
   const s = SPELLS[kind]
   if (!s) return
   if (s[1]) particles.motes(x, y, z, s[0], s[1], s[2])
@@ -321,7 +335,18 @@ ui.snapshot = () => {
   // (no hand in the world list's picture)
   const handShown = hand.anchor.visible
   hand.anchor.visible = false
+  // the picture is no frame on screen: renderer.info keeps the last frame's own counts (read between
+  // frames by the Options' readout and the perf test, which saw the frame and the picture added up)
+  const info = renderer.info.render
+  const calls = info.calls
+  const triangles = info.triangles
+  const points = info.points
+  const lines = info.lines
   renderer.render(scene, camera)
+  info.calls = calls
+  info.triangles = triangles
+  info.points = points
+  info.lines = lines
   hand.anchor.visible = handShown
   const src = renderer.domElement
   const g = thumb.getContext('2d')!
@@ -436,6 +461,7 @@ let lastTick = 0
   ui.update()
 
   particles.update(delta)
+  drips.update(delta, camera.position.x, camera.position.y, camera.position.z, ui.playing && terrain.active && !titleWorld?.active)
   beams.update(delta, camera.position.x, camera.position.z)
   audio.setPlaying(ui.playing && !control.survival.dead)
   if ((placeTimer -= delta) <= 0) {

@@ -21,6 +21,7 @@ export type Action =
   | 'minimap'
   | 'fullscreen'
   | 'swapHands'
+  | 'isleHome'
   | 'hotbar1'
   | 'hotbar2'
   | 'hotbar3'
@@ -50,6 +51,7 @@ export const ACTIONS: ActionInfo[] = [
   { id: 'minimap', name: 'Minimap On / Off', group: 'Game', def: 'KeyN' },
   { id: 'fullscreen', name: 'Full Screen', group: 'Game', def: 'KeyF' },
   { id: 'swapHands', name: 'Swap Hands', group: 'Game', def: 'KeyX' },
+  { id: 'isleHome', name: 'Home (One Block)', group: 'Game', def: 'KeyH' },
   ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => ({ id: `hotbar${n}` as Action, name: `Hotbar Slot ${n}`, group: 'Hotbar' as const, def: `Digit${n}` }))
 ]
 

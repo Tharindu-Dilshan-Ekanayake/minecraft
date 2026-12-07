@@ -26,6 +26,8 @@ const DRAG = 0.67
 const SPARK = new THREE.Color(1.6, 1.25, 0.45)
 const SPARK_HOT = new THREE.Color(1.8, 1.7, 1.2)
 const HEART = new THREE.Color(1.4, 0.15, 0.25)
+/** Thirsty Moss drinking: drops of water */
+const DROP = new THREE.Color(0.32, 0.56, 0.92)
 const HEART_PINK = new THREE.Color(1.6, 0.5, 0.7)
 
 export default class BlockParticles {
@@ -221,6 +223,62 @@ if (vTex.z > 0.5) {
       this.size[i] = burst ? 0.11 : 0.08 + Math.random() * 0.04
       this.mesh.setColorAt(i, this.splashColor)
       this.grav[i] = burst ? 1 : -0.03
+    }
+    this.alive = MAX
+    if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true
+  }
+
+  /** sparks, hearts, splashes, motes and drops are on (MEDIUM / HIGH, particles not off) */
+  get motesOn() {
+    return this.perBreak() > 0
+  }
+
+  /** Soaked Moss drips (world/drips.ts): one drop falling from (x, y, z), gone after `life` seconds (none on LOW) */
+  drip(x: number, y: number, z: number, life: number) {
+    if (this.perBreak() <= 0) return
+    const i = this.slot()
+    this.pos[i * 3] = x
+    this.pos[i * 3 + 1] = y
+    this.pos[i * 3 + 2] = z
+    this.vel[i * 3] = 0
+    this.vel[i * 3 + 1] = -0.4
+    this.vel[i * 3 + 2] = 0
+    this.life[i] = life
+    this.size[i] = 0.07
+    this.mesh.setColorAt(i, DROP)
+    this.grav[i] = 1
+    this.alive = MAX
+    if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true
+  }
+
+  /**
+   * Thirsty Moss drinks: drops of water drawn in from all round to the block centred at (x, y, z), there
+   * in about a third of a second (none on LOW)
+   */
+  drink(x: number, y: number, z: number) {
+    if (this.perBreak() <= 0) return
+    const n = Math.min(18, this.perBreak() + 8)
+    for (let k = 0; k < n; k++) {
+      const i = this.slot()
+      // spread evenly over a ball round it (a spiral), 1.4 to 2 blocks out
+      const u = 1 - (2 * (k + 0.5)) / n
+      const ring = Math.sqrt(1 - u * u)
+      const a = k * 2.39996
+      const far = 1.4 + Math.random() * 0.6
+      const ox = Math.cos(a) * ring * far
+      const oy = u * far
+      const oz = Math.sin(a) * ring * far
+      this.pos[i * 3] = x + ox
+      this.pos[i * 3 + 1] = y + oy
+      this.pos[i * 3 + 2] = z + oz
+      const t = 0.3 + Math.random() * 0.12
+      this.vel[i * 3] = -ox / t
+      this.vel[i * 3 + 1] = -oy / t
+      this.vel[i * 3 + 2] = -oz / t
+      this.life[i] = t
+      this.size[i] = 0.08 + Math.random() * 0.05
+      this.mesh.setColorAt(i, DROP)
+      this.grav[i] = 0
     }
     this.alive = MAX
     if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true

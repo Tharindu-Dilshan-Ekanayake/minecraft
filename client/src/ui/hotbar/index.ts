@@ -10,7 +10,13 @@ import { tips, type TipLine } from '../tooltip'
 
 type SlotStack = { id: string; count: number; damage?: number; ench?: Record<string, number>; name?: string; trim?: string }
 
-/** what a slot's tooltip says: name, enchantments (curses last, in red), uses left */
+/** a line on what an item does, for the few that need saying */
+const ABOUT: Record<string, string> = {
+  thirsty_moss: 'Put it by water you poured: it drinks it up (not the sea)',
+  soaked_moss: 'Squeeze it into a bucket, or dry it by a fire or in a furnace'
+}
+
+/** what a slot's tooltip says: name, enchantments (curses last, in red), uses left, what it does */
 export const tipFor = (stack: SlotStack, itemName: string): TipLine[] => {
   const lines: TipLine[] = [stack.name ? { text: stack.name, kind: 'custom' } : { text: itemName, kind: 'name' }]
   if (stack.ench) {
@@ -24,6 +30,8 @@ export const tipFor = (stack: SlotStack, itemName: string): TipLine[] => {
   }
   const dur = durabilityOf(stack.id)
   if (dur > 0) lines.push({ text: `Uses left: ${dur - (stack.damage ?? 0)} / ${dur}`, kind: 'info' })
+  const about = ABOUT[stack.id]
+  if (about) lines.push({ text: about, kind: 'info' })
   return lines
 }
 

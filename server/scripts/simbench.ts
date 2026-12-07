@@ -8,15 +8,15 @@ import { GameSession } from '../src/sim/session.ts'
 import { VoxelWorld } from '../src/sim/voxel.ts'
 import { B, TOGGLE } from '../src/sim/blocks.ts'
 import type { SimPlayer } from '../src/sim/mobs.ts'
-import { villageInCell } from '../src/sim/worldgen.ts'
+import { GEN_VOID, villageInCell } from '../src/sim/worldgen.ts'
 import { DRIFT_X0, DRIFT_Z0, DRIFT_TOP } from '../src/sim/drift.ts'
 
 const DT = 0.05
 type Row = { name: string; avg: number; p95: number; max: number; ok: boolean; note: string }
 const rows: Row[] = []
 
-const world = (seed: number) => {
-  const w = new VoxelWorld(seed, { generate: true, gen: { version: 4 } })
+const world = (seed: number, version = 4) => {
+  const w = new VoxelWorld(seed, { generate: true, gen: { version } })
   const invs = new Map<string, Inventory>()
   const s = new GameSession(w as never, { onBlock() {}, onHurt() {}, onPickup() {}, onExplosion() {}, onArrow() {}, onFurnace() {} }, id => {
     let inv = invs.get(id)
@@ -135,6 +135,37 @@ const put = (s: GameSession, x: number, y: number, z: number, id: number) => (s 
     put(s, x, y, z + 1, B.spark_wire_0)
   }
   measure('200 torch clocks', s, [p], 20)
+}
+
+// 7. One Block: 25 players, each on their own island (a 7 x 7 platform), each breaking their block about
+// 3 times a second (the server's break messages, timed too); every island reaches Underground in the run
+// (25 waves at once), at night
+{
+  const { w, s } = world(0.42, GEN_VOID)
+  const invs = new Map<string, Inventory>()
+  const ps: SimPlayer[] = []
+  for (let i = 0; i < 25; i++) {
+    const isle = s.ensureIsland(`k${i}`)!
+    for (let dx = -3; dx <= 3; dx++) for (let dz = -3; dz <= 3; dz++) if (dx || dz) put(s, isle.x + dx, isle.y, isle.z + dz, B.stone)
+    isle.stage = 1
+    isle.inStage = 112
+    ps.push({ id: `p${i}`, key: `k${i}`, x: isle.x + 0.5, y: isle.y + 2.62, z: isle.z + 0.5, dead: false })
+    invs.set(`p${i}`, new Inventory())
+  }
+  s.time = 1200 * 2 + 700
+  let breaks = 0
+  let worst = 0
+  measure('One Block: 25 islands, 3 breaks/s each, waves', s, ps, 20, i => {
+    if (i % 7) return
+    const t0 = performance.now()
+    for (const p of ps) {
+      const isle = s.oneBlock!.islands.get(p.key!)!
+      s.breakBlock(p, isle.x, isle.y, isle.z, invs.get(p.id)!)
+      breaks++
+    }
+    worst = Math.max(worst, performance.now() - t0)
+  }, () => `${breaks} breaks, worst 25 in ${worst.toFixed(1)} ms, stage ${s.oneBlock!.islands.get('k0')!.stage}`)
+  void w
 }
 
 const pad = (v: string, n: number) => v.padEnd(n)

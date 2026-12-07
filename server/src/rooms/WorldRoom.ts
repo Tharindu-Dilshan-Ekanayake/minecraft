@@ -8,7 +8,7 @@ import {
 import { sanitizeEquipped, sanitizeProportions } from '../bloxity/equipped.ts'
 import { VoxelWorld, chunkKey, chunkOf, packChunkSet } from '../sim/voxel.ts'
 import { GameSession } from '../sim/session.ts'
-import { GEN_LATEST, findWorldSpawn, spawnSpot } from '../sim/worldgen.ts'
+import { GEN_LATEST, GEN_VOID, findWorldSpawn, spawnSpot } from '../sim/worldgen.ts'
 import Inventory, { applyInvOp, type InvOp } from '../sim/inventory.ts'
 import { ACT_MASK, CHUNK, EYE_HEIGHT, HEIGHT } from '../sim/constants.ts'
 import { mobFlags, mobVariant, type SimPlayer } from '../sim/mobs.ts'
@@ -107,7 +107,7 @@ export type JoinOptions = {
   publicName?: string
   /** a new world is a private server (with createWorld) */
   privateWorld?: boolean
-  /** a new world's game mode (with createWorld): 'creative', else survival */
+  /** a new world's game mode (with createWorld): 'creative', 'oneblock', else survival */
   mode?: string
   /** secret part of the creator's invite code ("W05-7KQ" -> "7KQ"); a wrong one is refused, a right one makes a member */
   invite?: string
@@ -254,6 +254,23 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
   private get creative() {
     return this.meta.mode === 'creative'
   }
+  /** a One Block world (a void, every player on an island of their own: sim/oneblock.ts) */
+  private get oneBlockWorld() {
+    return this.state.gen === GEN_VOID
+  }
+  /** whose island a player plays: their account key (a guest's is let go when they leave) */
+  private isleOwner(sessionId: string) {
+    return this.players.get(sessionId)?.key ?? `guest:${sessionId}`
+  }
+  /** One Block: when each player last asked for Repair / a fetch back (a few a second at most) */
+  private isleAt = new Map<string, number>()
+  private isleAsk(client: Client) {
+    const now = Date.now()
+    if (now - (this.isleAt.get(client.sessionId) ?? 0) < 400 || !this.oneBlockWorld) return false
+    this.isleAt.set(client.sessionId, now)
+    this.active(client)
+    return true
+  }
   /** the session that made this world (its first join): it is let into its own private server and told the address */
   private creatorSession = ''
   /** this room made the world: its first player with an account becomes the creator */
@@ -396,6 +413,8 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
    * another. The browser then puts the player on the real ground there (control: settle).
    */
   private pickSpawn(selfId: string) {
+    // One Block: on their own island
+    if (this.oneBlockWorld) return this.session.isleSpot(this.isleOwner(selfId)) ?? this.spawn
     const others: { x: number; z: number }[] = []
     this.state.players.forEach((q, id) => {
       if (id !== selfId && !q.dead) others.push({ x: q.x, z: q.z })
@@ -436,6 +455,15 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
         return
       }
       this.broadcast('chat', { from: client.sessionId, name: p.displayName || p.username || 'Player', text } satisfies ChatLine)
+    },
+
+    // One Block: the panel's Repair (the island's block back if it is gone)
+    isle_repair: (client: Client) => {
+      if (this.isleAsk(client)) this.session.repairIsland(this.isleOwner(client.sessionId))
+    },
+    // One Block: the player fell into the void and was fetched back home (counted on their island)
+    isle_recover: (client: Client) => {
+      if (this.isleAsk(client)) this.session.recoverIsland(this.isleOwner(client.sessionId))
     },
 
     // writing on a sign within reach (a few times a second at most)
@@ -482,6 +510,7 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
         publicName: this.meta.publicName ?? this.worldId,
         maxOnline: MAX_ONLINE,
         private: !!this.meta.private,
+        ...(this.oneBlockWorld ? { isle: this.session.islandView(this.isleOwner(client.sessionId)) } : {}),
         // the creator shares this address (W05-7KQ); nobody else is sent it
         ...(this.meta.inviteCode && ((pd.key && pd.key === this.meta.creator) || client.sessionId === this.creatorSession)
           ? { invite: `${this.worldId}-${this.meta.inviteCode}` }
@@ -863,6 +892,7 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
     let furnaces: [string, FurnaceData][] = []
     let signs: unknown = null
     let savedMobs: unknown = null
+    let savedIsles: unknown = null
     const wanted = typeof options.worldId === 'string' && WORLD_ID_RE.test(options.worldId) ? options.worldId : null
     if (typeof options.worldId === 'string' && !wanted) throw new WorldUnavailable('no such world')
 
@@ -908,6 +938,7 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
         furnaces = rec.furnaces
         signs = rec.signs ?? null
         savedMobs = rec.mobs ?? null
+        savedIsles = rec.oneblock ?? null
         chunks = await this.store.loadChunks(id)
         chests = await this.store.loadChests(id)
         this.meta = { publicName: rec.publicName || id, creator: rec.creator ?? null, createdAt: rec.createdAt ?? rec.updatedAt, lastActiveAt: rec.lastActiveAt ?? rec.updatedAt, inviteCode: rec.inviteCode, private: !!rec.private, mode: worldModeOf(rec.mode) }
@@ -923,6 +954,8 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
         // a world made with Create World gets its first player as creator; the default world is the server's
         this.creating = !!options.createWorld
         this.worldDirty = true
+        // One Block: the void (every player's island is made as they come)
+        if (this.meta.mode === 'oneblock') gen = GEN_VOID
       }
     } catch (e) {
       if (e instanceof WorldUnavailable) throw e
@@ -934,7 +967,7 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
 
     this.state.seed = seed
     this.state.gen = gen
-    this.state.mode = this.creative ? 1 : 0
+    this.state.mode = this.creative ? 1 : gen === GEN_VOID ? 2 : 0
     this.world = new VoxelWorld(seed, { generate: true, maxChunks: 1024, gen: { version: gen } })
     for (const c of chunks) this.world.setChunkEdits(c.cx, c.cz, c.packed)
     // edits reach players as 'block' messages (session onBlock) and as chunk replies, not as room state
@@ -998,6 +1031,11 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
         // a raid's horn and its end are heard across the village
         onSpell: (k, x, y, z) => this.sendNear('spell', { k, x, y, z }, x, z, k === 'horn' || k === 'victory' ? ARROW_RANGE + 32 : ARROW_RANGE),
         onThrow: (fx, fy, fz, tx, ty, tz, t, color) => this.sendNear('splash', { fx, fy, fz, tx, ty, tz, t, color }, fx, fz, ARROW_RANGE),
+        // One Block: an island changed: its player's panel (every tab of theirs) is told
+        onIsland: (owner, view, news) => {
+          this.worldDirty = true
+          for (const c of this.clients) if (this.isleOwner(c.sessionId) === owner) c.send('isle', { v: view, n: news })
+        },
         onInstant: (playerId, effect, amount) => this.clients.find(c => c.sessionId === playerId)?.send('instant', { effect, amount }),
         onEffects: playerId => {
           const pd = this.players.get(playerId)
@@ -1035,6 +1073,8 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
     this.session.loadCrops(this.world.chunkEdits)
     // fed, bred and tamed animals come back where they were
     if (savedMobs) this.session.sim.load(savedMobs)
+    // One Block: the players' islands (their blocks are edits, loaded above)
+    if (gen === GEN_VOID) this.session.loadOneBlock(savedIsles)
     if (furnaces.length) {
       this.session.furnaces.load(furnaces)
       for (const [key, data] of this.session.furnaces.furnaces) this.mirrorFurnace(key, data)
@@ -1113,6 +1153,7 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
           furnaces: this.session.furnaces.toJSON(),
           signs: this.session.signs.toJSON(),
           mobs: this.session.sim.toJSON(),
+          ...(this.session.oneBlock ? { oneblock: this.session.oneBlockJSON() } : {}),
           updatedAt: Date.now(),
           version: 2,
           ...this.meta,
@@ -1569,6 +1610,14 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
       void this.saveWorld()
     }
 
+    // One Block: the player's own island (its first block put down the first time), where they start
+    if (this.oneBlockWorld) {
+      if (!this.session.ensureIsland(this.isleOwner(client.sessionId))) {
+        this.players.delete(client.sessionId)
+        throw new Error(`world ${this.worldId} is full`)
+      }
+      pd.spawn = this.pickSpawn(client.sessionId)
+    }
     const p = new PlayerState()
     let pos = livePos ?? (rec?.pos && rec.pos.y > 0 && rec.pos.y < HEIGHT ? { x: rec.pos.x, y: rec.pos.y + EYE_HEIGHT, z: rec.pos.z } : null)
     // first time here (either mode): a spot of their own, away from the players already in
@@ -1615,6 +1664,9 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
       this.session.spill(sp, pd.inv.closeScreens())
       await this.savePlayer(client.sessionId, pd)
     }
+    // One Block: a guest's island is let go (nothing of a guest's is kept)
+    if (this.oneBlockWorld && pd && !pd.key) this.session.oneBlock?.forget(`guest:${client.sessionId}`)
+    this.isleAt.delete(client.sessionId)
     this.players.delete(client.sessionId)
     this.state.players.delete(client.sessionId)
     this.session.forget(client.sessionId)

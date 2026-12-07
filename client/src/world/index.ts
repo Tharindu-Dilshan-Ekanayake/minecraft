@@ -25,6 +25,8 @@ import { XP_ORB } from '../../../server/src/sim/xp.ts'
 import { ITEM_REGISTRY } from '../../../server/src/sim/content/index.ts'
 import { alembicAccepts, isAlembic } from '../../../server/src/sim/brewing.ts'
 import { VoxelWorld, editKey } from '../../../server/src/sim/voxel.ts'
+import { GEN_VOID } from '../../../server/src/sim/worldgen.ts'
+import { isIsleCell, isleStand, type IslandView, type IsleNews } from '../../../server/src/sim/oneblock.ts'
 import LocalEffects from '../effects'
 import SignText from '../voxel/signText'
 import { packSign, unpackSign } from '../../../server/src/sim/signs.ts'
@@ -50,7 +52,7 @@ export type FurnaceView = {
   cook: number
 }
 
-export type SaveData = { time: number; furnaces: unknown; chests?: unknown; mobs?: unknown; signs?: unknown }
+export type SaveData = { time: number; furnaces: unknown; chests?: unknown; mobs?: unknown; signs?: unknown; oneblock?: unknown }
 export type FurnaceOp = 'click' | 'right' | 'insert' | 'take'
 
 export default class GameWorld {
@@ -88,6 +90,7 @@ export default class GameWorld {
     network.onInstant = (effect, amount) => this.effects.instant(effect, amount)
     network.onTrades = view => this.onTrades?.(view)
     network.onSpell = (k, x, y, z) => this.onSpell?.(k, x, y, z)
+    network.onIsland = (view, news) => this.isleUpdate(view, news)
     network.onRaid = info => this.onRaid?.(info)
     network.onRide = mobId => this.ride(mobId)
     network.onBoss = info => this.onBoss?.(info)
@@ -403,6 +406,7 @@ export default class GameWorld {
         onSpell: (k, x, y, z) => this.onSpell?.(k, x, y, z),
         onThrow: (fx, fy, fz, tx, ty, tz, t, color) => this.renderer.potion(fx, fy, fz, tx, ty, tz, t, color),
         onRide: (_p, mobId) => this.ride(mobId),
+        onIsland: (_o, view, news) => this.isleUpdate(view, news),
         onOpenCart: (_p, key, size) => {
           const view = this.session?.openChest(this.localPlayer, key)
           if (!view) return
@@ -424,8 +428,46 @@ export default class GameWorld {
     this.session.signs.onChange = (key, lines) => this.signs.set(key, lines)
     // crops planted in this world keep growing
     this.session.loadCrops(this.terrain.world.chunkEdits)
+    // One Block: the island (made, with its first block, in a new world)
+    if (saved?.oneblock) this.session.loadOneBlock(saved.oneblock)
+    if (this.terrain.genVersion === GEN_VOID) {
+      this.session.ensureIsland('')
+      this.isleUpdate(this.session.islandView(''), null)
+    }
     this.accumulator = 0
     this.paused = false
+  }
+
+  // ------------------------------------------------------------ One Block
+
+  /** One Block: this player's island as last told (null: not a One Block world) */
+  island: IslandView | null = null
+  /** the island changed (news: what happened; both null: the world stopped) */
+  onIsland?: (view: IslandView | null, news: IsleNews) => void
+  isleUpdate(view: IslandView | null, news: IsleNews) {
+    this.island = view
+    this.onIsland?.(view, news)
+  }
+
+  /** the panel's Repair: the island's block back if it is gone */
+  isleRepair() {
+    const room = this.network.room
+    if (room) room.send('isle_repair', {})
+    else this.session?.repairIsland('')
+  }
+
+  /** the player was fetched back from the void (counted on the island) */
+  isleRecovered() {
+    const room = this.network.room
+    if (room) room.send('isle_recover', {})
+    else this.session?.recoverIsland('')
+  }
+
+  /** where to stand on the island (feet; null: no island) */
+  isleHome() {
+    const i = this.island
+    if (!i) return null
+    return isleStand((x, y, z) => SOLID[this.terrain.getBlock(x, y, z)] === 1, i)
   }
 
   /**
@@ -462,6 +504,7 @@ export default class GameWorld {
 
   stop() {
     if (this.creative) this.setCreative(false)
+    if (this.island) this.isleUpdate(null, null)
     this.signs.clear()
     this.session = null
     this.chest = null
@@ -479,7 +522,8 @@ export default class GameWorld {
       furnaces: this.session?.furnaces.toJSON() ?? [],
       chests: this.session?.chests.toJSON() ?? [],
       mobs: this.session?.sim.toJSON() ?? [],
-      signs: this.session?.signs.toJSON() ?? []
+      signs: this.session?.signs.toJSON() ?? [],
+      oneblock: this.session?.oneBlockJSON() ?? undefined
     }
   }
 
@@ -762,8 +806,9 @@ export default class GameWorld {
 
   breakBlock(x: number, y: number, z: number, id: number) {
     if (this.online) {
-      // apply at once; the server echoes the final block (or corrects us)
-      this.terrain.setBlock(x, y, z, removalResult(this.terrain, x, y, z))
+      // apply at once; the server echoes the final block (or corrects us). One Block: an island's
+      // block is never shown as air (the next one comes from the server; the player stands on it)
+      if (this.terrain.genVersion !== GEN_VOID || !isIsleCell(x, y, z)) this.terrain.setBlock(x, y, z, removalResult(this.terrain, x, y, z))
       this.predict(inv => wearForBreak(inv, id), seq => this.network.sendBreak(seq, x, y, z))
       return
     }

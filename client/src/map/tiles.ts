@@ -15,6 +15,7 @@
 import { BLOCK_DEFS, BLOCK_LIMIT, B, FACE_TILES, LIQUID, TINT, TINT_WATER } from '../../../server/src/sim/blocks.ts'
 import { CHUNK, SEA_LEVEL } from '../../../server/src/sim/constants.ts'
 import { chunkKey } from '../../../server/src/sim/voxel.ts'
+import { GEN_VOID } from '../../../server/src/sim/worldgen.ts'
 import { atlasCanvas, atlasReady, TINTS } from '../voxel/atlas'
 import { ATLAS_TILES } from '../voxel/mesher'
 import type VoxelTerrain from '../voxel'
@@ -107,7 +108,8 @@ export default class MapTiles {
   }
 
   wantPreview(x0: number, z0: number, x1: number, z1: number, fine: boolean) {
-    if (!this.ready) return
+    // (One Block's void has no land to foresee: the map shows what is built)
+    if (!this.ready || this.terrain.genVersion === GEN_VOID) return
     const world = `${this.terrain.seed}:${this.terrain.genVersion}`
     if (world !== this.previewWorld) {
       this.previewWorld = world

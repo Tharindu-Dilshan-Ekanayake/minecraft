@@ -11,7 +11,7 @@
  */
 import { B, SOLID } from './blocks.ts'
 import { CHUNK, HEIGHT } from './constants.ts'
-import { generateChunk, type GenOptions } from './worldgen.ts'
+import { GEN_VOID, generateChunk, type GenOptions } from './worldgen.ts'
 
 export const CHUNK_VOLUME = CHUNK * CHUNK * HEIGHT
 
@@ -76,7 +76,14 @@ export class VoxelWorld {
     this.generate = !!opts.generate
     this.gen = opts.gen ?? {}
     this.maxChunks = opts.maxChunks ?? 1024
+    this.voidWorld = this.gen.version === GEN_VOID
+    this.below = this.voidWorld ? B.air : B.bedrock
   }
+
+  /** a One Block world (worldgen GEN_VOID): nothing under y = 0, things fall through */
+  readonly voidWorld: boolean
+  /** what is under y = 0: bedrock, or air in a void world */
+  private readonly below: number
 
   seed: number
   generate: boolean
@@ -174,9 +181,9 @@ export class VoxelWorld {
     for (const [i, id] of list) data[i] = id
   }
 
-  /** Block id at a world position. y < 0 is bedrock, above the world is air. */
+  /** Block id at a world position. y < 0 is bedrock (air in a void world), above the world is air. */
   getBlock(x: number, y: number, z: number): number {
-    if (y < 0) return B.bedrock
+    if (y < 0) return this.below
     if (y >= HEIGHT) return B.air
     const cx = Math.floor(x / CHUNK)
     const cz = Math.floor(z / CHUNK)
@@ -350,11 +357,14 @@ export class VoxelWorld {
     return hm[(z - cz * CHUNK) * CHUNK + (x - cx * CHUNK)] - 1
   }
 
-  /** Highest solid block at or below fromY (-1 if none). */
+  /**
+   * Highest solid block at or below fromY (-1 if none; in a void world -100: nothing to land on, so
+   * creatures and items fall away and are gone below y = -20, and walkers never step off an edge).
+   */
   groundY(x: number, z: number, fromY: number) {
     let y = Math.min(Math.floor(fromY), HEIGHT - 1)
     for (; y >= 0; y--) if (this.isSolid(x, y, z)) return y
-    return -1
+    return this.voidWorld ? -100 : -1
   }
 
   /** Open sky above this cell (nothing solid higher up in the column). */

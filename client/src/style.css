@@ -3330,3 +3330,243 @@ body.inv-creative .bag { visibility: hidden; }
   .sign-line { height: 24px; font-size: 1rem; }
   .sign-panel { gap: 6px; }
 }
+
+/* ---- One Block (ui/oneblock): the island's panel top left, the phase banner ---- */
+.ob-panel {
+  --ob-c: #c9a0ff;
+  position: fixed;
+  top: calc(8px + env(safe-area-inset-top, 0px));
+  left: calc(8px + env(safe-area-inset-left, 0px));
+  z-index: 2;
+  width: 214px;
+  box-sizing: border-box;
+  padding: 6px 9px 7px;
+  font-family: 'Pixelify Sans', Avenir, Helvetica, Arial, sans-serif;
+  font-size: 0.8rem;
+  color: #eee;
+  text-shadow: 1px 1px 0 #000;
+  background: linear-gradient(rgba(16, 12, 26, 0.72), rgba(10, 8, 16, 0.62));
+  border: 2px solid rgba(255, 255, 255, 0.18);
+  border-left: 3px solid var(--ob-c);
+  box-shadow: 0 0 0 2px #0b0b0b;
+  box-shadow: 0 0 0 2px #0b0b0b, 0 0 14px color-mix(in srgb, var(--ob-c) 30%, transparent);
+  user-select: none;
+  transition: border-color 0.6s, box-shadow 0.6s;
+}
+body:has(.fps:not(.hidden)) .ob-panel { top: calc(44px + env(safe-area-inset-top, 0px)); }
+.ob-panel.hidden { display: none; }
+.ob-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-shadow: inherit;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+.ob-cube {
+  width: 18px;
+  height: 18px;
+  background: center / contain no-repeat;
+  image-rendering: pixelated;
+  filter: drop-shadow(0 0 4px var(--ob-c));
+}
+.ob-cube.hop { animation: ob-hop 0.32s ease-out; }
+@keyframes ob-hop {
+  40% { transform: translateY(-4px) scale(1.15); }
+}
+.ob-title { font-size: 1rem; letter-spacing: 1.5px; text-transform: uppercase; color: #ffe27a; }
+.ob-cycle { font-size: 0.68rem; padding: 0 4px; color: #1a1200; text-shadow: none; background: #ffd84a; border-radius: 2px; }
+.ob-cycle:empty { display: none; }
+.ob-fold { margin-left: auto; font-size: 0.8rem; opacity: 0.7; transition: transform 0.15s; }
+.ob-sub { margin-top: 1px; font-size: 0.68rem; opacity: 0.6; letter-spacing: 0.5px; }
+.ob-phase { display: flex; align-items: center; gap: 5px; margin: 4px 0 3px; font-size: 0.86rem; color: #fff; }
+.ob-dot { flex: none; width: 8px; height: 8px; background: var(--ob-c); box-shadow: 0 0 6px var(--ob-c); }
+.ob-bar {
+  position: relative;
+  height: 13px;
+  background: rgba(0, 0, 0, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  overflow: hidden;
+}
+.ob-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 0;
+  background: var(--ob-c);
+  background:
+    repeating-linear-gradient(-45deg, rgba(255, 255, 255, 0.16) 0 4px, transparent 4px 8px),
+    linear-gradient(color-mix(in srgb, var(--ob-c) 85%, #fff), var(--ob-c));
+  transition: width 0.25s ease-out;
+}
+.ob-panel.boss .ob-fill { animation: ob-boss 1.1s ease-in-out infinite; }
+@keyframes ob-boss { 50% { filter: brightness(1.45); } }
+.ob-count { position: relative; display: block; text-align: center; font-size: 0.68rem; line-height: 13px; }
+.ob-stats { display: grid; grid-template-columns: auto 1fr; gap: 1px 8px; margin: 6px 0 5px; }
+.ob-stats dt { opacity: 0.68; }
+.ob-stats dd { margin: 0; text-align: right; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ob-stats dd.ob-next { white-space: normal; }
+.ob-last { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
+.ob-last-icon { flex: none; width: 13px; height: 13px; background: center / contain no-repeat; image-rendering: pixelated; }
+.ob-last-name { overflow: hidden; text-overflow: ellipsis; }
+.ob-last.lucky { color: #7fffd4; animation: ob-glow 0.6s ease-in-out 4; }
+.ob-last.chest { color: #ffd84a; animation: ob-glow 0.6s ease-in-out 4; }
+@keyframes ob-glow { 50% { text-shadow: 0 0 6px currentColor, 1px 1px 0 #000; } }
+.ob-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.ob-btn {
+  padding: 3px 0;
+  font: inherit;
+  font-size: 0.8rem;
+  color: #fff;
+  text-shadow: 1px 1px 0 #000;
+  background: linear-gradient(#5a5a66, #3c3c46);
+  border: 2px solid;
+  border-color: #8a8a96 #22222a #22222a #8a8a96;
+  cursor: pointer;
+}
+.ob-btn:hover { filter: brightness(1.18); }
+.ob-btn:active { transform: translateY(1px); }
+.ob-home { background: linear-gradient(color-mix(in srgb, var(--ob-c) 55%, #333), color-mix(in srgb, var(--ob-c) 30%, #1a1a1a)); }
+.ob-foot { margin-top: 5px; text-align: center; font-size: 0.64rem; letter-spacing: 1px; text-transform: uppercase; opacity: 0.5; }
+/* folded: the title and the bar */
+.ob-panel.folded .ob-sub,
+.ob-panel.folded .ob-stats,
+.ob-panel.folded .ob-buttons,
+.ob-panel.folded .ob-foot { display: none; }
+.ob-panel.folded .ob-fold { transform: rotate(-90deg); }
+.ob-panel.folded .ob-phase { margin: 3px 0 2px; font-size: 0.76rem; }
+/* phones: under the boss bar, a little narrower; the buttons big enough for a thumb; over the touch
+   layer (its thumbstick zone reaches up the left side on a short screen) */
+body.mobile .ob-panel {
+  top: calc(64px + var(--safe-t, 0px));
+  left: calc(10px + var(--safe-l, 0px));
+  z-index: 3;
+  width: 176px;
+  pointer-events: auto;
+}
+body.mobile .ob-btn { padding: 7px 0; }
+/* a phone on its side: at the top, and shorter open (no subtitle or footer, tighter lines) */
+body.mobile:not(.portrait) .ob-panel { top: calc(10px + var(--safe-t, 0px)); font-size: 0.74rem; padding: 5px 8px 6px; }
+body.mobile:not(.portrait) .ob-sub,
+body.mobile:not(.portrait) .ob-foot { display: none; }
+body.mobile:not(.portrait) .ob-stats { gap: 0 8px; margin: 4px 0; }
+body.mobile:not(.portrait) .ob-btn { padding: 5px 0; }
+/* the banner as a phase begins (the Wyrm, a new cycle) */
+.ob-banner {
+  --ob-c: #fff;
+  position: fixed;
+  left: 50%;
+  top: 22%;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 10px 28px 12px;
+  font-family: 'Pixelify Sans', Avenir, Helvetica, Arial, sans-serif;
+  color: #fff;
+  text-align: center;
+  text-shadow: 2px 2px 0 #000;
+  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.6), rgba(0, 0, 0, 0) 72%);
+  transform: translate(-50%, -10px);
+  opacity: 0;
+  pointer-events: none;
+  visibility: hidden;
+}
+.ob-banner.show { visibility: visible; animation: ob-banner 4.2s ease-out forwards; }
+@keyframes ob-banner {
+  0% { opacity: 0; transform: translate(-50%, -10px) scale(0.92); }
+  8% { opacity: 1; transform: translate(-50%, 0) scale(1.04); }
+  14% { transform: translate(-50%, 0) scale(1); }
+  82% { opacity: 1; transform: translate(-50%, 0); }
+  100% { opacity: 0; transform: translate(-50%, -6px); }
+}
+.ob-banner small { font-size: 0.8rem; letter-spacing: 4px; text-transform: uppercase; color: var(--ob-c); }
+.ob-banner b {
+  font-size: clamp(1.6rem, 5.5vw, 2.6rem);
+  font-weight: normal;
+  line-height: 1.05;
+  color: #fff;
+  text-shadow: 3px 3px 0 #000, 0 0 18px var(--ob-c);
+}
+.ob-banner span { max-width: 80vw; font-size: 0.92rem; opacity: 0.92; }
+@media (prefers-reduced-motion: reduce) {
+  .ob-cube.hop,
+  .ob-panel.boss .ob-fill,
+  .ob-last.lucky,
+  .ob-last.chest { animation: none; }
+  .ob-banner.show { animation: none; opacity: 1; transform: translate(-50%, 0); }
+}
+/* the title's One Block card: gold, under the other two, the chest bobbing */
+.mode-cards { flex-wrap: wrap; }
+.mode-card.oneblock {
+  flex: 1 0 100%;
+  flex-direction: row;
+  gap: 10px;
+  padding: 9px 12px;
+  text-align: left;
+  background:
+    repeating-conic-gradient(rgba(255, 255, 255, 0.05) 0 25%, transparent 0 50%) 0 0 / 6px 6px,
+    linear-gradient(#d9a52c, #a06a12);
+  border-color: #ffe08a #5c3a06 #5c3a06 #ffe08a;
+  box-shadow: 0 0 0 2px #111, 0 4px 0 2px rgba(0, 0, 0, 0.35), 0 0 20px rgba(255, 210, 90, 0.35);
+  text-shadow: 2px 2px 0 #4a2e04;
+}
+.mode-card.oneblock .mode-icon { flex: none; width: 40px; height: 40px; margin: 0; animation: mode-bob 2.4s ease-in-out infinite; }
+.mode-card.oneblock .mode-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.mode-card.oneblock .mode-sub { min-height: 0; }
+.mode-card.oneblock .mode-go { margin: 0 0 0 auto; border-color: rgba(255, 236, 170, 0.85); white-space: nowrap; }
+.mode-card.oneblock:hover { transform: translateY(-2px); filter: brightness(1.1); }
+.mode-card.oneblock:active { transform: translateY(1px); }
+.mode-back.oneblock { border-color: rgba(255, 216, 100, 0.7); }
+.mode-back.oneblock .mode-back-arrow { color: #ffe08a; }
+.menu.start.oneblock-mode #multiplayer,
+.menu.start.oneblock-mode #multiplayer:hover {
+  background:
+    repeating-conic-gradient(rgba(255, 255, 255, 0.05) 0 25%, transparent 0 50%) 0 0 / 6px 6px,
+    linear-gradient(#d9a52c, #a06a12);
+  border-color: #ffe08a #5c3a06 #5c3a06 #ffe08a;
+  text-shadow: 2px 2px 0 #4a2e04;
+}
+.menu.start.oneblock-mode #multiplayer:hover { filter: brightness(1.1); }
+@media (max-height: 520px) {
+  .mode-card.oneblock { padding: 5px 10px; }
+  .mode-card.oneblock .mode-icon { width: 26px; height: 26px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mode-card.oneblock .mode-icon { animation: none; }
+}
+.worlds-mode-pick { grid-template-columns: 1fr 1fr 1fr; }
+/* My World: worlds of another account (kept, not shown); Backup / Import (three across on short screens) */
+.worlds-others {
+  margin: -6px 0 8px;
+  font-size: 0.75rem;
+  color: #ffd27a;
+  text-align: center;
+}
+@media (max-height: 560px) {
+  .worlds-buttons.main { grid-template-columns: repeat(3, 1fr); }
+  .worlds-buttons.main .button.wide { grid-column: span 3; }
+}
+/* One Block, built but not out yet: the card says Soon (a tap only shakes it) */
+.mode-card.oneblock.soon { filter: grayscale(0.6) brightness(0.82); cursor: default; }
+.mode-card.oneblock.soon:hover { transform: none; filter: grayscale(0.45) brightness(0.9); }
+.mode-card.oneblock.soon:active { transform: none; }
+.mode-card.oneblock.soon .mode-icon { animation: none; }
+.mode-card.oneblock.soon .mode-go { border-style: dashed; }
+.mode-card.nudge { animation: mode-nudge 0.4s ease; }
+@keyframes mode-nudge {
+  20% { translate: -5px 0; }
+  40% { translate: 5px 0; }
+  60% { translate: -3px 0; }
+  80% { translate: 3px 0; }
+}
+.worlds-mode-pick .button small { margin-left: 4px; font-size: 0.6em; text-transform: uppercase; opacity: 0.85; }
+.worlds-mode-pick .button:disabled { opacity: 0.45; cursor: default; }
+@media (prefers-reduced-motion: reduce) {
+  .mode-card.nudge { animation: none; }
+}

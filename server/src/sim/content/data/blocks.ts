@@ -108,6 +108,9 @@ const BASE_BLOCKS: BlockData[] = [
   { id: B.mud, name: 'mud', faces: cube('mud'), hardness: 0.5, tool: 'shovel', sound: 'dirt' },
   { id: B.red_sand, name: 'red_sand', faces: cube('red_sand'), hardness: 0.5, tool: 'shovel', sound: 'sand' },
   { id: B.moss_block, name: 'moss_block', faces: cube('moss_block'), hardness: 0.1, tool: 'hoe', sound: 'leaf' },
+  // Thirsty Moss drinks up the poured water about it, never the sea's (sim/soak.ts), and becomes Soaked Moss
+  { id: B.thirsty_moss, name: 'thirsty_moss', faces: cube('thirsty_moss'), hardness: 0.4, tool: 'hoe', sound: 'leaf' },
+  { id: B.soaked_moss, name: 'soaked_moss', faces: cube('soaked_moss'), hardness: 0.4, tool: 'hoe', sound: 'dirt' },
   // ice melts into water when broken (nothing drops until enchanted tools arrive)
   { id: B.ice, name: 'ice', faces: cube('ice'), hardness: 0.5, tool: 'pickaxe', loot: null, breaksInto: B.water, sound: 'glass' },
   { id: B.packed_ice, name: 'packed_ice', faces: cube('packed_ice'), hardness: 0.5, tool: 'pickaxe', sound: 'glass' },

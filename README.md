@@ -80,6 +80,23 @@ id the client connects to `ws://<page host>:2567` (the local server above).
   scooped or walled off. A cell between two sources on ground becomes a source (a 2 x 1 pool refills a
   bucket). Dig beside water and it runs in at once; it washes plants away; the current carries you
   towards lower water and drops. Only changes start it (the seas never move), at most 600 cells a step.
+- **Thirsty Moss** (`server/src/sim/soak.ts`): a moss block dried in a furnace. Put it by water a player
+  poured (or let poured water reach it) and it drinks it all up at once, drops of water drawn into it
+  with a slurp, and turns into **Soaked Moss**. Soaked Moss turns thirsty again **squeezed into an
+  empty bucket** (right-click it: the bucket comes out full of water, with a spray and a squish), dried
+  in a furnace, or after 4 seconds **beside heat** (lava, a campfire, a lit furnace, smoker or blast
+  furnace), in a puff of steam with a sizzle; in the Cinderlands it dries the moment it is put down.
+  A world saved while Soaked Moss was drying finishes the job once it is loaded again (the loaders
+  look over its Soaked Moss: `GameSession.loadCrops`). Soaked Moss **drips**: now and then a drop falls from under it and plinks where it lands (the browser
+  finds the Soaked Moss within 16 blocks once a second among the edits of the chunks round the camera:
+  `client/src/world/drips.ts`; off on LOW with the other particles). Only poured water: the water cells that are world edits, joined to the moss through water. Water joined to the
+  world's own (seas, lakes, rivers: as generated) is the sea's and the moss leaves it alone, poured or
+  not (a stream that ran into the sea is part of it, and the sea would only run back in). It follows
+  the water up to 24 blocks and drinks 640 cells at most, the poured sources first, so what is left of
+  a stream dries up by itself (a waterfall's source up on a ledge goes too). It runs once, when moss is
+  put down or water comes to it (about half a millisecond for a bucket's spread of 113 cells, under
+  3 ms for the most a moss drinks), the same on the server and in single player; the tooltips say what
+  the two do.
 - **Flowing lava** does the same, slower (a block a second) and shorter (3 blocks), and makes no new
   sources. Where water and lava meet it is always **stone**: water touching lava (a pool or a flow)
   turns it to stone, both running into one cell make stone, lava falling onto water makes stone. A water
@@ -143,14 +160,22 @@ id the client connects to `ws://<page host>:2567` (the local server above).
 - **Single player worlds**: **Single Player** on the title opens *My World*, your worlds saved on this
   device with a picture of where you were, the last played date and the play time. Play one,
   create a new one (name and optional seed), rename one or delete one (it asks first).
-  Worlds are personal: each belongs to the Bloxity account that made it (players who are not
-  signed in share one "guest" list), so people sharing a device never see, open, rename or
-  delete each other's worlds. Signing in or out on the title screen switches the list. Worlds
-  saved before this belong to whoever opens the list first on the device. A world saves
-  everything (blocks, chests, furnaces, inventory, stats, position, time, waypoints)
-  automatically every 60 s, when the tab is hidden and on `Save and Exit`. Worlds live in the
-  browser's IndexedDB (edits packed at 3 bytes each); the single save of earlier versions is
-  imported once as "My World". Saves from before the world engine rewrite cannot be loaded.
+  Worlds are personal: an account's worlds show only to that Bloxity account, so people sharing a
+  device never see, open, rename or delete each other's worlds. Guest worlds (made while not
+  signed in, or in the first moment after the game opens, before the portal says who is playing)
+  show to everyone on the device, and a guest world played signed in becomes that account's: a
+  world never goes missing because the player signed in. When worlds of another account are on
+  the device, the list says how many ("sign in to see them"). Signing in or out on the title
+  screen switches the list. Worlds saved before this belong to whoever opens the list first on
+  the device. A world saves everything (blocks, chests, furnaces, inventory, stats, position,
+  time, waypoints) automatically every 60 s, when the tab is hidden and on `Save and Exit`.
+  Worlds live in the browser's IndexedDB (edits packed at 3 bytes each); the game asks the
+  browser to keep them even when the device runs short of space (`navigator.storage.persist`).
+  A save that does not go through is never silent: the player is told, and `Save and Exit`
+  then downloads the world as a backup file. **Backup** downloads the selected world as a
+  `.minebuild.json` file and **Import** adds one back as a new world (to keep worlds safe, or
+  to move them to another device). The single save of earlier versions is imported once as
+  "My World". Saves from before the world engine rewrite cannot be loaded.
 
 ## Content (data-driven)
 
@@ -717,16 +742,21 @@ Cost: one extra render pass with 2 draw calls and a few hundred triangles.
   - the Void Wyrm fight;
   - 40 carts on a loop;
   - a 1600-wire field switched every 2 s;
-  - 200 torch clocks.
+  - 200 torch clocks;
+  - One Block: 25 islands, each player breaking their block 3 times a second, every island starting a
+    new phase (and its wave) during the run.
 
-  All pass, with averages of 0.2 ms or less.
+  All pass, with averages of 0.6 ms or less.
 - **Client performance test** (`cd client && npm run perftest`, `client/scripts/perftest.mjs`). It
   starts its own Vite and headless Chrome, builds each scene in single player and measures FPS, draw
   calls and triangles:
   - scenes: open land, a village, a raid, a 400-wire field, 40 carts, the Cinderlands, the Drift;
   - desktop HIGH, and phone LOW with the CPU slowed 4x.
 
-  It exits 1 when a budget breaks.
+  It exits 1 when a budget breaks. A save's world-list picture (`ui.snapshot`, drawn between frames)
+  leaves `renderer.info` with the last frame's own counts. Before, the two added up: the test and the
+  Options' readout saw 136k triangles and 45 draw calls on phone LOW open land just after the save 4 s
+  into a new world, while the frame itself drew about 68k.
 
 ### Content overview (all phases)
 
@@ -748,6 +778,80 @@ Cost: one extra render pass with 2 draw calls and a few hundred triangles.
 
 In numbers: 774 items (770 that play can give; the rest are internal or `NOT_OBTAINABLE`), 1466 block states, 488 crafting + 46 smelting + 73 stonecutting + 111 brewing
 recipes, 26 enchantments, 27 status effects, 33 kinds of creature (2 bosses).
+
+## One Block mode
+
+**Not released yet:** the title's card says *Soon* and nothing in the menus opens it
+(`ONEBLOCK_OPEN` in `client/src/features.ts`; a dev build opened with `?oneblock` shows it). Set it
+to `true` to release the mode.
+
+The third game mode on the title (the gold card). You start on a single block in an empty void. Break
+it, and a new block comes in its place, every time. You build your island out of what comes.
+
+- **The world.** A One Block world is generation `GEN_VOID` (100, `server/src/sim/worldgen.ts`):
+  - no land and no realms;
+  - nothing under y = 0, so a fall goes into the void.
+
+  It travels like any generation version (saves, the room state, the terrain worker), so nothing
+  else needed a new path. The world map shows only what is built (no land preview).
+- **Islands** (`server/src/sim/oneblock.ts`, logic only, no world access):
+  - Single player has one island, at 0, 63, 0.
+  - In multiplayer every player gets their own island the first time they join, kept by their
+    account. Islands are 256 blocks apart, on rings round 0, 0 (1089 places).
+  - A guest's island is let go when they leave, like the rest of a guest's progress.
+  - Players start and respawn on their own island, unless they have a bed.
+- **Phases** (`server/src/sim/content/data/oneblock.ts`). By blocks broken, in order:
+  - First Block (a sure opening: logs, dirt, grass, leaves, cobblestone, then the first chest);
+  - Grassland Beginnings, Underground, Frozen Peaks, Sunken Shores, Blossom Wilds, Murky Marsh;
+  - Forgotten Crypt, Sunscorched Sands, The Cinderlands, The Drift.
+
+  Each phase has weighted blocks, creatures that sometimes come with a block, a chest chance with its
+  own loot table, and a wave of monsters as it begins. `oneBlockProblems()` checks every name.
+- **Chests.** A chest comes as the block now and then (never within 5 blocks of the last one). Each
+  new phase starts with one.
+- **Creatures from the block.**
+  - Animals come only on an island with room to stand. They are kept for good, at most 12 near an
+    island.
+  - Monsters from the block are capped at 8 per island.
+- **Waves.** As a phase begins, a horn sounds and its monsters come one by one after 4 seconds. They
+  appear on the open tops of the island: a roofed shelter keeps them out. Island monsters do not burn
+  by day. Waves grow by up to 3 more of each kind in later cycles.
+- **Creatures and the void's edge.** No creature walks off into the void, not even when it is after a
+  player. A knockback still sends one over.
+- **The Wyrm.** After the Drift, the Void Wyrm circles the island ("The Wyrm Wakes").
+  - If nobody is near, it flies off and comes back with the next block broken.
+  - When it falls you get a reward chest beside the block and plenty of experience. Then the phases
+    begin again at Grassland, one cycle on.
+  - The Drift's own Wyrm is not counted as fallen.
+- **Never air.**
+  - The server sets the broken block to air without telling anyone, then puts the next block down
+    once the drops and the chest's contents are out. Nobody falls through, and what stands on the
+    block stays.
+  - The browser does not show an island block as air before the server answers.
+  - A block taken some other way (blown up, pushed, washed out) comes back after 1.5 seconds.
+  - **Repair** on the panel puts a missing block back at once.
+- **The void.** Below y = -12 you come back onto your island, 2 hearts down. This counts as a
+  **Recovery** on the panel. Items that fall below y = -20 are gone.
+- **The panel** (`client/src/ui/oneblock`, top left; folded on phones until tapped) shows:
+  - the phase and its progress bar;
+  - total breaks, players online, the next phase;
+  - the last block that came, and recoveries;
+  - **Home** (also the <kbd>H</kbd> key, in Key Binds) and **Repair**.
+
+  A banner crosses the screen as a phase begins, as the Wyrm comes, and as a new cycle starts. The DOM
+  changes only when the island does.
+- **Sounds**, synthesized like the rest (`client/src/audio/effects.ts`):
+  - a soft whoomp and shimmer for each new block;
+  - coins and an arpeggio for a chest;
+  - a run of bells for a rare block (under 2.5 % of the phase's weights);
+  - a drum and a swelling chord for a new phase.
+- **Saving.** Single player saves the island in `WorldSave.oneblock`. Multiplayer saves the islands in
+  `WorldRecord.oneblock` (both stores).
+- **Making worlds.**
+  - Single Player: My World's Create screen has a One Block button.
+  - Multiplayer: Create, Quick Play and the lists use the world's mode (`'oneblock'`; room state
+    `mode` 2).
+  - Private Server: a reserved One Block server is made as a void world.
 
 ## Every screen: touch controls, held items, other players
 

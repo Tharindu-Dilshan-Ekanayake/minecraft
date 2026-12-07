@@ -15,6 +15,7 @@ import {
   type WorldInfo
 } from '../../network/api'
 import type { WorldTarget } from '../../network'
+import { modeName, type GameMode } from '../../saves'
 
 const MAX_NAME = 32
 /** online counts refresh this often while the screen is open */
@@ -164,7 +165,7 @@ export default class MultiplayerScreen {
   onQuickPlay: (() => Promise<unknown>) | null = null
   onBack: (() => void) | null = null
   /** the game mode chosen on the title: the lists show its worlds, Create makes one of it */
-  gameMode: () => 'survival' | 'creative' = () => 'survival'
+  gameMode: () => GameMode = () => 'survival'
   /** the lists, only the worlds of the chosen mode */
   private ofMode<T extends { mode?: string }>(list: T[]) {
     const m = this.gameMode()
@@ -174,9 +175,10 @@ export default class MultiplayerScreen {
   open() {
     this.isOpen = true
     this.root.classList.remove('hidden')
-    const creative = this.gameMode() === 'creative'
-    this.root.classList.toggle('creative', creative)
-    ;(this.root.querySelector('.worlds-title') as HTMLElement).textContent = creative ? 'Multiplayer: Creative' : 'Multiplayer'
+    const mode = this.gameMode()
+    this.root.classList.toggle('creative', mode === 'creative')
+    this.root.classList.toggle('oneblock', mode === 'oneblock')
+    ;(this.root.querySelector('.worlds-title') as HTMLElement).textContent = mode === 'survival' ? 'Multiplayer' : `Multiplayer: ${modeName(mode)}`
     this.setStatus('')
     // Continue works once the server said which world was played last
     if (!this.continueTarget) {
@@ -303,7 +305,9 @@ export default class MultiplayerScreen {
       ;(this.root.querySelector('.mp-create-mode') as HTMLElement).textContent =
         this.gameMode() === 'creative'
           ? 'Game Mode: Creative (every block, nothing runs out, no damage). Everyone sees this name; you get an invite code to share.'
-          : 'Game Mode: Survival. Everyone sees this name; you get an invite code to share.'
+          : this.gameMode() === 'oneblock'
+            ? 'Game Mode: One Block (everyone gets an island of their own, far apart in the void). Everyone sees this name; you get an invite code to share.'
+            : 'Game Mode: Survival. Everyone sees this name; you get an invite code to share.'
       this.focus(this.createInput)
     } else if (p === 'code') {
       this.codeInput.value = ''
@@ -437,7 +441,8 @@ export default class MultiplayerScreen {
 
   /** 'Creative ' in creative (for the empty-list lines) */
   private modeWord() {
-    return this.gameMode() === 'creative' ? 'Creative ' : ''
+    const m = this.gameMode()
+    return m === 'survival' ? '' : `${modeName(m)} `
   }
 
   private empty(text: string) {

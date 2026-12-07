@@ -3,6 +3,8 @@ import type { TradeView } from '../../../server/src/sim/session.ts'
 import type { RaidInfo } from '../../../server/src/sim/mobs.ts'
 import type { Room } from '@colyseus/sdk'
 import type { ChatLine } from '../../../server/src/sim/chat.ts'
+import type { IslandView, IsleNews } from '../../../server/src/sim/oneblock.ts'
+import type { GameMode } from '../saves'
 import RemotePlayers from './remotePlayers'
 import { boxity, HOSTING_ID } from '../bloxity'
 import { getBloxityEnv } from '../bloxity/env'
@@ -36,13 +38,15 @@ export type Welcome = {
   private?: boolean
   /** the world's address ("W05-7KQ"): only sent to its creator */
   invite?: string
+  /** One Block: the player's island */
+  isle?: IslandView | null
 }
 
 /**
  * which multiplayer world to join: a permanent id (W01...) (with an invite code's secret), or a new one.
  * visit: a visit while waiting for another world (the world played last stays the same).
  */
-export type WorldTarget = { worldId?: string; create?: boolean; publicName?: string; invite?: string; visit?: boolean; private?: boolean; mode?: 'survival' | 'creative' }
+export type WorldTarget = { worldId?: string; create?: boolean; publicName?: string; invite?: string; visit?: boolean; private?: boolean; mode?: GameMode }
 
 const LAST_WORLD_KEY = 'mc-last-world'
 /** a world open on another pod (only Bloxity can route there): retries after these delays, then WorldBusyError */
@@ -92,8 +96,8 @@ export type WorldSnapshot = {
   /** world generation version (1: worlds made before content phase 7) */
   gen: number
   time: number
-  /** the world's game mode (room state: 1 = creative) */
-  mode: 'survival' | 'creative'
+  /** the world's game mode (room state: 1 = creative, 2 = One Block) */
+  mode: GameMode
   welcome: Welcome | null
 }
 
@@ -131,6 +135,8 @@ export default class Network {
 
   // a block changed (any player, explosions excluded); also corrections of our own edits
   onBlock?: (x: number, y: number, z: number, id: number) => void
+  /** One Block: the player's island changed (what happened) */
+  onIsland?: (view: IslandView | null, news: IsleNews) => void
   // called when the connection drops without us leaving
   /** the connection ended for good (code: why; CLOSE_AFK / CLOSE_REPLACED are explained to the player) */
   onDisconnect?: (code?: number) => void
@@ -224,7 +230,7 @@ export default class Network {
       guestName: guest?.username || boxity.guestName(),
       equipped: boxity.getEquipped(),
       proportions: boxity.getProportions(),
-      ...(t.create ? { createWorld: true, publicName: t.publicName, ...(t.private ? { privateWorld: true } : {}), ...(t.mode === 'creative' ? { mode: 'creative' } : {}) } : { worldId: t.worldId || defaultWorld(), ...(t.invite ? { invite: t.invite } : {}) }),
+      ...(t.create ? { createWorld: true, publicName: t.publicName, ...(t.private ? { privateWorld: true } : {}), ...(t.mode && t.mode !== 'survival' ? { mode: t.mode } : {}) } : { worldId: t.worldId || defaultWorld(), ...(t.invite ? { invite: t.invite } : {}) }),
       ...(t.visit ? { visit: true } : {})
     }
   }
@@ -345,7 +351,7 @@ export default class Network {
       seed: s.seed,
       gen: s.gen || 1,
       time: s.time ?? 0,
-      mode: s.mode === 1 ? 'creative' : 'survival',
+      mode: s.mode === 1 ? 'creative' : s.mode === 2 ? 'oneblock' : 'survival',
       welcome: w
     }
   }
@@ -379,6 +385,7 @@ export default class Network {
     room.onMessage('map_players', (m: MapPlayer[]) => (this.mapPlayers = Array.isArray(m) ? m : []))
 
     room.onMessage('block', (m: { x: number; y: number; z: number; id: number }) => this.onBlock?.(m.x, m.y, m.z, m.id))
+    room.onMessage('isle', (m: { v?: IslandView | null; n?: IsleNews }) => m && this.onIsland?.(m.v ?? null, m.n ?? null))
     room.onMessage('chunk_edits', (buf: Uint8Array) => this.onChunkEdits?.(buf))
     room.onMessage('hurt', (m: { amount: number; x: number; z: number; blocked?: boolean }) => this.onHurt?.(m.amount, m.x, m.z, !!m.blocked))
     room.onMessage('spawn', (m: { x: number; y: number; z: number }) => {

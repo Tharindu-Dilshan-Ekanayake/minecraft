@@ -65,6 +65,16 @@ export type EffectName =
   | 'blink'
   | 'shatter'
   | 'brush'
+  // Thirsty Moss drinking; Soaked Moss squeezed into a bucket, drying on heat, dripping
+  | 'slurp'
+  | 'squeeze'
+  | 'steam'
+  | 'drip'
+  // One Block: the island's next block appears, a chest, a rare block, a new phase
+  | 'isle_pop'
+  | 'isle_chest'
+  | 'isle_lucky'
+  | 'isle_phase'
 
 const rng = (seed: number) => () => {
   seed = (seed * 1664525 + 1013904223) >>> 0
@@ -307,6 +317,79 @@ const RECIPES: Record<EffectName, (ctx: BaseAudioContext) => AudioBuffer> = {
       const chime = s > 0 ? (Math.sin(TWO_PI * 988 * s) + 0.4 * Math.sin(TWO_PI * 1976 * s)) * Math.exp(-s * 7) : 0
       return tick * 0.8 + chime * 0.6
     }),
+  // Thirsty Moss drinking: a slurp (noise through a soft band sweeping up) and bubbles rising, each a
+  // short tone climbing as it nears the surface
+  slurp: ctx => {
+    const sr = ctx.sampleRate
+    let lp1 = 0
+    let lp2 = 0
+    const pops = [
+      [0.04, 900],
+      [0.12, 1250],
+      [0.19, 760],
+      [0.27, 1500],
+      [0.34, 1080],
+      [0.42, 1700]
+    ]
+    return make(ctx, 0.6, 0.42, 941, (t, r) => {
+      const a = 1 - Math.exp((-TWO_PI * (350 + 1500 * Math.min(1, t / 0.45))) / sr)
+      lp1 += a * (r() * 2 - 1 - lp1)
+      lp2 += a * (lp1 - lp2)
+      const env = Math.min(1, t / 0.05) * (t < 0.42 ? 1 : Math.exp(-(t - 0.42) * 18))
+      let bubbles = 0
+      for (const [t0, f0] of pops) {
+        const s = t - t0
+        if (s >= 0 && s < 0.05) bubbles += Math.sin(TWO_PI * f0 * (s + 12 * s * s)) * Math.exp(-s * 70)
+      }
+      return (lp1 - lp2) * 2 * env + bubbles * 0.45
+    })
+  },
+  // Soaked Moss squeezed into a bucket: a wet squish (a low wobbling band of noise), then water running
+  // into the bucket (a band rising as it fills, a watery tone wavering in it)
+  squeeze: ctx => {
+    const sr = ctx.sampleRate
+    let lp = 0
+    let b1 = 0
+    let b2 = 0
+    let ph = 0
+    return make(ctx, 0.75, 0.42, 961, (t, r) => {
+      const n = r() * 2 - 1
+      lp += 0.12 * (n - lp)
+      const squish = lp * 3 * Math.min(1, t / 0.02) * Math.exp(-t * 14) * (1 + 0.6 * Math.sin(TWO_PI * 38 * t))
+      const s = t - 0.12
+      if (s <= 0) return squish
+      const fc = 700 + 900 * Math.min(1, s / 0.5)
+      const a = 1 - Math.exp((-TWO_PI * fc) / sr)
+      b1 += a * (n - b1)
+      b2 += a * (b1 - b2)
+      ph += (TWO_PI * (fc * 1.3 + 300 * Math.sin(TWO_PI * 23 * s))) / sr
+      const pour = ((b1 - b2) * 2 + Math.sin(ph) * 0.12) * Math.min(1, s / 0.05) * Math.exp(-Math.max(0, s - 0.38) * 9)
+      return squish + pour
+    })
+  },
+  // Soaked Moss drying on heat: a sizzle (a soft high hiss with fine crackles in it) fading out
+  steam: ctx => {
+    let hp = 0
+    let prev = 0
+    let lp = 0
+    return make(ctx, 1, 0.36, 962, (t, r) => {
+      const n = r() * 2 - 1
+      hp = 0.85 * (hp + n - prev)
+      prev = n
+      lp += 0.5 * (hp - lp)
+      const hiss = lp * Math.min(1, t / 0.03) * Math.exp(-t * 3.2)
+      const crack = r() < 0.006 * Math.exp(-t * 3) ? (r() * 2 - 1) * 2.5 : 0
+      return hiss + crack
+    })
+  },
+  // a drop landing (Soaked Moss dripping): a small plink, rising as it rings, a touch of splash
+  drip: ctx => {
+    let ph = 0
+    return make(ctx, 0.2, 0.4, 963, (t, r) => {
+      ph += (TWO_PI * (1100 + 800 * (1 - Math.exp(-t * 60)))) / ctx.sampleRate
+      return Math.sin(ph) * Math.min(1, t / 0.002) * Math.exp(-t * 28) + (r() * 2 - 1) * 0.12 * Math.exp(-t * 120)
+    })
+  },
   // a spark torch burning out: a fizz
   fizz: ctx => {
     let hp = 0
@@ -582,6 +665,65 @@ const RECIPES: Record<EffectName, (ctx: BaseAudioContext) => AudioBuffer> = {
       ph += (TWO_PI * (300 * Math.exp(-t * 5) + 60 + Math.sin(t * 70) * 25)) / ctx.sampleRate
       lp += 0.1 * (r() * 2 - 1 - lp)
       return (Math.sin(ph) * 0.8 + lp * 2) * Math.min(1, t / 0.01) * Math.exp(-t * 9)
+    })
+  },
+  // One Block: the next block appears: a soft low whoomp under a short shimmer gliding up (light: it plays a lot)
+  isle_pop: ctx => {
+    let low = 0
+    let hi = 0
+    return make(ctx, 0.42, 0.42, 951, (t, r) => {
+      low += (TWO_PI * (150 * Math.exp(-t * 10) + 62)) / ctx.sampleRate
+      hi += (TWO_PI * 880 * (1 + 0.85 * Math.min(1, t / 0.13))) / ctx.sampleRate
+      const thud = Math.sin(low) * Math.min(1, t / 0.004) * Math.exp(-t * 17)
+      const shimmer = (Math.sin(hi) + 0.45 * Math.sin(hi * 1.5) + 0.2 * Math.sin(hi * 2.01)) * Math.min(1, Math.max(0, t - 0.015) / 0.03) * Math.exp(-t * 9) * 0.32
+      return thud + shimmer + (r() * 2 - 1) * 0.05 * Math.exp(-t * 40)
+    })
+  },
+  // a chest instead of a block: a wooden clunk, a few coins chinking, then a bright little arpeggio
+  isle_chest: ctx => {
+    const coins = [0.09, 0.16, 0.21, 0.3, 0.37].map((at, i) => [at, 2900 + i * 430] as const)
+    const notes = [783.99, 987.77, 1174.66, 1567.98]
+    return make(ctx, 1.05, 0.5, 952, (t, r) => {
+      let v = (Math.sin(TWO_PI * 120 * t) * 0.8 + (r() * 2 - 1) * 0.5) * Math.min(1, t / 0.002) * Math.exp(-t * 38)
+      for (const [at, f] of coins) {
+        const s = t - at
+        if (s > 0 && s < 0.3) v += (Math.sin(TWO_PI * f * s) + 0.6 * Math.sin(TWO_PI * f * 2.76 * s) + 0.3 * Math.sin(TWO_PI * f * 5.4 * s)) * Math.exp(-s * 26) * 0.32
+      }
+      notes.forEach((f, i) => {
+        const s = t - 0.34 - i * 0.075
+        if (s > 0) v += (Math.sin(TWO_PI * f * s) + 0.25 * Math.sin(TWO_PI * f * 2 * s)) * Math.min(1, s / 0.006) * Math.exp(-s * 4.5) * 0.42
+      })
+      return v
+    })
+  },
+  // a rare block: a glittering run of bells up a pentatonic scale over a whisper of sparkle
+  isle_lucky: ctx => {
+    const run = [1046.5, 1174.66, 1318.51, 1567.98, 1760, 2093, 2349.32, 2637.02]
+    return make(ctx, 1.25, 0.46, 953, (t, r) => {
+      let v = 0
+      run.forEach((f, i) => {
+        const s = t - i * 0.055
+        if (s > 0) v += (Math.sin(TWO_PI * f * s) + 0.35 * Math.sin(TWO_PI * f * 2.4 * s) * Math.exp(-s * 12)) * Math.min(1, s / 0.004) * Math.exp(-s * (3.6 + i * 0.25))
+      })
+      return v * 0.5 + (r() * 2 - 1) * 0.06 * Math.sin(Math.PI * Math.min(1, t / 1.25)) * (0.5 + 0.5 * Math.sin(TWO_PI * 23 * t))
+    })
+  },
+  // a new phase: a soft drum, then a warm chord swelling (C, E, G, D) with a shimmer rising over it
+  isle_phase: ctx => {
+    const chord = [261.63, 329.63, 392, 587.33]
+    let boom = 0
+    let rise = 0
+    return make(ctx, 2.3, 0.55, 954, (t, r) => {
+      boom += (TWO_PI * (90 * Math.exp(-t * 6) + 45)) / ctx.sampleRate
+      let v = Math.sin(boom) * Math.min(1, t / 0.005) * Math.exp(-t * 5) * 0.9 + (r() * 2 - 1) * 0.15 * Math.exp(-t * 25)
+      const swell = Math.min(1, t / 0.45) * Math.min(1, (2.3 - t) / 1.1)
+      chord.forEach((f, i) => {
+        const vib = 1 + 0.004 * Math.sin(TWO_PI * (4.6 + i * 0.3) * t)
+        v += (Math.sin(TWO_PI * f * vib * t) + 0.35 * Math.sin(TWO_PI * f * 2 * t) + 0.15 * Math.sin(TWO_PI * f * 3 * t)) * swell * 0.3
+      })
+      rise += (TWO_PI * 1046.5 * (1 + Math.min(1, t / 1.6))) / ctx.sampleRate
+      v += Math.sin(rise) * Math.sin(Math.PI * Math.min(1, t / 2.1)) * 0.12
+      return v
     })
   },
   // the player is hurt: a soft low "oof" (a voiced burst falling in pitch)
