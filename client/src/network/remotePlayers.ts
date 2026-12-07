@@ -2,7 +2,8 @@ import * as THREE from 'three'
 import { RemoteAvatar, type AvatarPose } from '../bloxity/avatar'
 import { boxity } from '../bloxity'
 import { quality } from '../bloxity/quality'
-import { ACT_SNEAK, EYE_HEIGHT as SHARED_EYE, SNEAK_EYE_HEIGHT } from '../../../server/src/sim/constants.ts'
+import { ACT_HURT, ACT_SIT, ACT_SNEAK, EYE_HEIGHT as SHARED_EYE, PLAYER_HEIGHT, SNEAK_EYE_HEIGHT } from '../../../server/src/sim/constants.ts'
+import { STEP_EVERY, STEP_FIRST } from '../audio/underfoot'
 import NameTags from './nameTags'
 import { addHeldLight, heldGlow } from '../voxel/heldLight'
 import { Track, type Pose } from './interp'
@@ -18,6 +19,10 @@ const MAX_PLAYERS = 25
 const BODY_HEIGHT = 1.35
 const HEAD_SIZE = 0.45
 const EYE_HEIGHT = SHARED_EYE
+/** others' footsteps are worked out this near (blocks; audio hears them to 16) */
+const STEP_NEAR = 17
+/** others this near (blocks, eye to eye) are solid to us: we bump into them, no block is put inside them */
+const SOLID_NEAR = 8
 /** a sneaking player's eye is this much lower: their feet stay on the ground */
 const SNEAK_DROP = SHARED_EYE - SNEAK_EYE_HEIGHT
 // re-evaluate who gets a dressed avatar this often
@@ -41,8 +46,18 @@ const NAME_UP = 0.48
 // shared, module-level resources
 const bodyGeometry = new THREE.BoxGeometry(0.6, BODY_HEIGHT, 0.3)
 const headGeometry = new THREE.BoxGeometry(HEAD_SIZE, HEAD_SIZE, HEAD_SIZE)
-const bodyMaterial = new THREE.MeshLambertMaterial({ color: 0x2f6fd6 })
-const headMaterial = new THREE.MeshLambertMaterial({ color: 0xe0b48a })
+// (white: each box's own colour is its instance colour, red for a moment when hurt)
+const bodyMaterial = new THREE.MeshLambertMaterial({ color: 0xffffff })
+const headMaterial = new THREE.MeshLambertMaterial({ color: 0xffffff })
+const BODY_COLOR = new THREE.Color(0x2f6fd6)
+const HEAD_COLOR = new THREE.Color(0xe0b48a)
+const HURT_RED = new THREE.Color(0xff2a2a)
+const BODY_HURT = BODY_COLOR.clone().lerp(HURT_RED, 0.65)
+const HEAD_HURT = HEAD_COLOR.clone().lerp(HURT_RED, 0.65)
+/** a blow we strike shows on them at once for this long (ms; their own browser's word comes a moment later) */
+const STRUCK_MS = 400
+/** within this long of the last flash they cannot be hurt again (their hurt cooldown: no new flash) */
+const HURT_COOLDOWN_MS = 500
 
 // scratch objects reused every frame (no allocation in the render loop)
 const dummy = new THREE.Object3D()
@@ -71,6 +86,7 @@ export type PlayerSnapshot = {
   off?: string
   act?: number
   swing?: number
+  dead?: boolean
 }
 
 type Tracked = {
@@ -95,6 +111,14 @@ type Tracked = {
   name: string
   /** what the dressed avatar shows (walk, look, actions, held items); filled every frame */
   pose: AvatarPose
+  /** hurt: when our blow landed (frameNow), their own word (ACT_HURT) as last seen, drawn red now */
+  struckAt: number
+  hurtBit: boolean
+  hurtShown: boolean
+  /** when the last flash began (frameNow) */
+  hurtFrom: number
+  /** walked since their last footstep (blocks) */
+  stepDist: number
   /** how bright what they hold glows (a torch, a lantern...: heldLight.ts; 0 none) */
   glow: number
 }
@@ -123,12 +147,26 @@ export default class RemotePlayers {
     this.head.frustumCulled = false
     // the instances are placed: the meshes stay at the origin (no matrix work per frame)
     this.body.matrixAutoUpdate = this.head.matrixAutoUpdate = false
+    // every box has its colour from the start (the same shader all along: no compile at the first blow)
+    for (let i = 0; i < MAX_PLAYERS; i++) {
+      this.body.setColorAt(i, BODY_COLOR)
+      this.head.setColorAt(i, HEAD_COLOR)
+    }
     scene.add(this.body, this.head)
     this.tags = new NameTags(scene)
   }
 
   /** every player's name over their head: one draw call */
   tags: NameTags
+  /** another player was hurt (their cry, from where they are) */
+  onHurt: ((x: number, y: number, z: number) => void) | null = null
+  /** another player near took a step (their feet) */
+  onStep: ((x: number, y: number, z: number) => void) | null = null
+  /**
+   * the bodies of the others near, solid to us (control: we bump into them, no block is put inside
+   * them): for each of the first `count`, x, feet, z and height, as drawn this frame
+   */
+  readonly solids = { data: new Float32Array(MAX_PLAYERS * 4), count: 0 }
 
   scene: THREE.Scene
   camera: THREE.Camera
@@ -173,6 +211,7 @@ export default class RemotePlayers {
     // frame-rate independent smoothing
     this.alpha = 1 - Math.exp(-delta * 12)
     this.tags.begin()
+    this.solids.count = 0
     players.forEach(this.updateOne)
     this.tags.end()
 
@@ -193,6 +232,18 @@ export default class RemotePlayers {
     this.body.visible = this.head.visible = this.index > 0
     this.body.instanceMatrix.needsUpdate = true
     this.head.instanceMatrix.needsUpdate = true
+    if (this.body.instanceColor) this.body.instanceColor.needsUpdate = true
+    if (this.head.instanceColor) this.head.instanceColor.needsUpdate = true
+  }
+
+  /**
+   * Our blow landed on this player: they flash red at once (their own browser says so a moment later,
+   * for everyone). Not while they are still in the hurt cooldown of the last one (it would do nothing).
+   */
+  struck(id: string) {
+    const s = this.tracked.get(id)
+    if (!s || this.now - s.hurtFrom < HURT_COOLDOWN_MS) return
+    s.struckAt = this.now
   }
 
   /** other players near holding a light light the ground round them (heldLight.ts; as many as it takes) */
@@ -216,7 +267,8 @@ export default class RemotePlayers {
         x: p.x, y: p.y, z: p.z, ry: p.ry, track: new Track(this.now, p.x, p.y, p.z, p.ry), seen: 0, root, avatar: null, dist: Infinity,
         equipped: '', proportions: '', emote: '', emoteAt: 0, playerId: p.playerId || id, moving: false,
         cell: -1, name: '', glow: 0,
-        pose: { speed: 0, pitch: 0, act: 0, swing: 0, crouch: 0, held: '', off: '' }
+        pose: { speed: 0, pitch: 0, act: 0, swing: 0, crouch: 0, held: '', off: '' },
+        struckAt: -1e9, hurtBit: false, hurtShown: false, hurtFrom: -1e9, stepDist: STEP_EVERY - STEP_FIRST
       }
       this.tracked.set(id, s)
     }
@@ -234,7 +286,8 @@ export default class RemotePlayers {
     s.moving = dx * dx + dy * dy + dz * dz > 0.0004
     // walking speed (blocks / s, eased) from how far it is drawn moving, and the sneak (eased like the eye's own drop)
     const pose = s.pose
-    const run = this.delta > 0 ? Math.hypot(drawn.x - s.x, drawn.z - s.z) / this.delta : 0
+    const walked = Math.hypot(drawn.x - s.x, drawn.z - s.z)
+    const run = this.delta > 0 ? walked / this.delta : 0
     pose.speed += (Math.min(8, run) - pose.speed) * a
     pose.crouch += ((p.act ?? 0) & ACT_SNEAK ? 1 - pose.crouch : -pose.crouch) * a
     const lift = pose.crouch * SNEAK_DROP
@@ -249,9 +302,37 @@ export default class RemotePlayers {
     const cz = this.camera.position.z - s.z
     s.dist = cx * cx + cy * cy + cz * cz
 
+    // their body, solid to us when near (not the dead): its feet and height as drawn (lower sneaking)
+    if (!p.dead && s.dist < SOLID_NEAR * SOLID_NEAR) {
+      const d = this.solids.data
+      const k = this.solids.count++ * 4
+      d[k] = s.x
+      d[k + 1] = s.y - EYE_HEIGHT + lift
+      d[k + 2] = s.z
+      d[k + 3] = PLAYER_HEIGHT - lift
+    }
+
+    // their footsteps when near, in our rhythm: main plays them on what they stand on (nothing in the
+    // air or the water). None sneaking or sitting; a jump across the map is not a walk
+    if ((p.act ?? 0) & (ACT_SNEAK | ACT_SIT) || walked > 1.5 || s.dist > STEP_NEAR * STEP_NEAR) s.stepDist = STEP_EVERY - STEP_FIRST
+    else if ((s.stepDist += walked) >= STEP_EVERY) {
+      s.stepDist = 0
+      this.onStep?.(s.x, s.y - EYE_HEIGHT, s.z)
+    } else if (walked < 0.001) s.stepDist = Math.max(s.stepDist, STEP_EVERY - STEP_FIRST)
+
     // feet-anchored root carries the rig and the chat bubbles
     s.root.position.set(s.x, s.y - EYE_HEIGHT + lift, s.z)
     s.root.rotation.y = s.ry
+    // hurt: red for a moment (their own word, or our blow at once), and their cry from where they are
+    const bit = ((p.act ?? 0) & ACT_HURT) !== 0
+    if (bit && !s.hurtBit) this.onHurt?.(s.x, s.y - 0.6, s.z)
+    s.hurtBit = bit
+    const hurt = bit || this.now - s.struckAt < STRUCK_MS
+    if (hurt !== s.hurtShown) {
+      s.hurtShown = hurt
+      if (hurt) s.hurtFrom = this.now
+      s.avatar?.setHurt(hurt)
+    }
     // a dressed avatar out of view is not drawn (its skeleton is not worked out either)
     ndc.set(s.x, s.y - 0.8, s.z).project(this.camera)
     s.root.visible = s.dist < 9 || (ndc.z < 1 && ndc.x > -1.3 && ndc.x < 1.3 && ndc.y > -1.4 && ndc.y < 1.4)
@@ -299,6 +380,8 @@ export default class RemotePlayers {
       dummy.position.set(s.x, s.y - HEAD_SIZE / 2, s.z)
       dummy.updateMatrix()
       this.head.setMatrixAt(this.index, dummy.matrix)
+      this.body.setColorAt(this.index, s.hurtShown ? BODY_HURT : BODY_COLOR)
+      this.head.setColorAt(this.index, s.hurtShown ? HEAD_HURT : HEAD_COLOR)
     }
 
     this.index++
@@ -449,6 +532,7 @@ export default class RemotePlayers {
 
   clear() {
     for (const [id, s] of this.tracked) this.remove(id, s)
+    this.solids.count = 0
     this.body.count = 0
     this.head.count = 0
     this.body.visible = this.head.visible = false

@@ -688,7 +688,7 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
       this.ack(client, pd, msg.seq)
     },
 
-    // survival: a blow on another player (the server checks reach, the swing's charge and the spawn guard)
+    // a blow on another player (the server checks reach, the swing's charge and the spawn guard; Creative: no harm)
     attack_player: (client: Client, msg: AttackPlayerMessage) => {
       this.active(client)
       const p = this.simPlayer(client)
@@ -697,7 +697,7 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
       // striking ends your own spawn guard
       pd.protectUntil = 0
       // (the session checks reach, the swing and the spawn guard; a hit names the striker: onPvpHit)
-      if (!this.creative && this.state.players.has(msg.target)) this.session.attackPlayer(p, msg.target, pd.inv, msg.crit === true)
+      if (this.state.players.has(msg.target)) this.session.attackPlayer(p, msg.target, pd.inv, msg.crit === true)
       this.ack(client, pd, msg.seq)
     },
 
@@ -988,14 +988,14 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
       {
         // block changes only reach players near them (far chunks come with their edits later)
         onBlock: (x, y, z, id) => this.sendNear('block', { x, y, z, id }, x, z, BLOCK_RANGE),
-        onHurt: (playerId, amount, x, z, blocked) => {
+        onHurt: (playerId, amount, x, z, blocked, tap) => {
           // armour / a shield may have worn: the inventory goes back with the next flush
           const pd = this.players.get(playerId)
           if (pd) {
             pd.invDirty = true
             pd.saveDirty = true
           }
-          this.clients.find(c => c.sessionId === playerId)?.send('hurt', { amount, x, z, blocked: !!blocked })
+          this.clients.find(c => c.sessionId === playerId)?.send('hurt', { amount, x, z, blocked: !!blocked, ...(tap ? { tap: true } : {}) })
         },
         // a player's blow or arrow hurt another: named if they die soon; landing a hit ends the striker's spawn guard
         onPvpHit: (attackerId, targetId) => {

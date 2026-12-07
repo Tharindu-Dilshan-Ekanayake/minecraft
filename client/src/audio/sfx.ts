@@ -4,6 +4,9 @@
  * 4 variants per group, ~0.2 - 0.4 s each (~1.4 MB of PCM in total); rendered
  * one variant at a time in idle time after startup (a few ms each). Levels match
  * the loudness of the sounds they replaced.
+ *
+ * Footsteps have their own (STEPS, 11 materials x 4 variants, ~0.2 s each, ~1.7 MB): lighter
+ * than breaking, and two hits, the heel then the roll onto the toe, as a real step sounds.
  */
 import type { SoundGroup } from '../../../server/src/sim/blocks.ts'
 
@@ -34,6 +37,14 @@ type Recipe = {
   grit?: number
   /** a few rustle bursts instead of one (leaves) */
   bursts?: number
+  /**
+   * footsteps: hits at set times instead (seconds after the start, strength): the heel, then the roll
+   * onto the toe. Later hits come a little earlier or later and weaker or stronger in each variant,
+   * and strike the partials again.
+   */
+  hits?: [number, number][]
+  /** muffled: everything through one more lowpass at this (Hz): wool, a dull thud on dirt */
+  soft?: number
   /** decaying partials: base frequency, ratios, levels, decays */
   tone?: { f: number; ratios: number[]; levels: number[]; decays: number[]; level: number }
 }
@@ -60,6 +71,9 @@ const RECIPES: Record<SoundGroup, Recipe> = {
   }
 }
 
+/** a footstep's loudest 50 ms, as a share of its level (its RMS: level 1 is about a peak of 1) */
+const STEP_RMS = 0.25
+
 const render = (ctx: BaseAudioContext, r: Recipe, seed: number) => {
   const sr = ctx.sampleRate
   const rand = rng(seed)
@@ -71,7 +85,13 @@ const render = (ctx: BaseAudioContext, r: Recipe, seed: number) => {
   const aLow = coef(r.low * vary, sr)
   const aHigh = coef(r.high * vary, sr)
   // noise envelope(s): linear attack, then exponential decay (incremental, no exp per sample)
-  const starts = r.bursts ? Array.from({ length: r.bursts }, (_, i) => (i === 0 ? 0 : Math.floor(rand() * n * 0.6))) : [0]
+  const hits = r.hits
+  const starts = hits
+    ? hits.map(([t], i) => Math.floor((i === 0 ? t : t * (0.85 + rand() * 0.3)) * sr))
+    : r.bursts
+      ? Array.from({ length: r.bursts }, (_, i) => (i === 0 ? 0 : Math.floor(rand() * n * 0.6)))
+      : [0]
+  const strength = hits ? hits.map(([, s], i) => (i === 0 ? s : s * (0.8 + rand() * 0.4))) : starts.map(() => 1)
   const attack = Math.max(1, Math.floor(r.attack * sr))
   const kDecay = Math.exp(-1 / (r.decay * sr))
   const envs = starts.map(() => 1)
@@ -86,16 +106,20 @@ const render = (ctx: BaseAudioContext, r: Recipe, seed: number) => {
   const p2 = new Float64Array(pc)
   const pAmp = new Float64Array(pc)
   const pK = new Float64Array(pc)
+  // a later hit's strike, still to be added (over about a millisecond: no click)
+  const pPend = new Float64Array(pc)
   for (let k = 0; k < pc; k++) {
     const w = (TWO_PI * tone!.f * vary * tone!.ratios[k]) / sr
     pw[k] = 2 * Math.cos(w)
     p1[k] = 0 // sin(0)
     p2[k] = -Math.sin(w) // sin(-w)
-    pAmp[k] = tone!.levels[k] * tone!.level
+    pAmp[k] = tone!.levels[k] * tone!.level * strength[0]
     pK[k] = Math.exp(-1 / (tone!.decays[k] * sr))
   }
   const toneRise = 1 / (0.0015 * sr)
   let lowState = 0
+  const aSoft = r.soft ? coef(r.soft * vary, sr) : 0
+  let softState = 0
   let highState = 0
   let grain = 0
   let peak = 0
@@ -108,8 +132,9 @@ const render = (ctx: BaseAudioContext, r: Recipe, seed: number) => {
     for (let b = 0; b < starts.length; b++) {
       const u = i - starts[b]
       if (u < 0) continue
-      if (u < attack) env += u / attack
-      else env += envs[b] *= kDecay
+      if (u < attack) env += (strength[b] * u) / attack
+      else env += strength[b] * (envs[b] *= kDecay)
+      if (u === 0 && b > 0 && hits) for (let k = 0; k < pc; k++) pPend[k] += tone!.levels[k] * tone!.level * strength[b]
     }
     if (grainP && rand() < grainP) grain = Math.max(grain, 0.3 + rand() * 0.7)
     grain *= grainK
@@ -120,17 +145,35 @@ const render = (ctx: BaseAudioContext, r: Recipe, seed: number) => {
         const x = pw[k] * p1[k] - p2[k]
         p2[k] = p1[k]
         p1[k] = x
+        if (pPend[k] > 0) {
+          const add = pPend[k] * 0.04
+          pAmp[k] += add
+          pPend[k] -= add
+        }
         sum += x * pAmp[k]
         pAmp[k] *= pK[k]
       }
       v += sum * Math.min(1, i * toneRise)
     }
+    if (aSoft) v = softState += aSoft * (v - softState)
     out[i] = v
     const av = v < 0 ? -v : v
     if (av > peak) peak = av
   }
-  // normalise to the group's level, with a short fade at the end
-  const gain = peak > 0 ? r.level / peak : 0
+  // normalise to the group's level, with a short fade at the end. Footsteps by how loud they are (their
+  // loudest 50 ms; peaks kept under 0.95), so no variant stands out: their grit's peaks are chance
+  let gain = peak > 0 ? r.level / peak : 0
+  if (hits && peak > 0) {
+    const w = Math.min(n, Math.floor(0.05 * sr))
+    let sum = 0
+    let most = 0
+    for (let i = 0; i < n; i++) {
+      sum += out[i] * out[i]
+      if (i >= w) sum -= out[i - w] * out[i - w]
+      if (sum > most) most = sum
+    }
+    gain = Math.min((r.level * STEP_RMS) / Math.sqrt(most / w), 0.95 / peak)
+  }
   const fade = Math.floor(0.01 * sr)
   for (let i = 0; i < n; i++) out[i] *= gain * Math.min(1, (n - i) / fade)
   return buffer
@@ -143,3 +186,82 @@ export const VARIANTS = 4
 /** one variant (0..3) of a block sound group: ~2 - 6 ms */
 export const makeSound = (ctx: BaseAudioContext, group: SoundGroup, variant: number) =>
   render(ctx, RECIPES[group], (SOUND_GROUPS.indexOf(group) * VARIANTS + variant + 1) * 7919)
+
+/**
+ * What the ground sounds like underfoot. The block sound groups lump some apart (gravel and snow
+ * break like sand, wool like leaves, metal like stone); steps tell them apart (underfoot.ts).
+ */
+export const STEP_KINDS = ['grass', 'dirt', 'sand', 'gravel', 'snow', 'stone', 'metal', 'wood', 'cloth', 'leaf', 'glass'] as const
+export type StepKind = (typeof STEP_KINDS)[number]
+
+const STEPS: Record<StepKind, Recipe> = {
+  // a soft crunch of blades over a dull pat
+  grass: {
+    level: 0.47, seconds: 0.22, low: 900, high: 6000, attack: 0.005, decay: 0.03, noise: 0.7, grains: 520, grainDecay: 0.0022, grit: 2.4,
+    hits: [[0, 1], [0.085, 0.7]],
+    tone: { f: 85, ratios: [1], levels: [1], decays: [0.022], level: 0.28 }
+  },
+  // a dull thud that crumbles
+  dirt: {
+    level: 0.74, seconds: 0.2, low: 160, high: 1700, attack: 0.003, decay: 0.032, noise: 1, grains: 240, grainDecay: 0.0035, grit: 1.8, soft: 2000,
+    hits: [[0, 1], [0.08, 0.6]],
+    tone: { f: 72, ratios: [1, 1.9], levels: [1, 0.35], decays: [0.03, 0.02], level: 0.5 }
+  },
+  // a soft shuffle
+  sand: {
+    level: 0.38, seconds: 0.24, low: 1300, high: 7500, attack: 0.016, decay: 0.045, noise: 1, grains: 900, grainDecay: 0.0012, grit: 0.9,
+    hits: [[0, 1], [0.09, 0.75]]
+  },
+  // small stones crunching
+  gravel: {
+    level: 0.48, seconds: 0.26, low: 380, high: 4200, attack: 0.004, decay: 0.042, noise: 0.55, grains: 430, grainDecay: 0.0038, grit: 4.5,
+    hits: [[0, 1], [0.09, 0.85]],
+    tone: { f: 80, ratios: [1], levels: [1], decays: [0.02], level: 0.2 }
+  },
+  // packed snow squeaking down
+  snow: {
+    level: 0.45, seconds: 0.26, low: 750, high: 5200, attack: 0.012, decay: 0.045, noise: 0.5, grains: 1400, grainDecay: 0.0009, grit: 4,
+    hits: [[0, 1], [0.1, 0.85]],
+    tone: { f: 110, ratios: [1], levels: [1], decays: [0.028], level: 0.15 }
+  },
+  // a hard tap with a little grit
+  stone: {
+    level: 0.5, seconds: 0.18, low: 1000, high: 5500, attack: 0.0015, decay: 0.022, noise: 1, grains: 350, grainDecay: 0.0015, grit: 2,
+    hits: [[0, 1], [0.075, 0.55]],
+    tone: { f: 95, ratios: [1, 11.5, 18.9], levels: [0.6, 1, 0.5], decays: [0.025, 0.016, 0.01], level: 0.45 }
+  },
+  // a clank that rings a little
+  metal: {
+    level: 0.41, seconds: 0.3, low: 1500, high: 7000, attack: 0.0006, decay: 0.006, noise: 0.6,
+    hits: [[0, 1], [0.08, 0.5]],
+    tone: { f: 380, ratios: [1, 2.76, 5.4, 8.93], levels: [1, 0.7, 0.45, 0.25], decays: [0.1, 0.07, 0.045, 0.03], level: 0.8 }
+  },
+  // a hollow knock on boards
+  wood: {
+    level: 0.6, seconds: 0.22, low: 450, high: 4200, attack: 0.0008, decay: 0.008, noise: 0.7,
+    hits: [[0, 1], [0.085, 0.6]],
+    // (the higher partials: a phone's speaker plays nothing much under 400 Hz)
+    tone: { f: 185, ratios: [1, 2.32, 3.71, 5.6], levels: [1, 0.55, 0.35, 0.25], decays: [0.05, 0.03, 0.018, 0.01], level: 1 }
+  },
+  // a muffled pat (wool, carpet, a bed)
+  cloth: {
+    level: 0.82, seconds: 0.18, low: 110, high: 1100, attack: 0.007, decay: 0.028, noise: 1, soft: 800,
+    hits: [[0, 1], [0.09, 0.55]],
+    tone: { f: 80, ratios: [1], levels: [1], decays: [0.025], level: 0.3 }
+  },
+  // leaves crackling and rustling on
+  leaf: {
+    level: 0.38, seconds: 0.28, low: 1500, high: 7500, attack: 0.006, decay: 0.035, noise: 0.8, grains: 420, grainDecay: 0.0018, grit: 2,
+    hits: [[0, 1], [0.08, 0.8], [0.16, 0.4]]
+  },
+  // a hard tap with a faint ring (glass, ice)
+  glass: {
+    level: 0.44, seconds: 0.22, low: 1600, high: 7000, attack: 0.0006, decay: 0.006, noise: 0.8, grains: 120, grainDecay: 0.001, grit: 1.5,
+    hits: [[0, 1], [0.075, 0.45]],
+    tone: { f: 100, ratios: [1, 21, 31.5, 44], levels: [0.7, 1, 0.6, 0.4], decays: [0.018, 0.045, 0.03, 0.02], level: 0.4 }
+  }
+}
+
+/** one variant (0..3) of a footstep: ~1 - 4 ms */
+export const makeStep = (ctx: BaseAudioContext, kind: StepKind, variant: number) =>
+  render(ctx, STEPS[kind], (STEP_KINDS.indexOf(kind) * VARIANTS + variant + 1) * 6151 + 17)

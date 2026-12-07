@@ -4,7 +4,7 @@ import { isMobile } from '../utils'
 import { Ambient, type Place } from './ambient'
 import { EFFECT_NAMES, makeEffect, type EffectName } from './effects'
 import { Music } from './music'
-import { VARIANTS, makeSound } from './sfx'
+import { STEP_KINDS, VARIANTS, makeSound, makeStep } from './sfx'
 import SynthWorker from './synth.worker?worker'
 import type { SynthJob, SynthRequest, SynthResult } from './synth.worker'
 
@@ -17,7 +17,11 @@ import type { SynthJob, SynthRequest, SynthResult } from './synth.worker'
 /** the old background track was mixed very quietly; the generated music matches its loudness */
 const MUSIC_BASE = 0.06
 const SFX_VOLUME = 0.15
-const STEP_VOLUME = 0.05
+/** footsteps (their own sounds, sfx.ts STEPS: about as loud as the quieter block sounds, under the rest) */
+const STEP_VOLUME = 0.1
+/** others' footsteps: heard this far (blocks), quieter with distance; at most this many at once */
+const STEP_HEARING = 16
+const STEPS_AT_ONCE = 6
 const DIG_VOLUME = 0.07
 const EFFECT_VOLUME: Record<EffectName, number> = {
   open: 0.2,
@@ -85,6 +89,7 @@ const EFFECT_VOLUME: Record<EffectName, number> = {
   isle_chest: 0.2,
   isle_lucky: 0.2,
   isle_phase: 0.24,
+  isle_reward: 0.24,
 }
 /** each creature's sound (by mob type); a hurt one sounds the same, higher */
 const MOB_SOUND: Record<number, EffectName> = { 0: 'groan', 1: 'rattle', 2: 'squelch', 3: 'moo', 4: 'oink', 5: 'baa', 6: 'cluck', 7: 'snort', 8: 'bark', 33: 'neigh', 34: 'meow', 9: 'chitter', 10: 'squelch', 11: 'squelch', 12: 'groan', 13: 'rattle', 14: 'crackle', 15: 'wail', 16: 'squelch', 17: 'squelch', 18: 'groan', 19: 'hmm', 20: 'groan', 21: 'grunt', 22: 'grunt', 23: 'grunt', 24: 'cackle', 25: 'roar', 26: 'hmm', 30: 'blink', 31: 'roar', 32: 'groan' }
@@ -141,19 +146,21 @@ export default class Audio {
       return a
     }
 
-    // block sounds (4 variants per group, for breaking / placing and, quieter, for steps and digging)
-    // and the effects: made in a worker (plain sample math), each installed as it arrives
+    // block sounds (4 variants per group, for breaking / placing and, quieter, for digging), the
+    // effects, then the footsteps (4 per kind of ground): made in a worker (plain sample math), each
+    // installed as it arrives
     this.soundSet = this.groups.map(() => [])
-    this.stepSet = this.groups.map(() => [])
+    this.digSet = this.groups.map(() => [])
+    this.stepBuffers = STEP_KINDS.map(() => [])
     const installSound = (g: number, buffer: AudioBuffer) => {
       const audio = route(new THREE.Audio(listener))
       audio.setBuffer(buffer)
       audio.setVolume(SFX_VOLUME)
       this.soundSet[g].push(audio)
-      const step = route(new THREE.Audio(listener))
-      step.setBuffer(buffer)
-      step.setVolume(STEP_VOLUME)
-      this.stepSet[g].push(step)
+      const dig = route(new THREE.Audio(listener))
+      dig.setBuffer(buffer)
+      dig.setVolume(DIG_VOLUME)
+      this.digSet[g].push(dig)
     }
     const installEffect = (name: EffectName, buffer: AudioBuffer) => {
       this.effects[name] = (MOB_SOUNDS.has(name) ? [0, 1, 2] : [0, 1]).map(() => {
@@ -168,8 +175,10 @@ export default class Audio {
       for (let v = 0; v < VARIANTS; v++) jobs.push({ id: g * VARIANTS + v, kind: 'sound', group, variant: v })
     })
     EFFECT_NAMES.forEach((name, i) => jobs.push({ id: this.groups.length * VARIANTS + i, kind: 'effect', name }))
+    for (const step of STEP_KINDS) for (let v = 0; v < VARIANTS; v++) jobs.push({ id: jobs.length, kind: 'step', step, variant: v })
     const install = (job: SynthJob, buffer: AudioBuffer) => {
       if (job.kind === 'sound') installSound(this.groups.indexOf(job.group), buffer)
+      else if (job.kind === 'step') this.stepBuffers[STEP_KINDS.indexOf(job.step)].push(buffer)
       else installEffect(job.name, buffer)
     }
     const ctx = listener.context
@@ -195,7 +204,14 @@ export default class Audio {
       const next = (i: number) => {
         const job = jobs[i]
         if (!job) return
-        install(job, job.kind === 'sound' ? makeSound(ctx, job.group, job.variant) : makeEffect(ctx, job.name))
+        install(
+          job,
+          job.kind === 'sound'
+            ? makeSound(ctx, job.group, job.variant)
+            : job.kind === 'step'
+              ? makeStep(ctx, job.step, job.variant)
+              : makeEffect(ctx, job.name)
+        )
         idle(() => next(i + 1))
       }
       idle(() => next(0))
@@ -231,11 +247,17 @@ export default class Audio {
   groups: SoundGroup[] = ['grass', 'sand', 'wood', 'leaf', 'dirt', 'stone', 'glass']
 
   soundSet: THREE.Audio[][] = []
-  stepSet: THREE.Audio[][] = []
+  /** the block sounds again, quieter: the ticks while digging */
+  digSet: THREE.Audio[][] = []
+  /** footsteps: 4 variants per kind of ground (sfx.ts STEP_KINDS) */
+  private stepBuffers: AudioBuffer[][] = []
   effects: Partial<Record<EffectName, THREE.Audio[]>> = {}
 
   index = 0
-  private stepIndex = 0
+  private digIndex = 0
+  /** the last footstep's variant (the next is another) and others' steps sounding now */
+  private lastStep = -1
+  private stepsSounding = 0
 
   private syncBgm() {
     // desktop: while the game holds the pointer; phones: while in a world
@@ -318,22 +340,61 @@ export default class Audio {
     sound.play()
   }
 
-  /** a footstep (quiet, a little different each time) */
-  playStep(group: SoundGroup, volume = STEP_VOLUME) {
-    if (this.muted) return
-    this.stepIndex = (this.stepIndex + 1) & 3
-    const set = this.stepSet[this.groups.indexOf(group)]
-    const sound = set?.[this.stepIndex % (set.length || 1)]
-    if (!sound || sound.isPlaying) return
-    sound.setVolume(volume)
-    // the detune applies when it starts (setDetune needs a playing source)
-    sound.detune = (Math.random() - 0.5) * 300
-    sound.play()
+  /**
+   * A footstep on this kind of ground (STEP_KINDS index; underfoot.ts): never the same variant twice
+   * running, a little different in pitch and strength each time. `loud` and `rate` for a landing
+   * (louder, lower). Each step is its own short-lived source: none is skipped for a busy one, and the
+   * pitch is set before it starts (a three.js Audio's detune glides in over its first 30 ms).
+   */
+  playStep(kind: number, loud = 1, rate = 1) {
+    if (this.muted || !this.ready) return
+    this.startStep(kind, STEP_VOLUME * loud * (0.9 + Math.random() * 0.2), rate)
+  }
+
+  /** another player's footstep at (x, y, z) (their feet): quieter with distance, unheard past STEP_HEARING */
+  playStepAt(kind: number, x: number, y: number, z: number) {
+    if (this.muted || !this.ready || !this.playing || this.stepsSounding >= STEPS_AT_ONCE) return
+    this.camera.getWorldPosition(earPos)
+    const d = Math.hypot(x - earPos.x, y - earPos.y, z - earPos.z)
+    if (d > STEP_HEARING) return
+    const near = 1 - d / STEP_HEARING
+    this.startStep(kind, STEP_VOLUME * near * near * (0.9 + Math.random() * 0.2), 1, true)
+  }
+
+  private startStep(kind: number, volume: number, rate: number, others = false) {
+    const set = this.stepBuffers[kind]
+    if (!set?.length || volume <= 0.001) return false
+    let v = Math.floor(Math.random() * set.length)
+    if (v === this.lastStep && set.length > 1) v = (v + 1 + Math.floor(Math.random() * (set.length - 1))) % set.length
+    this.lastStep = v
+    const ctx = this.listener.context
+    const source = ctx.createBufferSource()
+    source.buffer = set[v]
+    // about a semitone either way
+    source.playbackRate.value = rate * (0.95 + Math.random() * 0.1)
+    const gain = ctx.createGain()
+    gain.gain.value = volume
+    source.connect(gain)
+    gain.connect(this.sfx)
+    source.onended = () => {
+      gain.disconnect()
+      if (others) this.stepsSounding--
+    }
+    source.start()
+    if (others) this.stepsSounding++
+    return true
   }
 
   /** a tick while digging at a block */
   playDig(group: SoundGroup) {
-    this.playStep(group, DIG_VOLUME)
+    if (this.muted) return
+    this.digIndex = (this.digIndex + 1) & 3
+    const set = this.digSet[this.groups.indexOf(group)]
+    const sound = set?.[this.digIndex % (set.length || 1)]
+    if (!sound || sound.isPlaying) return
+    // the detune applies when it starts (setDetune needs a playing source)
+    sound.detune = (Math.random() - 0.5) * 300
+    sound.play()
   }
 
   /**

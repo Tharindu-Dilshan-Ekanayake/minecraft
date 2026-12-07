@@ -29,6 +29,7 @@ import {
   bedPartner,
   blockDrops,
   canStand,
+  chestFacing,
   chestFacingOf,
   chestPartner,
   furnaceVariant,
@@ -63,7 +64,7 @@ import { buildTree } from './trees.ts'
 import { CHEST_SIZE, ChestStore } from './chests.ts'
 import { DAY_LENGTH } from './constants.ts'
 import { MOB_DEFS } from './mobs.ts'
-import { HEIGHT } from './constants.ts'
+import { HEIGHT, PLAYER_HALF_WIDTH, PLAYER_HEIGHT } from './constants.ts'
 import { FUEL, FurnaceStore, type FurnaceData, type FurnaceSlot } from './furnace.ts'
 import Inventory, { cleanStack, consumeForPlace, eatHeld, swapHeld, wearForAttack, wearForBreak, type ItemStack, type Slots } from './inventory.ts'
 import {
@@ -114,7 +115,7 @@ import { weatherAt, type Weather } from './weather.ts'
 import { chunkOf, editKey, parseEditKey } from './voxel.ts'
 import { WaterFlow, isWater, waterWants } from './water.ts'
 import { DRY_SECONDS, heatNear, isHeat, soakCells } from './soak.ts'
-import { ISLE_Y, OneBlock, WYRM_STAGE, islandView, isleStand, type Island, type IslandView, type IsleNews } from './oneblock.ts'
+import { ISLE_Y, OneBlock, PLATFORM_RADIUS, REWARD_CELLS, SKYFARER_FIRST, SKYFARER_GAP, SKYFARER_GAP_EXTRA, SKYFARER_STAYS, WYRM_STAGE, islandView, isleStand, skyfarerWares, type Island, type IslandView, type IsleNews } from './oneblock.ts'
 
 /** how far apart two players' eyes may be for a hit (the browser's reach, 3.5 to the body, and slack) */
 const PVP_REACH = 5.5
@@ -124,6 +125,8 @@ const PVP_REACH = 5.5
  */
 const PVP_DAMAGE = BALANCE.combat.pvpDamage
 const PVP_MOST = 19
+/** Creative blows hurt nobody; one lands on a player at most this often (s: their hurt cooldown, as in Survival) */
+const TAP_EVERY = 0.5
 /** written signs a world keeps at most (each is a few dozen bytes in the room state and the save) */
 export const MAX_SIGNS = 4000
 
@@ -155,8 +158,11 @@ const DECAY_AREA = 5
 export type SessionEvents = {
   /** a block changed (multiplayer: broadcast it) */
   onBlock(x: number, y: number, z: number, id: number): void
-  /** a player was hit from (x, z) (after armour; blocked = a raised shield stopped it, amount 0) */
-  onHurt(playerId: string, amount: number, x: number, z: number, blocked?: boolean): void
+  /**
+   * a player was hit from (x, z) (after armour; blocked = a raised shield stopped it, amount 0; tap = a
+   * Creative blow: pushed back, a flash and a cry, amount 0)
+   */
+  onHurt(playerId: string, amount: number, x: number, z: number, blocked?: boolean, tap?: boolean): void
   /** survival multiplayer: a player's blow or arrow hurt another player (the kill message names them) */
   onPvpHit?(attackerId: string, targetId: string): void
   /** a player picked items up (already added to their inventory) */
@@ -368,6 +374,8 @@ export class GameSession {
   private isleRegen = new Map<string, number>()
   /** a new phase's monsters still to come, one by one (world time each comes) */
   private isleWaves: { owner: string; type: MobTypeId; at: number }[] = []
+  /** when the Skyfarer may next land on each island (owner -> world time) */
+  private isleVisitAt = new Map<string, number>()
   /** the players of the last tick (where a hit came from, relative to them) */
   private players: SimPlayer[] = []
   /** alembics that may be brewing (checked once a second) */
@@ -376,6 +384,8 @@ export class GameSession {
   private guards = new Map<string, number>()
   /** each player's last swing at a mob (world time): the next one charges from there */
   private lastSwing = new Map<string, number>()
+  /** Creative: when a blow last landed on each player (TAP_EVERY) */
+  private tapped = new Map<string, number>()
   /** each player's last bow shot (world time): a bow cannot be drawn further than the time since */
   private lastShot = new Map<string, number>()
   private arrowPath: ArrowPath = { hit: 'none', x: 0, y: 0, z: 0, t: 0, mobId: -1 }
@@ -411,7 +421,10 @@ export class GameSession {
       this.brewAll()
       this.omens()
       this.shrines()
-      if (this.oneBlock) this.isleWatch()
+      if (this.oneBlock) {
+        this.isleWatch()
+        this.isleTraders()
+      }
     }
     if (this.decay.size) this.decayLeaves()
   }
@@ -1207,16 +1220,25 @@ export class GameSession {
   // ------------------------------------------------------------ One Block (oneblock.ts)
 
   /**
-   * One Block: the island of `owner` ('' in single player), made in the next free slot (its first block
-   * put down) when they have none; a block missing from it comes back. Null when no slot is left.
+   * One Block: the island of `owner` ('' in single player), made in the next free slot (its wooden
+   * platform and first block put down) when they have none; a block missing from it comes back. Null
+   * when no slot is left.
    */
   ensureIsland(owner: string): Island | null {
     this.oneBlock ??= new OneBlock(this.random)
     const got = this.oneBlock.ensure(owner)
     if (!got) return null
     const { isle } = got
-    if (got.made) this.setBlock(isle.x, isle.y, isle.z, OneBlock.FIRST_BLOCK)
-    else if (!this.isleSolid(isle)) this.setBlock(isle.x, isle.y, isle.z, this.oneBlock.refill(isle))
+    if (got.made) {
+      // the platform a level under the block (only where nothing is: a new single player world's land
+      // may not be loaded yet, and the void's is empty), then the block on its middle
+      for (let dx = -PLATFORM_RADIUS; dx <= PLATFORM_RADIUS; dx++)
+        for (let dz = -PLATFORM_RADIUS; dz <= PLATFORM_RADIUS; dz++) {
+          const here = this.world.getBlock(isle.x + dx, isle.y - 1, isle.z + dz)
+          if (here === B.air || here === B.unloaded) this.setBlock(isle.x + dx, isle.y - 1, isle.z + dz, OneBlock.PLATFORM_BLOCK)
+        }
+      this.setBlock(isle.x, isle.y, isle.z, OneBlock.FIRST_BLOCK)
+    } else if (!this.isleSolid(isle)) this.setBlock(isle.x, isle.y, isle.z, this.oneBlock.refill(isle))
     return isle
   }
 
@@ -1270,11 +1292,12 @@ export class GameSession {
     return id !== B.air && !BLOCK_DEFS[id]?.liquid
   }
 
-  private isleNews(isle: Island, news: IsleNews) {
-    this.events.onIsland?.(isle.owner, islandView(isle), news)
+  /** reward: with a phase finished or the Wyrm fallen, where its chest went (IslandView.w) */
+  private isleNews(isle: Island, news: IsleNews, reward?: 1 | 2) {
+    this.events.onIsland?.(isle.owner, reward ? { ...islandView(isle), w: reward } : islandView(isle), news)
   }
 
-  /** the island's block was broken (it is air for now): the next one, its chest, creature, phase, wave or Wyrm */
+  /** the island's block was broken (it is air for now): the next one, its chest, creature, phase (its reward chest), wave or Wyrm */
   private nextIsleBlock(isle: Island) {
     const ob = this.oneBlock!
     const r = ob.roll(isle)
@@ -1283,6 +1306,8 @@ export class GameSession {
     if (r.chest) this.stock(editKey(x, y, z), r.chest)
     let news: IsleNews = r.chest ? 'chest' : r.rare ? 'lucky' : 'block'
     if (r.mob !== null && this.isleCreature(isle, r.mob)) news = 'mob'
+    // a phase finished: its reward chest beside the block, and a little experience (more each phase)
+    const reward = r.reward ? this.isleReward(isle, r.reward, 4 + 3 * isle.stage) : undefined
     if (r.stage !== null) {
       news = r.wyrm ? 'wyrm' : 'phase'
       // the phase's monsters come one by one after a few seconds (time to get to the shelter)
@@ -1301,8 +1326,71 @@ export class GameSession {
     }
     const kind = news === 'phase' || news === 'wyrm' ? 'isle_phase' : r.chest ? 'isle_chest' : r.rare ? 'isle_lucky' : 'isle_pop'
     this.events.onSpell?.(kind, x + 0.5, y + 0.5, z + 0.5)
-    this.isleNews(isle, news)
+    this.isleNews(isle, news, reward)
     return r.block
+  }
+
+  /**
+   * a reward chest (`table`'s loot, rolled as it is first opened) beside the island's block: the first
+   * group of REWARD_CELLS with a free cell (air, no player or creature in it), in it the cell nearest the
+   * block, on the side of the nearest player when there is a choice; its front to that player (to the
+   * block when nobody is about), a gold sparkle on it, `xp` experience on the block. No room anywhere: the loot drops on the block.
+   * 1: a chest, 2: dropped (the panel says which).
+   */
+  private isleReward(isle: Island, table: string, xp: number): 1 | 2 {
+    let near: SimPlayer | null = null
+    let nearD = Infinity
+    for (const p of this.players) {
+      const d = (p.x - isle.x - 0.5) ** 2 + (p.z - isle.z - 0.5) ** 2
+      if (!p.dead && d < nearD) {
+        nearD = d
+        near = p
+      }
+    }
+    let at: [number, number, number] | null = null
+    for (const group of REWARD_CELLS) {
+      let best = Infinity
+      for (const [dx, dy, dz] of group) {
+        const cx = isle.x + dx
+        const cy = isle.y + dy
+        const cz = isle.z + dz
+        if (cy < 1 || cy >= HEIGHT - 1 || this.world.getBlock(cx, cy, cz) !== B.air || this.cellTaken(cx, cy, cz)) continue
+        const key = (dx * dx + dz * dz) * 1000 + (near ? Math.min(999, (near.x - cx - 0.5) ** 2 + (near.z - cz - 0.5) ** 2) : 0)
+        if (key < best) {
+          best = key
+          at = [cx, cy, cz]
+        }
+      }
+      if (at) break
+    }
+    if (xp > 0) this.sim.spawnOrbs(isle.x + 0.5, isle.y + 1, isle.z + 0.5, xp)
+    if (at) {
+      const [cx, cy, cz] = at
+      this.setBlock(cx, cy, cz, near ? chestFacing(cx + 0.5 - near.x, cz + 0.5 - near.z) : chestFacing(cx - isle.x, cz - isle.z))
+      this.stock(editKey(cx, cy, cz), table)
+      this.events.onSpell?.('isle_reward', cx + 0.5, cy + 0.6, cz + 0.5)
+      return 1
+    }
+    const s = isleStand((bx, by, bz) => this.world.isSolid(bx, by, bz), isle)
+    this.sim.spawnItems(s.x, s.y + 0.5, s.z, enchantFinds(rollLoot(table, this.random), this.random), 0.5)
+    this.events.onSpell?.('isle_reward', s.x, s.y + 0.5, s.z)
+    return 2
+  }
+
+  /** a living player or a creature in cell (x, y, z) (a player's y is their eyes) */
+  private cellTaken(x: number, y: number, z: number) {
+    const w = PLAYER_HALF_WIDTH
+    for (const p of this.players) {
+      const feet = p.y - EYE_HEIGHT
+      if (!p.dead && p.x + w > x && p.x - w < x + 1 && p.z + w > z && p.z - w < z + 1 && feet + PLAYER_HEIGHT > y && feet < y + 1) return true
+    }
+    for (const m of this.sim.mobs.values()) {
+      const d = MOB_DEFS[m.type]
+      const s = m.age < 0 ? 0.5 : 1
+      const h = (d.width * s) / 2
+      if (m.x + h > x && m.x - h < x + 1 && m.z + h > z && m.z - h < z + 1 && m.y + d.height * s > y && m.y < y + 1) return true
+    }
+    return false
   }
 
   /**
@@ -1377,33 +1465,15 @@ export class GameSession {
     this.events.onSpell?.('roar_wyrm', w.x, w.y, w.z)
   }
 
-  /** the Wyrm over an island fell: experience, the reward chest by the block, and the phases begin again (a cycle on) */
+  /** the Wyrm over an island fell: experience, the reward chest beside the block, and the phases begin again (a cycle on) */
   private isleVictory(owner: string, x: number, y: number, z: number) {
     const isle = this.oneBlock?.islands.get(owner)
     for (let k = 0; k < 10; k++) this.sim.spawnOrbs(x + (this.random() - 0.5) * 4, y, z + (this.random() - 0.5) * 4, 40)
     if (!isle) return
-    // the chest beside the block when there is room on the island, else the loot on the block
-    const spots = this.isleSpots(isle, 3)
-    let best = -1
-    let bestD = Infinity
-    for (let k = 0; k < spots.length; k += 3) {
-      const d = (spots[k] - isle.x) ** 2 + (spots[k + 2] - isle.z) ** 2
-      if (d > 0 && d < bestD) {
-        bestD = d
-        best = k
-      }
-    }
-    if (best >= 0) {
-      const [cx, cy, cz] = [spots[best], spots[best + 1], spots[best + 2]]
-      this.setBlock(cx, cy, cz, B.chest_n)
-      this.stock(editKey(cx, cy, cz), 'oneblock/victory')
-    } else {
-      const at = isleStand((bx, by, bz) => this.world.isSolid(bx, by, bz), isle)
-      this.sim.spawnItems(at.x, at.y + 0.5, at.z, enchantFinds(rollLoot('oneblock/victory', this.random), this.random), 0.5)
-    }
+    const reward = this.isleReward(isle, 'oneblock/victory', 0)
     this.oneBlock!.victory(isle)
     this.events.onSpell?.('victory', isle.x + 0.5, isle.y + 1, isle.z + 0.5)
-    this.isleNews(isle, 'victory')
+    this.isleNews(isle, 'victory', reward)
   }
 
   /** island monsters whose time came, island blocks that come back */
@@ -1440,6 +1510,66 @@ export class GameSession {
       if (m.isle === undefined || !w || w.cx === undefined || w.cz === undefined) continue
       if (!this.players.some(p => Math.hypot(p.x - w.cx!, p.z - w.cz!) < 140)) this.sim.mobs.delete(m.id)
     }
+  }
+
+  /**
+   * (each second) the Skyfarer, a trader, lands on an island now and then: from the first phase done on
+   * (not in the Wyrm's), by day, with someone on the island, on a free cell of it near the block (the
+   * platform: never the block, a chest or where someone stands). He barters a few of ISLE_TRADES for the
+   * island's phase for SKYFARER_STAYS s, then flies on (mobs.ts: leaveAt); the next one comes a while
+   * after. Not now (night, nobody there, one there already, no room): another look in 20 s.
+   */
+  private isleTraders() {
+    for (const isle of this.oneBlock!.islands.values()) {
+      if (isle.stage < 1 || isle.stage >= WYRM_STAGE) continue
+      const at = this.isleVisitAt.get(isle.owner)
+      if (at === undefined) {
+        this.isleVisitAt.set(isle.owner, this.time + SKYFARER_FIRST)
+        continue
+      }
+      if (at > this.time) continue
+      const here = this.players.some(p => !p.dead && Math.hypot(p.x - isle.x - 0.5, p.z - isle.z - 0.5) < 16)
+      const spot = isDaytime(this.time) && here && !this.isleTrader(isle) ? this.isleTraderSpot(isle) : null
+      if (!spot) {
+        this.isleVisitAt.set(isle.owner, this.time + 20)
+        continue
+      }
+      const m = this.sim.spawnMob(MobType.peddler, spot[0] + 0.5, spot[1], spot[2] + 0.5)
+      const t = m.town!
+      t.isle = true
+      t.wares = skyfarerWares(isle.stage, isle.cycle, this.random)
+      // (the creatures' own clock, as mobs.ts reads it)
+      t.leaveAt = this.sim.time + SKYFARER_STAYS
+      this.events.onSpell?.('peddler', m.x, m.y + 1, m.z)
+      this.isleNews(isle, 'trader')
+      this.isleVisitAt.set(isle.owner, this.time + SKYFARER_STAYS + SKYFARER_GAP + this.random() * SKYFARER_GAP_EXTRA)
+    }
+  }
+
+  /** the Skyfarer at this island now (null: none) */
+  private isleTrader(isle: Island) {
+    for (const m of this.sim.mobs.values()) if (m.type === MobType.peddler && m.town?.isle && Math.abs(m.x - isle.x) < 16 && Math.abs(m.z - isle.z) < 16) return m
+    return null
+  }
+
+  /** where the Skyfarer lands: an open cell within 3 of the block, about its level, 2 out from it if it can be */
+  private isleTraderSpot(isle: Island): [number, number, number] | null {
+    const spots = this.isleSpots(isle, 3)
+    let best: [number, number, number] | null = null
+    let bestScore = -Infinity
+    for (let k = 0; k < spots.length; k += 3) {
+      const x = spots[k]
+      const y = spots[k + 1]
+      const z = spots[k + 2]
+      if ((x === isle.x && z === isle.z) || Math.abs(y - isle.y) > 2) continue
+      if (isChest(this.world.getBlock(x, y - 1, z)) || this.cellTaken(x, y, z)) continue
+      const score = -Math.abs((x - isle.x) ** 2 + (z - isle.z) ** 2 - 4) + this.random()
+      if (score > bestScore) {
+        bestScore = score
+        best = [x, y, z]
+      }
+    }
+    return best
   }
 
   /** concrete powder next to water hardens into concrete */
@@ -1595,17 +1725,24 @@ export class GameSession {
   }
 
   /**
-   * A player strikes another (survival multiplayer): the same swing rules as a hit on a creature (the
-   * swing's charge, the held weapon and its enchantments, a critical blow while falling); the one hit
-   * takes it as any blow (a shield, armour, Ward), and is pushed back from the striker. Returns the
-   * damage before armour (0: no hit: out of reach, dead, creative, hidden).
+   * A player strikes another (multiplayer): the same swing rules as a hit on a creature (the swing's
+   * charge, the held weapon and its enchantments, a critical blow while falling); the one hit takes it
+   * as any blow (a shield, armour, Ward), and is pushed back from the striker. Creative (the world, or
+   * either of them): the blow lands (pushed back, a red flash and a cry) but hurts nobody and wears
+   * nothing. Returns the damage before armour (0: none: out of reach, dead, hidden, Creative).
    */
   attackPlayer(p: SimPlayer, targetId: string, inv: Inventory, crit = false) {
-    if (p.dead || p.creative || this.creative || targetId === p.id) return 0
+    if (p.dead || targetId === p.id) return 0
     const target = this.players.find(q => q.id === targetId)
-    if (!target || target.dead || target.hidden || target.creative || !this.pvpOpen(targetId)) return 0
+    if (!target || target.dead || target.hidden || !this.pvpOpen(targetId)) return 0
     // within reach (eye to eye: the client's reach to the body plus slack for the network)
     if ((target.x - p.x) ** 2 + (target.y - p.y) ** 2 + (target.z - p.z) ** 2 > PVP_REACH * PVP_REACH) return 0
+    if (this.creative || p.creative || target.creative) {
+      if (this.time - (this.tapped.get(target.id) ?? -1e9) < TAP_EVERY) return 0
+      this.tapped.set(target.id, this.time)
+      this.events.onHurt(target.id, 0, p.x, p.z, false, true)
+      return 0
+    }
     const id = inv.held?.id ?? null
     const charge = chargeOf(this.time - (this.lastSwing.get(p.id) ?? -1e9) + 0.1, id)
     this.lastSwing.set(p.id, this.time)
@@ -2213,7 +2350,7 @@ export class GameSession {
     const peddler = m.type === MobType.peddler
     if (!peddler && t.prof < 0) return null
     const hero = effectLevel(inv.effects, 'hero', this.time)
-    return { mobId, name: peddler ? 'Peddler' : PROFESSIONS[t.prof].name, level: t.level, xp: t.xp, next: nextLevelXp(t), peddler, offers: offersOf(t, hero) }
+    return { mobId, name: peddler ? (t.isle ? 'Skyfarer' : 'Peddler') : PROFESSIONS[t.prof].name, level: t.level, xp: t.xp, next: nextLevelXp(t), peddler, offers: offersOf(t, hero) }
   }
 
   /**

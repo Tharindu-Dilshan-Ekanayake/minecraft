@@ -1,7 +1,8 @@
 /**
  * One Block mode (sim/oneblock.ts): the phases an island's block goes through, by blocks broken.
  * Each phase: what the block turns into (weighted), the creatures that now and then come with it,
- * how often a chest comes instead (and its loot table), and the wave of monsters as it begins.
+ * how often a chest comes instead (and its loot table), and the wave of monsters as it begins. Its
+ * chest table also fills the reward chest put beside the block as the phase before it is finished.
  * Names are block and item names; creatures are MobType names. Checked by oneBlockProblems().
  */
 import type { LootTable } from '../types.ts'
@@ -30,7 +31,7 @@ export type OneBlockPhase = {
 export const ONEBLOCK_PHASES: OneBlockPhase[] = [
   {
     id: 'first',
-    name: 'First Block',
+    name: 'The Lone Block',
     color: '#c9a0ff',
     length: 25,
     // a log to start with (a crafting table, wooden tools), cobblestone for stone ones, then the first chest
@@ -41,7 +42,7 @@ export const ONEBLOCK_PHASES: OneBlockPhase[] = [
   },
   {
     id: 'grass',
-    name: 'Grassland Beginnings',
+    name: 'Green Meadows',
     color: '#7ed957',
     length: 120,
     blocks: [

@@ -388,6 +388,10 @@ const CS = 0.8
  * One other player's visible avatar. `root` is positioned by RemotePlayers
  * (feet position + yaw); the rig lives in a scaled child group.
  */
+/** hurt: green and blue down to this, and a red glow (seen in the dark too) */
+const HURT_GB = 0.42
+const HURT_GLOW = 0.3
+
 export class RemoteAvatar {
   root: THREE.Group
   model: THREE.Group | null = null
@@ -1249,6 +1253,15 @@ export class RemoteAvatar {
     this.origGeos = {}
     this.emote = null
     this.manual = false
+  }
+
+  /** hurt: drawn red for a moment (a blow, an arrow, a fall...): every part, hat and accessory (no new draw call) */
+  setHurt(on: boolean) {
+    for (const m of this.materials) {
+      const l = m as THREE.MeshLambertMaterial
+      l.color.setRGB(1, on ? HURT_GB : 1, on ? HURT_GB : 1)
+      l.emissive?.setRGB(on ? HURT_GLOW : 0, 0, 0)
+    }
   }
 
   dispose() {

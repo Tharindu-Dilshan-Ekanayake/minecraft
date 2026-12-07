@@ -6,9 +6,13 @@
  */
 import type { SoundGroup } from '../../../server/src/sim/blocks.ts'
 import { makeEffect, type EffectName } from './effects'
-import { makeSound } from './sfx'
+import { makeSound, makeStep, type StepKind } from './sfx'
 
-export type SynthJob = { id: number } & ({ kind: 'sound'; group: SoundGroup; variant: number } | { kind: 'effect'; name: EffectName })
+export type SynthJob = { id: number } & (
+  | { kind: 'sound'; group: SoundGroup; variant: number }
+  | { kind: 'step'; step: StepKind; variant: number }
+  | { kind: 'effect'; name: EffectName }
+)
 export type SynthRequest = { sampleRate: number; jobs: SynthJob[] }
 export type SynthResult = { id: number; samples: Float32Array<ArrayBuffer> }
 
@@ -25,7 +29,8 @@ const fakeContext = (sampleRate: number) =>
 self.onmessage = (e: MessageEvent<SynthRequest>) => {
   const ctx = fakeContext(e.data.sampleRate)
   for (const job of e.data.jobs) {
-    const buf = job.kind === 'sound' ? makeSound(ctx, job.group, job.variant) : makeEffect(ctx, job.name)
+    const buf =
+      job.kind === 'sound' ? makeSound(ctx, job.group, job.variant) : job.kind === 'step' ? makeStep(ctx, job.step, job.variant) : makeEffect(ctx, job.name)
     const samples = buf.getChannelData(0)
     ;(self as unknown as Worker).postMessage({ id: job.id, samples } satisfies SynthResult, [samples.buffer])
   }

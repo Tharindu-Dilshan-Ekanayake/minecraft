@@ -28,7 +28,9 @@ export const ACT_BOW = 16
 export const ACT_GUARD = 32
 /** sitting on a chair (decoration, 2026-12) */
 export const ACT_SIT = 64
-export const ACT_MASK = 127
+/** just hurt (any harm: a blow, an arrow, a fall, fire): others see them flash red for a moment */
+export const ACT_HURT = 128
+export const ACT_MASK = 255
 
 /** one full day/night cycle in seconds (Java: 20 minutes) */
 export const DAY_LENGTH = 1200

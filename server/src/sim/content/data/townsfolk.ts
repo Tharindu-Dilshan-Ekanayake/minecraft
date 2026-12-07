@@ -120,6 +120,39 @@ export const PEDDLER_TRADES: Trade[] = [
   T(1, [J, 3], ['red_sand', 8], 6, 1), T(1, [J, 5], ['ember_sand', 4], 4, 1), T(1, [J, 6], ['potion_gills', 1], 2, 1)
 ]
 
+/**
+ * One Block: the Skyfarer's barter (a trader who lands on islands now and then: session.ts isleTraders).
+ * Goods for goods, no jade: what an island piles up (dirt, cobblestone, logs, sand...) for what it lacks
+ * (water as ice, lava, saplings, seeds, eggs, iron...). lv: the island's phase from which he may bring
+ * it (1 Green Meadows .. 10 the Drift); each visit he brings a few (oneblock.ts skyfarerWares).
+ */
+export const ISLE_TRADES: Trade[] = [
+  // Green Meadows on: water for a farm, things to grow, a few hens
+  T(1, ['dirt', 6], ['ice', 1], 4, 1), T(1, ['dirt', 8], ['wheat_seeds', 4], 6, 1), T(1, ['oak_log', 4], ['bone_meal', 6], 6, 1),
+  T(1, ['dirt', 10], ['potato', 3], 6, 1), T(1, ['dirt', 10], ['carrot', 3], 6, 1), T(1, ['oak_log', 6], ['birch_sapling', 2], 4, 1),
+  T(1, ['cobblestone', 12], ['egg', 3], 4, 1),
+  // Underground on: lava (with water: a stone maker), a bucket, iron
+  T(2, ['cobblestone', 24], ['lava_bucket', 1], 2, 1), T(2, ['cobblestone', 10], ['bucket', 1], 2, 1),
+  T(2, ['cobblestone', 16], ['iron_ingot', 2], 4, 1), T(2, ['gravel', 10], ['flint', 4], 4, 1),
+  // Frozen Peaks on
+  T(3, ['snow_block', 8], ['packed_ice', 2], 4, 1), T(3, ['oak_log', 8], ['spruce_sapling', 2], 4, 1), T(3, ['cobblestone', 20], ['leather', 3], 4, 1),
+  // Sunken Shores on
+  T(4, ['sand', 10], ['reeds', 3], 4, 1), T(4, ['clay_ball', 8], ['palm_sapling', 1], 3, 1), T(4, ['sand', 12], ['glass', 8], 4, 1),
+  // Blossom Wilds on
+  T(5, ['oak_log', 10], ['jacaranda_sapling', 1], 3, 1), T(5, ['dirt', 16], ['melon_seeds', 2], 4, 1),
+  T(5, ['dirt', 16], ['pumpkin_seeds', 2], 4, 1), T(5, ['moss_block', 4], ['blueberries', 4], 4, 1),
+  // Murky Marsh on
+  T(6, ['mud', 12], ['willow_sapling', 1], 3, 1), T(6, ['cobblestone', 24], ['string', 6], 4, 1),
+  // Forgotten Crypt on
+  T(7, ['bone', 10], ['saddle', 1], 1, 1), T(7, ['rotten_flesh', 16], ['leather', 4], 4, 1),
+  // Sunscorched Sands on
+  T(8, ['sand', 16], ['cactus', 2], 4, 1), T(8, ['red_sand', 16], ['gold_ingot', 2], 4, 1),
+  // the Cinderlands on
+  T(9, ['cobblestone', 32], ['obsidian', 2], 3, 1), T(9, ['ember_sand', 8], ['glimmer_dust', 4], 3, 1),
+  // the Drift
+  T(10, ['obsidian', 4], ['diamond', 1], 2, 1), T(10, ['obsidian', 6], ['ruby', 1], 2, 1)
+]
+
 /** experience a townsperson needs for each level (2..5) */
 export const LEVEL_XP = [10, 70, 150, 250]
 

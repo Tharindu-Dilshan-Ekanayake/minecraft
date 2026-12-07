@@ -70,11 +70,12 @@ export type EffectName =
   | 'squeeze'
   | 'steam'
   | 'drip'
-  // One Block: the island's next block appears, a chest, a rare block, a new phase
+  // One Block: the island's next block appears, a chest, a rare block, a new phase, a phase's reward chest
   | 'isle_pop'
   | 'isle_chest'
   | 'isle_lucky'
   | 'isle_phase'
+  | 'isle_reward'
 
 const rng = (seed: number) => () => {
   seed = (seed * 1664525 + 1013904223) >>> 0
@@ -723,6 +724,26 @@ const RECIPES: Record<EffectName, (ctx: BaseAudioContext) => AudioBuffer> = {
       })
       rise += (TWO_PI * 1046.5 * (1 + Math.min(1, t / 1.6))) / ctx.sampleRate
       v += Math.sin(rise) * Math.sin(Math.PI * Math.min(1, t / 2.1)) * 0.12
+      return v
+    })
+  },
+  // a phase's reward chest: the lid's hollow knock, a spill of coins, then a bright run up C major
+  // (it sits on the new phase's chord and on the victory fanfare) with a glittering tail
+  isle_reward: ctx => {
+    const coins = [0.11, 0.16, 0.22, 0.27, 0.33, 0.4, 0.46].map((at, i) => [at, 2500 + ((i * 577) % 1600)] as const)
+    const run = [1046.5, 1318.51, 1567.98, 2093, 2637.02]
+    return make(ctx, 1.7, 0.5, 955, (t, r) => {
+      let v = (Math.sin(TWO_PI * 140 * t) * 0.9 + Math.sin(TWO_PI * 215 * t) * 0.4 + (r() * 2 - 1) * 0.45) * Math.min(1, t / 0.003) * Math.exp(-t * 30)
+      for (const [at, f] of coins) {
+        const s = t - at
+        if (s > 0 && s < 0.28) v += (Math.sin(TWO_PI * f * s) + 0.6 * Math.sin(TWO_PI * f * 2.76 * s) + 0.3 * Math.sin(TWO_PI * f * 5.4 * s)) * Math.exp(-s * 24) * 0.26
+      }
+      for (let i = 0; i < run.length; i++) {
+        const s = t - 0.42 - i * 0.07
+        if (s > 0) v += (Math.sin(TWO_PI * run[i] * s) + 0.3 * Math.sin(TWO_PI * run[i] * 2 * s) + 0.12 * Math.sin(TWO_PI * run[i] * 3 * s)) * Math.min(1, s / 0.005) * Math.exp(-s * (3.2 + i * 0.4)) * 0.4
+      }
+      const g = t - 0.6
+      if (g > 0) v += (r() * 2 - 1) * 0.05 * Math.exp(-g * 3) * (0.5 + 0.5 * Math.sin(TWO_PI * 31 * t))
       return v
     })
   },

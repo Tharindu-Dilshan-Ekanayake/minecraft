@@ -136,7 +136,7 @@ export default class GameWorld {
     network.onChunkEdits = buf => terrain.receiveEdits(buf)
     // reconnected (maybe to another room): stream the world again, edits may have changed meanwhile
     network.onReattach = (seed, gen) => terrain.active && terrain.newWorld(seed, [], true, gen)
-    network.onHurt = (amount, x, z, blocked) => this.hitLocal(amount, x, z, blocked)
+    network.onHurt = (amount, x, z, blocked, tap) => this.hitLocal(amount, x, z, blocked, tap)
     network.onExplosion = (_x, _y, _z, blocks) => {
       for (let i = 0; i < blocks.length; i += 3) terrain.setBlock(blocks[i], blocks[i + 1], blocks[i + 2], B.air)
       control.audio.playSound('stone')
@@ -174,19 +174,22 @@ export default class GameWorld {
     network.onSleepers = (n, total) => this.onSleepers?.(n, total)
     network.onMorning = () => this.onMorning?.()
 
-    // attacks: mob under the crosshair within reach (survival multiplayer: or another player, whichever is nearer)
+    // attacks: mob under the crosshair within reach (multiplayer: or another player, whichever is nearer;
+    // Creative blows land but hurt nobody; a Peaceful world has none)
     control.onAttack = (raycaster, maxDistance, crit, assist) => {
       // touch: a monster close to the crosshair counts as aimed at (aiming by dragging is hard)
       const id = this.renderer.pick(raycaster, maxDistance) ?? (assist ? this.assistTarget(raycaster.ray, maxDistance) : null)
       const rp = this.network.remotePlayers
       // (touch: another player close to the crosshair counts too, as monsters do)
-      const pvp = this.online && !this.creative
+      const pvp = this.online && !this.peaceful
       const player = pvp ? rp.pick(raycaster.ray, maxDistance) ?? (assist ? rp.pickNear(raycaster.ray, maxDistance, this.solidAt) : null) : null
       if (player) {
         const m = id ? this.renderer.smoothed.get(id) : undefined
         const mobD = m ? raycaster.ray.origin.distanceTo(tmpV.set(m.x, m.y + 0.8, m.z)) : Infinity
         if (rp.pickedDistance <= mobD) {
           this.predict(inv => wearForAttack(inv), seq => this.network.sendAttackPlayer(seq, player, crit))
+          // they flash red at once (whatever was in our hand: a fist, a block, a tool, a sword)
+          rp.struck(player)
           const s = rp.tracked.get(player)
           if (s) {
             this.onHitMob?.(s.x, s.y - 0.6, s.z, crit)
@@ -619,9 +622,17 @@ export default class GameWorld {
     return true
   }
 
-  /** the local player was hit from (x, z): damage (after armour), knockback, the sound */
-  private hitLocal(amount: number, x: number, z: number, blocked: boolean) {
+  /** the local player was hit from (x, z): damage (after armour), knockback, the sound; tap: a Creative blow */
+  private hitLocal(amount: number, x: number, z: number, blocked: boolean, tap = false) {
     const c = this.control
+    if (tap) {
+      // pushed back with a cry, red for everyone for a moment (ACT_HURT): no harm
+      if (c.survival.tap()) {
+        c.audio.playEffect('hurt')
+        c.knockback(x, z, 6, 5.5)
+      }
+      return
+    }
     if (blocked) {
       c.audio.playEffect('block')
       c.knockback(x, z, 2.5, 0)

@@ -46,9 +46,15 @@ id the client connects to `ws://<page host>:2567` (the local server above).
   highest at midnight, up all night, faint by day. The sky's clock is smooth every frame: single
   player adds the time the simulation has not stepped yet (it steps a tenth of a second at a time, so
   the sun, the light and the clouds moved in small jumps, standing still for 6-12 frames at a time);
-  multiplayer runs its own clock at the real pace and eases it toward the server's time
-  (`Network.worldTime`): following each patch made the sun shiver back and forth when patches
-  came late or bunched, and it never runs backwards now; a night slept through is followed at once.
+  multiplayer runs its own steady clock (`client/src/network/clock.ts`, `WorldClock`): it runs at the
+  real pace and only leans toward the server's time, at most 15 % faster or slower, until they
+  agree. Its guess of the server's time comes from the least late of the patches (they are never
+  early) and slips back slowly, so a busy server running a little slow is followed too. Following
+  each patch (as before, 2026-12-07) made the sky stop dead whenever patches came late, bunched or
+  not at all for a moment (a phone on mobile data, a busy server) and then race to catch up
+  (measured: 43 stalled frames in 75 s on a delayed network, the pace 0.84 - 1.12; now none,
+  0.99 - 1.02). It never stops, jumps or runs backwards; a night slept through is followed at once
+  (behind the sleep fade).
   Caves and covered places are
   dark; torches light them. Zombies and skeletons spawn in darkness (night or caves, never
   near torches) and burn in daylight; animals spawn on grass by day.
@@ -286,14 +292,25 @@ All original or everyday names, every texture painted in code.
 - **Charged swings** (Java 1.9+ rules): after each swing the attack charges up again (the bar
   under the crosshair). Swords are quick (0.6 s), axes slow and heavy; a quick tap does 60 % (Java:
   20 %, so fast clicking and phone taps still hurt; it counts for player-vs-player hits too).
-  **Player against player** (survival multiplayer): blows and arrows hit other players 1.5x as hard
+  **Player against player** (multiplayer): blows and arrows hit other players 1.5x as hard
   (`BALANCE.combat.pvpDamage`: an iron sword wins a fight in 3 hits instead of 4, 4 instead of 7
   through iron armour), but no single one does more than 19 before armour, so nobody falls to one hit
   from full health. On touch controls another player close to the crosshair (about 25 degrees) counts
-  as aimed at, as monsters do. Just joined or back from the dead: 4 s nobody can hurt you.
-  A fully charged hit while falling is a **critical hit** (x 1.5, golden sparks and its own
-  sound). Mobs are briefly invulnerable after a hit (0.4 s; a harder hit then does only the
-  difference). Numbers in `BALANCE.combat`.
+  as aimed at, as monsters do. Just joined or back from the dead: 4 s nobody can hurt you. Anything in
+  the hand hits: an empty hand, a block, food, a bow, a torch, a shield (1, x 1.5 between players),
+  tools and weapons their own damage (every tool beats a bare hand: hoes 1.5 to 3, pickaxes 2 to 5,
+  shovels 2.5 to 5.5, swords 4 to 7, axes 7 to 9); left click, the Attack button, or a tap on the
+  player in tap mode (it never places or eats what you hold). Every blow knocks the other player back.
+  **A hurt player flashes red** for everyone, and their cry is heard from where they are (any harm:
+  blows, arrows, falls, fire): their own browser sets `ACT_HURT` (128 in `PlayerState.act`) for the
+  first 0.4 s of their hurt cooldown; the striker sees the flash at once (`RemotePlayers.struck`, not
+  while the other is still in their cooldown). Dressed avatars tint their own materials, the simple
+  boxes their instance colour: no draw call added. **Creative** worlds: blows land too (pushed back,
+  the red flash, the cry) but hurt nobody and wear nothing, one on a player every half second
+  (`GameSession.attackPlayer` sends the one hit a `tap`; `Survival.tap` starts only the hurt cooldown,
+  so the flash shows). A Peaceful world has no blows. A fully charged hit while falling is a
+  **critical hit** (x 1.5, golden sparks and its own sound). Mobs are briefly invulnerable after a hit
+  (0.4 s; a harder hit then does only the difference). Numbers in `BALANCE.combat`.
 - **Armour**: helmet, chestplate, leggings and boots in leather, copper, gold, bronze, iron, ruby
   and diamond (full sets 7 to 20 points; ruby and diamond add toughness against big hits). Wear it
   from the inventory screen (slots left of the crafting grid), shift-click, or right-click it in
@@ -372,8 +389,26 @@ Cost: one extra render pass with 2 draw calls and a few hundred triangles.
 
 ## Sound and feel
 
-- Footsteps on every material, digging ticks while mining, breaking and placing sounds, doors and
-  gates creaking open and knocking shut, a pop when items are picked up, soft clicks on buttons.
+- **Footsteps** that sound like the ground: their own sounds, not the block-breaking ones
+  (`STEPS` in `client/src/audio/sfx.ts`, made in the worker with the rest: 11 kinds x 4 variants,
+  ~0.2 s each, about 1.7 MB). Each is two hits, the heel then the roll onto the toe: grass crunches
+  softly, dirt thuds, sand shuffles, gravel and snow crunch, stone and glass tap, metal clanks, wood
+  knocks hollow, wool and carpets pat, leaves rustle. `client/src/audio/underfoot.ts` gives each
+  block its kind (the sound groups lump gravel and snow with sand, wool with leaves, metal blocks
+  with stone). The block underfoot is the one holding up most of the body (`supportBlock` in
+  `client/src/control/physics.ts`): at a ledge the grass you stand on, not the air under your middle
+  (that sounded like stone); a carpet, not the floor under it; a fence's top.
+  - One step every 2.08 blocks walked, the classic games' rhythm at this game's pace: about 2.6 a
+    second walking, 3.4 sprinting (a little louder). A walk starts with a step. A running jump
+    lands on a step; a drop of more than a block (a jump, a fall) lands with a heavier thud. Ladders
+    sound their rungs. Sneaking (as in Java), flying, swimming and gliding make none.
+  - Other players' steps are heard from where they walk, within 16 blocks, quieter further off, at
+    most 6 at once (none while they sneak or sit).
+  - Levels by loudness, not peak (no variant stands out): every kind within 3 dB, about as loud as
+    the quieter block sounds; before, sand, snow and gravel steps were nearly silent (-54 dB).
+    Each step is its own short-lived source (none skipped, pitch set before it starts).
+- Digging ticks while mining, breaking and placing sounds, doors and gates creaking open and
+  knocking shut, a pop when items are picked up, soft clicks on buttons.
 - The world's ambience: birdsong in the day, crickets at night, drips and a low wind in caves; the
   generative music on top (`client/src/audio/`). All synthesized in idle time, no audio files.
 - Phones have sound too: it starts with the first tap (browsers need a gesture).
@@ -795,12 +830,13 @@ recipes, 26 enchantments, 27 status effects, 33 kinds of creature (2 bosses).
 
 ## One Block mode
 
-**Not released yet:** the title's card says *Soon* and nothing in the menus opens it
-(`ONEBLOCK_OPEN` in `client/src/features.ts`; a dev build opened with `?oneblock` shows it). Set it
-to `true` to release the mode.
+**Not released yet** (held back as *Soon*, 2026-12-07): the title's card says *Soon* and nothing in
+the menus opens it (`ONEBLOCK_OPEN` in `client/src/features.ts`; a dev build opened with `?oneblock`
+shows it). Set it to `true` to release the mode.
 
-The third game mode on the title (the gold card). You start on a single block in an empty void. Break
-it, and a new block comes in its place, every time. You build your island out of what comes.
+The third game mode on the title (the gold card). You start on a single block on a small wooden
+platform in an empty void. Break it, and a new block comes in its place, every time. You build your
+island out of what comes.
 
 - **The world.** A One Block world is generation `GEN_VOID` (100, `server/src/sim/worldgen.ts`):
   - no land and no realms;
@@ -814,15 +850,30 @@ it, and a new block comes in its place, every time. You build your island out of
     account. Islands are 256 blocks apart, on rings round 0, 0 (1089 places).
   - A guest's island is let go when they leave, like the rest of a guest's progress.
   - Players start and respawn on their own island, unless they have a bed.
+  - A new island starts with a 5 x 5 oak plank platform a level under the block, the block on its
+    middle plank (`PLATFORM_RADIUS`; only where nothing is): room to stand beside the block, and the
+    reward chests land on it. Islands made before it keep what they have.
 - **Phases** (`server/src/sim/content/data/oneblock.ts`). By blocks broken, in order:
-  - First Block (a sure opening: logs, dirt, grass, leaves, cobblestone, then the first chest);
-  - Grassland Beginnings, Underground, Frozen Peaks, Sunken Shores, Blossom Wilds, Murky Marsh;
+  - The Lone Block (a sure opening: logs, dirt, grass, leaves, cobblestone, then the first chest);
+  - Green Meadows, Underground, Frozen Peaks, Sunken Shores, Blossom Wilds, Murky Marsh;
   - Forgotten Crypt, Sunscorched Sands, The Cinderlands, The Drift.
 
   Each phase has weighted blocks, creatures that sometimes come with a block, a chest chance with its
   own loot table, and a wave of monsters as it begins. `oneBlockProblems()` checks every name.
-- **Chests.** A chest comes as the block now and then (never within 5 blocks of the last one). Each
-  new phase starts with one.
+- **Chests.** A chest comes as the block now and then (never within 5 blocks of the last one).
+- **Phase rewards.** Finishing a phase puts a **reward chest beside the block**, filled from the next
+  phase's loot table (the Drift's, with a bow and arrows, for the Wyrm). The block itself is already a
+  block of the new phase, so play goes on at once. Where the chest goes (`REWARD_CELLS` in
+  `oneblock.ts`, `GameSession.isleReward`):
+  - the ring next to the block at its own level, then one level up (on a floor built round it), then
+    rings 2 and 3 the same way, and a level down only after all that;
+  - in each, the free cell nearest the block, on the side of the nearest player when there is a choice;
+  - only air, never a cell with a player or a creature in it; its front faces the block;
+  - with no room anywhere, the loot drops on the block instead.
+
+  A gold burst and a jingle (lid, coins, a run up C major) mark the chest, and a little experience
+  comes on the block (more each phase). The owner's banner says which happened (`IslandView.w`: 1 a
+  chest, 2 dropped).
 - **Creatures from the block.**
   - Animals come only on an island with room to stand. They are kept for good, at most 12 near an
     island.
@@ -832,10 +883,17 @@ it, and a new block comes in its place, every time. You build your island out of
   by day. Waves grow by up to 3 more of each kind in later cycles.
 - **Creatures and the void's edge.** No creature walks off into the void, not even when it is after a
   player. A knockback still sends one over.
+- **The Skyfarer**, an island trader (`GameSession.isleTraders`). 45 s after the first phase is done,
+  by day and with someone on the island, he lands on the platform beside the block, stays 5 minutes
+  ("A visitor!" on the panel) and flies on; he is back 6 to 10 minutes later. Goods for goods, never
+  jade: 6 of the 31 `ISLE_TRADES` (`content/data/townsfolk.ts`) of the phases reached, always one or
+  two from the newest (dirt for ice, seeds or potatoes; cobblestone for a lava bucket or iron ingots;
+  sand for glass; obsidian for diamonds in the Drift). After the first cycle any trade may come. He is
+  not saved: a world loaded later waits for his next visit.
 - **The Wyrm.** After the Drift, the Void Wyrm circles the island ("The Wyrm Wakes").
   - If nobody is near, it flies off and comes back with the next block broken.
-  - When it falls you get a reward chest beside the block and plenty of experience. Then the phases
-    begin again at Grassland, one cycle on.
+  - When it falls you get a reward chest beside the block (placed the same way) and plenty of
+    experience. Then the phases begin again at Green Meadows, one cycle on.
   - The Drift's own Wyrm is not counted as fallen.
 - **Never air.**
   - The server sets the broken block to air without telling anyone, then puts the next block down
@@ -852,19 +910,23 @@ it, and a new block comes in its place, every time. You build your island out of
   - the last block that came, and recoveries;
   - **Home** (also the <kbd>H</kbd> key, in Key Binds) and **Repair**.
 
-  A banner crosses the screen as a phase begins, as the Wyrm comes, and as a new cycle starts. The DOM
-  changes only when the island does.
+  A banner crosses the screen for 5 seconds when a phase is finished: "Tutorial complete!" or
+  "Phase 3 complete!", the new phase's name (or The Wyrm Wakes), a gold reward strip with the chest
+  ("Reward chest beside your block!"), and what comes next (monsters, or new blocks). The Wyrm's fall
+  gets one too. It is as wide as its lines, and on a phone the panel fades under it while it shows.
+  The DOM changes only when the island does.
 - **Sounds**, synthesized like the rest (`client/src/audio/effects.ts`):
   - a soft whoomp and shimmer for each new block;
   - coins and an arpeggio for a chest;
   - a run of bells for a rare block (under 2.5 % of the phase's weights);
-  - a drum and a swelling chord for a new phase.
+  - a drum and a swelling chord for a new phase;
+  - a lid, coins and a bright run for a reward chest (it sits on the phase chord).
 - **Saving.** Single player saves the island in `WorldSave.oneblock`. Multiplayer saves the islands in
   `WorldRecord.oneblock` (both stores).
 - **Making worlds.**
   - Single Player: My World's Create screen has a One Block button.
-  - Multiplayer: Create, Quick Play and the lists use the world's mode (`'oneblock'`; room state
-    `mode` 2).
+  - Multiplayer: Create, Quick Play, Quick Join and the lists use the world's mode (`'oneblock'`;
+    room state `mode` 2).
   - Private Server: a reserved One Block server is made as a void world.
 
 ## Every screen: touch controls, held items, other players

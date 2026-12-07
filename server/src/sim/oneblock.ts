@@ -1,10 +1,11 @@
 /**
  * One Block mode: a void world (worldgen GEN_VOID) where each player has an island that starts as a
- * single block. Broken, the block comes straight back as something else: what, depends on the island's
+ * single block on a small wooden platform. Broken, the block comes straight back as something else: what, depends on the island's
  * phase (content/data/oneblock.ts), which moves on by blocks broken. Now and then the block is a chest
- * (that phase's loot), now and then a creature comes with it, and each new phase begins with a chest
- * and a wave of its monsters. After the last phase the Void Wyrm comes to circle the island; once it
- * falls the phases begin again (a new cycle, bigger waves). This module keeps the islands and rolls
+ * (that phase's loot), now and then a creature comes with it; each phase finished leaves a reward
+ * chest beside the block (the loot of the phase to come) and the next begins with a wave of its
+ * monsters. After the last phase the Void Wyrm comes to circle the island; once it falls the phases
+ * begin again (a new cycle, bigger waves). This module keeps the islands and rolls
  * what comes next; GameSession puts it into the world (blocks, chests, creatures, waves).
  *
  * Single player has one island (owner ''); in multiplayer every player gets their own, ISLE_GAP
@@ -16,17 +17,37 @@ import { VOID_ISLE_Y } from './worldgen.ts'
 import { HEIGHT } from './constants.ts'
 import { ONEBLOCK_PHASES, ONEBLOCK_WYRM_STAGE, type OneBlockPhase } from './content/data/oneblock.ts'
 import { LOOT_REGISTRY } from './content/index.ts'
+import { ISLE_TRADES } from './content/data/townsfolk.ts'
 
 /** blocks between two islands (far past every view distance) */
 export const ISLE_GAP = 256
 /** an island block's height */
 export const ISLE_Y = VOID_ISLE_Y
+/**
+ * a new island's wooden platform: oak planks a level under the block, this far round it (5 x 5), the
+ * block on its middle one: room to stand beside the block and to start building
+ */
+export const PLATFORM_RADIUS = 2
 /** the stage index of the Void Wyrm (after the last phase) */
 export const WYRM_STAGE = ONEBLOCK_PHASES.length
 /** a chest never comes within this many blocks of the last one */
 const CHEST_GAP = 5
 /** a share of a phase's weights under this is a rare block (a "lucky" sparkle) */
 const RARE_SHARE = 0.025
+
+/**
+ * where a phase's reward chest may go round an island's block (offsets), group by group: the ring next
+ * to it at the block's own level, then a level up (on a floor built round the block), then the rings
+ * further out (to 3) the same way, and a level down only after all that. Each group nearest first (the
+ * sides before the corners).
+ */
+export const REWARD_CELLS: [number, number, number][][] = []
+for (const [r, dy] of [[1, 0], [1, 1], [2, 0], [2, 1], [3, 0], [3, 1], [1, -1], [2, -1], [3, -1]]) {
+  const group: [number, number, number][] = []
+  for (let dx = -r; dx <= r; dx++) for (let dz = -r; dz <= r; dz++) if (Math.max(Math.abs(dx), Math.abs(dz)) === r) group.push([dx, dy, dz])
+  group.sort((a, b) => a[0] ** 2 + a[2] ** 2 - (b[0] ** 2 + b[2] ** 2))
+  REWARD_CELLS.push(group)
+}
 
 /** island slots: rings round (0, 0), ring by ring (1089 of them) */
 const SLOTS: [number, number][] = []
@@ -130,13 +151,43 @@ export const isleStand = (solidAt: (x: number, y: number, z: number) => boolean,
 
 /**
  * what happened on an island, for its owner's panel (and sounds): a new block (a chest, a rare one,
- * a creature with it), a new phase (with its chest and wave), the Wyrm (come, come back, fallen),
+ * a creature with it), a new phase (a reward chest for the last, its wave), the Wyrm (come, come back, fallen),
  * a fetch back from the void, the block put back (Repair; fine: there was nothing to put back)
  */
-export type IsleNews = 'block' | 'chest' | 'lucky' | 'mob' | 'phase' | 'wyrm' | 'wyrm_back' | 'victory' | 'recover' | 'repair' | 'fine' | null
+export type IsleNews = 'block' | 'chest' | 'lucky' | 'mob' | 'phase' | 'wyrm' | 'wyrm_back' | 'victory' | 'recover' | 'repair' | 'fine' | 'trader' | null
 
-/** what an island's browser is told (and its panel shows) */
-export type IslandView = { x: number; y: number; z: number; b: number; s: number; i: number; c: number; l: number; r: number; rr: boolean }
+/**
+ * The Skyfarer, a trader who lands on islands (session.ts isleTraders): his first visit this long after
+ * the first phase is done, how long he stays, then the wait for the next (s)
+ */
+export const SKYFARER_FIRST = 45
+export const SKYFARER_STAYS = 300
+export const SKYFARER_GAP = 360
+export const SKYFARER_GAP_EXTRA = 240
+/**
+ * what he brings to an island in phase `stage` (indexes into ISLE_TRADES, in its order): up to 6 of the
+ * trades open by then, two of them from the newest phases; after the first cycle, any of them
+ */
+export const skyfarerWares = (stage: number, cycle: number, random: () => number) => {
+  const top = cycle > 1 ? 10 : Math.max(1, Math.min(10, stage))
+  const open: number[] = []
+  for (let i = 0; i < ISLE_TRADES.length; i++) if (ISLE_TRADES[i].lv <= top) open.push(i)
+  const take = (from: number[], n: number) => {
+    const out: number[] = []
+    const pool = [...from]
+    while (out.length < n && pool.length) out.push(pool.splice(Math.floor(random() * pool.length), 1)[0])
+    return out
+  }
+  const newest = take(open.filter(i => ISLE_TRADES[i].lv >= Math.min(stage, 10) - 1), 2)
+  const rest = take(open.filter(i => !newest.includes(i)), 6 - newest.length)
+  return [...newest, ...rest].sort((a, b) => a - b)
+}
+
+/**
+ * what an island's browser is told (and its panel shows). w only comes with the news of a phase
+ * finished or the Wyrm fallen: 1 the reward chest is beside the block, 2 no room, its loot dropped on it
+ */
+export type IslandView = { x: number; y: number; z: number; b: number; s: number; i: number; c: number; l: number; r: number; rr: boolean; w?: 1 | 2 }
 export const islandView = (i: Island): IslandView => ({ x: i.x, y: i.y, z: i.z, b: i.breaks, s: i.stage, i: i.inStage, c: i.cycle, l: i.last, r: i.recoveries, rr: i.rare })
 
 /** what comes after a break */
@@ -154,6 +205,8 @@ export type IsleRoll = {
   wave: [MobTypeId, number][]
   /** the Wyrm's stage began */
   wyrm: boolean
+  /** a phase was finished: its reward chest's loot table (the chest goes beside the block) */
+  reward: string | null
 }
 
 type SavedIsle = { o: string; s: number; b: number; st: number; i: number; c: number; l: number; r: number; sc: number }
@@ -207,30 +260,27 @@ export class OneBlock {
 
   /** the block a new island starts with */
   static readonly FIRST_BLOCK = B.grass_block
+  /** what its platform is made of */
+  static readonly PLATFORM_BLOCK = B.oak_planks
 
   /** the island's block was broken: count it, move the phase on, and say what comes now */
   roll(isle: Island): IsleRoll {
     isle.breaks++
     isle.inStage++
     isle.sinceChest++
-    const out: IsleRoll = { block: B.grass_block, chest: null, mob: null, rare: false, stage: null, wave: [], wyrm: false }
-    // the phase is done: the next one begins (with its chest and its wave)
+    const out: IsleRoll = { block: B.grass_block, chest: null, mob: null, rare: false, stage: null, wave: [], wyrm: false, reward: null }
+    // the phase is done: a reward chest for it (the loot of the phase to come; the Drift's, a bow and
+    // arrows among it, for the Wyrm), and the next begins with its wave; the block is the new phase's
     if (isle.stage < WYRM_STAGE && isle.inStage >= PHASES[isle.stage].data.length) {
       isle.stage++
       isle.inStage = 0
+      isle.sinceChest = 0
       out.stage = isle.stage
       out.wyrm = isle.stage === WYRM_STAGE
       const p = phaseOf(isle.stage)
-      if (!out.wyrm) {
-        out.chest = p.data.chest
-        out.block = B.chest_n
-        isle.sinceChest = 0
-        // bigger each cycle (up to 3 more of each kind)
-        out.wave = p.wave.map(([t, n]) => [t, n + Math.min(3, isle.cycle - 1)])
-        isle.last = out.block
-        isle.rare = false
-        return out
-      }
+      out.reward = p.data.chest
+      // bigger each cycle (up to 3 more of each kind)
+      if (!out.wyrm) out.wave = p.wave.map(([t, n]) => [t, n + Math.min(3, isle.cycle - 1)])
     }
     const p = phaseOf(isle.stage)
     // the tutorial's sure start

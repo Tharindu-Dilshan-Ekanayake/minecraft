@@ -10,13 +10,14 @@
  *  - Each trade runs out after its uses; at its workstation a townsperson restocks twice a day.
  *    Trades used up often get dearer (demand); trades nobody wants get cheaper again.
  *  - A Village Hero (won a raid) pays less; so does anyone at a townsperson they cured.
- *  - The peddler sells a few random wares from PEDDLER_TRADES and never restocks.
+ *  - The peddler sells a few random wares from PEDDLER_TRADES and never restocks. On a One Block island
+ *    the Skyfarer (a peddler with isle set) barters a few of ISLE_TRADES the same way.
  */
 import { BALANCE } from './content/data/balance.ts'
 import { BLOCK_DATA, BLOCK_LIMIT } from './content/index.ts'
-import { LEVEL_XP, PEDDLER_TRADES, PROFESSIONS, type Trade } from './content/data/townsfolk.ts'
+import { ISLE_TRADES, LEVEL_XP, PEDDLER_TRADES, PROFESSIONS, type Trade } from './content/data/townsfolk.ts'
 
-export { PROFESSIONS, PEDDLER_TRADES } from './content/data/townsfolk.ts'
+export { PROFESSIONS, PEDDLER_TRADES, ISLE_TRADES } from './content/data/townsfolk.ts'
 
 /** a townsperson's (or peddler's) trading state */
 export type Town = {
@@ -36,8 +37,9 @@ export type Town = {
   restockAt: number
   /** cured from a hollow townsperson: cheaper trades */
   cured: boolean
-  /** the peddler: indexes into PEDDLER_TRADES, and when he leaves */
+  /** the peddler: indexes into PEDDLER_TRADES (the Skyfarer, isle: into ISLE_TRADES), and when he leaves */
   wares?: number[]
+  isle?: boolean
   leaveAt?: number
 }
 
@@ -52,7 +54,7 @@ for (const b of BLOCK_DATA) {
 }
 
 /** the trades a townsperson (or the peddler) has, unlocked or not */
-export const tradeList = (t: Town): Trade[] => (t.wares ? t.wares.map(i => PEDDLER_TRADES[i]).filter(Boolean) : t.prof >= 0 ? PROFESSIONS[t.prof].trades : [])
+export const tradeList = (t: Town): Trade[] => (t.wares ? t.wares.map(i => (t.isle ? ISLE_TRADES : PEDDLER_TRADES)[i]).filter(Boolean) : t.prof >= 0 ? PROFESSIONS[t.prof].trades : [])
 
 /** what a trade costs now: its price, plus demand, less for a hero (level) and a cured townsperson; 1..64 */
 export const tradePrice = (tr: Trade, demand: number, hero: number, cured: boolean) => {

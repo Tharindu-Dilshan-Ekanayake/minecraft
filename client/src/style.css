@@ -3462,23 +3462,31 @@ body.mobile .ob-panel {
   pointer-events: auto;
 }
 body.mobile .ob-btn { padding: 7px 0; }
+/* the banner shows over it on a small screen: it fades for that while */
+body.mobile .ob-panel { transition: opacity 0.3s; }
+body.mobile .ob-panel.dim { opacity: 0.18; }
 /* a phone on its side: at the top, and shorter open (no subtitle or footer, tighter lines) */
 body.mobile:not(.portrait) .ob-panel { top: calc(10px + var(--safe-t, 0px)); font-size: 0.74rem; padding: 5px 8px 6px; }
 body.mobile:not(.portrait) .ob-sub,
 body.mobile:not(.portrait) .ob-foot { display: none; }
 body.mobile:not(.portrait) .ob-stats { gap: 0 8px; margin: 4px 0; }
 body.mobile:not(.portrait) .ob-btn { padding: 5px 0; }
-/* the banner as a phase begins (the Wyrm, a new cycle) */
+/* the banner as a phase is finished (its reward, the next phase or the Wyrm) and as the Wyrm falls */
 .ob-banner {
   --ob-c: #fff;
   position: fixed;
   left: 50%;
   top: 22%;
-  z-index: 6;
+  /* under the screens (inventory, chest, trading: 3): one opened as it shows covers it (it hid a trade list) */
+  z-index: 2;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 2px;
+  /* as wide as its lines (left: 50% alone would hold it to half the screen: a phone upright wraps it) */
+  box-sizing: border-box;
+  width: max-content;
+  max-width: 94vw;
   padding: 10px 28px 12px;
   font-family: 'Pixelify Sans', Avenir, Helvetica, Arial, sans-serif;
   color: #fff;
@@ -3490,7 +3498,7 @@ body.mobile:not(.portrait) .ob-btn { padding: 5px 0; }
   pointer-events: none;
   visibility: hidden;
 }
-.ob-banner.show { visibility: visible; animation: ob-banner 4.2s ease-out forwards; }
+.ob-banner.show { visibility: visible; animation: ob-banner 5s ease-out forwards; }
 @keyframes ob-banner {
   0% { opacity: 0; transform: translate(-50%, -10px) scale(0.92); }
   8% { opacity: 1; transform: translate(-50%, 0) scale(1.04); }
@@ -3498,7 +3506,7 @@ body.mobile:not(.portrait) .ob-btn { padding: 5px 0; }
   82% { opacity: 1; transform: translate(-50%, 0); }
   100% { opacity: 0; transform: translate(-50%, -6px); }
 }
-.ob-banner small { font-size: 0.8rem; letter-spacing: 4px; text-transform: uppercase; color: var(--ob-c); }
+.ob-banner small { font-size: 0.8rem; letter-spacing: 4px; text-transform: uppercase; color: var(--ob-c); text-shadow: 2px 2px 0 #000, 0 0 8px rgba(0, 0, 0, 0.85); }
 .ob-banner b {
   font-size: clamp(1.6rem, 5.5vw, 2.6rem);
   font-weight: normal;
@@ -3507,12 +3515,45 @@ body.mobile:not(.portrait) .ob-btn { padding: 5px 0; }
   text-shadow: 3px 3px 0 #000, 0 0 18px var(--ob-c);
 }
 .ob-banner span { max-width: 80vw; font-size: 0.92rem; opacity: 0.92; }
+/* the reward: a gold strip with the chest, popping in a moment after the title */
+.ob-banner .ob-reward {
+  display: none;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0 3px;
+  padding: 3px 18px 3px 10px;
+  font-style: normal;
+  font-size: 1.05rem;
+  color: #fff3c4;
+  text-shadow: 2px 2px 0 #3a2400;
+  background: linear-gradient(90deg, rgba(176, 116, 16, 0), rgba(176, 116, 16, 0.92) 16%, rgba(176, 116, 16, 0.92) 84%, rgba(176, 116, 16, 0));
+  box-shadow: inset 0 1px 0 rgba(255, 226, 140, 0.5), inset 0 -1px 0 rgba(60, 36, 0, 0.55);
+}
+.ob-banner.reward .ob-reward { display: flex; }
+.ob-banner.show.reward .ob-reward { animation: ob-reward 0.5s 0.3s ease-out backwards; }
+.ob-banner .ob-reward i {
+  width: 26px;
+  height: 26px;
+  background: center / contain no-repeat;
+  image-rendering: pixelated;
+  filter: drop-shadow(0 0 6px #ffd84a);
+}
+.ob-banner.show.reward .ob-reward i { animation: ob-chest 1s 0.7s ease-in-out 3; }
+.ob-banner .ob-reward span { max-width: none; font-size: inherit; opacity: 1; }
+@keyframes ob-reward {
+  0% { opacity: 0; transform: scale(0.6); }
+  60% { opacity: 1; transform: scale(1.08); }
+  100% { transform: scale(1); }
+}
+@keyframes ob-chest { 50% { transform: translateY(-3px) rotate(-8deg) scale(1.12); } }
 @media (prefers-reduced-motion: reduce) {
   .ob-cube.hop,
   .ob-panel.boss .ob-fill,
   .ob-last.lucky,
   .ob-last.chest { animation: none; }
   .ob-banner.show { animation: none; opacity: 1; transform: translate(-50%, 0); }
+  .ob-banner.show.reward .ob-reward,
+  .ob-banner.show.reward .ob-reward i { animation: none; }
 }
 /* the title's One Block card: gold, under the other two, the chest bobbing */
 .mode-cards { flex-wrap: wrap; }
