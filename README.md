@@ -1000,6 +1000,13 @@ island out of what comes.
     `server/src/sim/constants.ts`) and a swing counter; they are only looks, the server checks the
     real hits, bites and blocks on their own messages. Six bones are turned from their rest pose,
     no allocation per frame; players more than 40 blocks away keep their last pose.
+  - **Solid** (`Control.bumpPlayers`). Players bump into each other, as in the classic games: walking
+    or sprinting into another stops at their body (0.6 apart, middle to middle) and slides round it;
+    nobody walks through anybody or stands on a head. Two players in one place (a teleport, a
+    respawn) ease apart at 2.5 blocks a second each, never into a wall nor off an edge while
+    sneaking. No block can be put inside another player either. Each game moves only its own player,
+    against the others as drawn (`RemotePlayers.solids`: those within 8 blocks, filled each frame
+    with no allocation); the dead are not in the way.
 
 ## Options
 
