@@ -1277,7 +1277,14 @@ Like the rest of the game's art, their textures and icons are original pixel art
   the same world generator, so every client and the server see the same terrain. Players are
   only ever placed by the matchmaker (`joinOrCreate` with the world id); the game never moves
   anyone between rooms itself.
-- **Multiplayer menu.** **Multiplayer** opens it, always on the **Browse Worlds** tab (the first one):
+- **Quick Join** (the title's big first button, under the mode cards; green, blue in Creative, gold in
+  One Block) is one tap into online play: it asks `/api/quickplay` for the busiest active world of the
+  chosen mode with a free public seat and no queue, and joins it (a new world when every one is
+  full, as Quick Play does). The button itself says what is happening ("Finding a world...",
+  "Joining Oak Town...", then "World Full" or "Server Offline" for a moment on a failure); nothing
+  else opens. Without internet it opens My World instead. `UI.quickJoinFromTitle`.
+- **Multiplayer menu.** **Multiplayer** (the plain button under Quick Join) opens it, always on the
+  **Browse Worlds** tab (the first one):
   - **Continue**: the world you played last, with its online count (`?world=W02` picks one in
     development). **Quick Play** (next to it; the only button for a new player) joins the most
     populated active world that still has a public seat and no queue, and only makes a new world

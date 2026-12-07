@@ -152,11 +152,17 @@ body.title-photo .menu.start::after {
   box-shadow: 0 0 0 2px #fff, 0 6px 0 2px rgba(0, 0, 0, 0.3), 0 0 22px rgba(140, 255, 120, 0.35);
 }
 .menu.start .button:active { transform: translateY(1px); }
-/* Multiplayer is the first and the biggest button: wider, taller, bigger letters, and green so it draws the eye */
-.menu.start #multiplayer {
+/* Quick Join is the first and the biggest button: wider, taller, bigger letters, and green so it draws
+   the eye (one tap into the busiest world; Multiplayer, the lists, is the plain button under it) */
+.menu.start #quick-join {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
   width: min(360px, 88vw);
   font-size: 1.7rem;
-  padding: 20px 10px;
+  line-height: 1.1;
+  padding: 14px 10px 12px;
   background:
     repeating-conic-gradient(rgba(255, 255, 255, 0.05) 0 25%, transparent 0 50%) 0 0 / 6px 6px,
     linear-gradient(#5fc23f, #3e8f2a);
@@ -164,9 +170,16 @@ body.title-photo .menu.start::after {
   box-shadow: 0 0 0 2px #111, 0 4px 0 2px rgba(0, 0, 0, 0.35), 0 0 18px rgba(140, 255, 120, 0.3);
   text-shadow: 2px 2px 0 #1d4a14;
 }
-.menu.start #multiplayer:hover { filter: brightness(1.12); }
+.menu.start #quick-join:hover { filter: brightness(1.12); }
+.menu.start #quick-join:disabled { filter: saturate(0.6) brightness(0.9); cursor: progress; transform: none; }
+/* it could not join: the reason, red for a moment */
+.menu.start #quick-join.bad .quick-name { color: #ffd4d4; }
+.menu.start #quick-join .quick-sub { font-size: 0.8rem; font-weight: normal; opacity: 0.85; text-shadow: 1px 1px 0 #1d4a14; }
+/* while it connects the one line says what is happening */
+.menu.start #quick-join.busy .quick-sub { display: none; }
 @media (max-height: 520px) {
-  .menu.start #multiplayer { font-size: 1.3rem; padding: 10px 8px; }
+  .menu.start #quick-join { font-size: 1.3rem; padding: 8px 8px 6px; }
+  .menu.start #quick-join .quick-sub { font-size: 0.7rem; }
   .title-logo { margin: -18vh 0 2vh; }
   .logo { font-size: clamp(32px, 7vw, 64px); }
   .tagline { margin-top: 8px; }
@@ -185,6 +198,7 @@ body.title-photo .menu.start::after {
 }
 
 /* the title's two steps: first the game modes (.pick-mode), then the chosen mode's play buttons */
+.menu.start.pick-mode #quick-join,
 .menu.start.pick-mode #multiplayer,
 .menu.start.pick-mode #play,
 .menu.start.pick-mode #private-server,
@@ -195,6 +209,7 @@ body.title-photo .menu.start::after {
 /* a short rise as a step comes in */
 .menu.start .mode-pick,
 .menu.start .mode-back,
+.menu.start #quick-join,
 .menu.start #multiplayer,
 .menu.start #play,
 .menu.start #private-server { animation: menu-step-in 0.22s ease-out; }
@@ -308,6 +323,7 @@ body.title-photo .menu.start::after {
   .mode-card.survival .mode-icon,
   .menu.start .mode-pick,
   .menu.start .mode-back,
+  .menu.start #quick-join,
   .menu.start #multiplayer,
   .menu.start #play,
   .menu.start #private-server { animation: none; }
@@ -3132,7 +3148,7 @@ body.mobile:not(.portrait):not(.realm-cinder):not(.realm-drift):has(.minimap:not
   }
   .menu.start .tagline { margin-top: 6px; padding: 3px 12px; font-size: 12px; }
   .menu.start .button { padding: 5px 6px; margin-bottom: 7px; font-size: 1rem; }
-  .menu.start #multiplayer { padding: 13px 10px; font-size: 1.4rem; }
+  .menu.start #quick-join { padding: 9px 10px 7px; font-size: 1.4rem; }
   .menu.start .menu-row .button { margin-bottom: 0; }
   .menu-foot { bottom: calc(6px + var(--safe-b)); font-size: 11px; }
   /* the name badge: smaller, in the corner, clear of the logo */
@@ -3169,12 +3185,9 @@ body.mobile:not(.portrait):not(.realm-cinder):not(.realm-drift):has(.minimap:not
 @keyframes mode-swell { 50% { transform: translateY(-3px) scale(1.08); } }
 .mode-back.creative { border-color: rgba(159, 220, 255, 0.65); }
 .mode-back.creative .mode-back-arrow { color: #bfe6ff; }
-/* creative's play step: the big first button (Multiplayer) is blue */
-.menu.start.creative-mode #multiplayer,
-.menu.start.creative-mode #multiplayer:hover {
-  width: min(360px, 88vw);
-  font-size: 1.7rem;
-  padding: 20px 10px;
+/* creative's play step: the big first button (Quick Join) is blue */
+.menu.start.creative-mode #quick-join,
+.menu.start.creative-mode #quick-join:hover {
   background:
     repeating-conic-gradient(rgba(255, 255, 255, 0.05) 0 25%, transparent 0 50%) 0 0 / 6px 6px,
     linear-gradient(#3fa9d6, #2a6f9b);
@@ -3182,10 +3195,8 @@ body.mobile:not(.portrait):not(.realm-cinder):not(.realm-drift):has(.minimap:not
   box-shadow: 0 0 0 2px #111, 0 4px 0 2px rgba(0, 0, 0, 0.35), 0 0 18px rgba(120, 200, 255, 0.3);
   text-shadow: 2px 2px 0 #143a55;
 }
-.menu.start.creative-mode #multiplayer:hover { filter: brightness(1.12); }
-@media (max-height: 520px) {
-  .menu.start.creative-mode #multiplayer { font-size: 1.3rem; padding: 10px 8px; }
-}
+.menu.start.creative-mode #quick-join .quick-sub { text-shadow: 1px 1px 0 #143a55; }
+.menu.start.creative-mode #quick-join:hover { filter: brightness(1.12); }
 @media (prefers-reduced-motion: reduce) {
   .mode-card.creative .mode-icon { animation: none; }
 }
@@ -3526,15 +3537,16 @@ body.mobile:not(.portrait) .ob-btn { padding: 5px 0; }
 .mode-card.oneblock:active { transform: translateY(1px); }
 .mode-back.oneblock { border-color: rgba(255, 216, 100, 0.7); }
 .mode-back.oneblock .mode-back-arrow { color: #ffe08a; }
-.menu.start.oneblock-mode #multiplayer,
-.menu.start.oneblock-mode #multiplayer:hover {
+.menu.start.oneblock-mode #quick-join,
+.menu.start.oneblock-mode #quick-join:hover {
   background:
     repeating-conic-gradient(rgba(255, 255, 255, 0.05) 0 25%, transparent 0 50%) 0 0 / 6px 6px,
     linear-gradient(#d9a52c, #a06a12);
   border-color: #ffe08a #5c3a06 #5c3a06 #ffe08a;
   text-shadow: 2px 2px 0 #4a2e04;
 }
-.menu.start.oneblock-mode #multiplayer:hover { filter: brightness(1.1); }
+.menu.start.oneblock-mode #quick-join .quick-sub { text-shadow: 1px 1px 0 #4a2e04; }
+.menu.start.oneblock-mode #quick-join:hover { filter: brightness(1.1); }
 @media (max-height: 520px) {
   .mode-card.oneblock { padding: 5px 10px; }
   .mode-card.oneblock .mode-icon { width: 26px; height: 26px; }

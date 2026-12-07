@@ -346,12 +346,14 @@ export default class UI {
     this.modeBack.innerHTML = '<span class="mode-back-arrow">&#9664;</span><i class="mode-icon"></i><span class="mode-back-name">Survival</span><small>Change mode</small>'
     this.modeBack.addEventListener('click', () => this.setMenuStep('mode'))
     this.modeIcons = modeIcons
-    this.multiplayer?.before(this.modePick, this.modeBack)
+    // the mode cards, then the chosen mode's bar right above its play buttons (Quick Join first)
+    ;(this.quickJoinBtn ?? this.multiplayer)?.before(this.modePick, this.modeBack)
     this.chooseMode('survival')
     this.setMenuStep('mode')
 
     // multiplayer: the menu (Continue, My Worlds, Browse, Create, Join by Code, Join Friend)
     this.multiplayer?.addEventListener('click', () => this.openMultiplayer())
+    this.quickJoinBtn?.addEventListener('click', () => void this.quickJoinFromTitle())
     this.privateBtn?.addEventListener('click', () => this.openPrivate())
     // the pause menu of a private server's creator: its address, Copy
     this.addressEl?.addEventListener('click', e => {
@@ -888,6 +890,10 @@ export default class UI {
   save = document.querySelector('#save')
   multiplayer = document.querySelector('#multiplayer')
   privateBtn = document.querySelector('#private-server')
+  /** the title's Quick Join: one tap into the busiest world of the chosen mode */
+  quickJoinBtn = document.querySelector<HTMLButtonElement>('#quick-join')
+  /** a Quick Join from the title is running: its button shows the connection's state */
+  private quickFromTitle = false
   /** the game modes on the title (Survival; Creative coming soon) */
   private modePick = document.createElement('div')
   /** step two's header: the chosen mode, back to the modes */
@@ -1033,7 +1039,8 @@ export default class UI {
    * fromPanel: a retry of the busy panel (one try each; the panel is the retry loop).
    */
   async joinWorld(target: WorldTarget, opts: { fromPanel?: boolean; label?: string; quick?: boolean } = {}): Promise<'joined' | 'full' | 'failed'> {
-    const button = this.multiplayer
+    // joins from the title show their state on the button that started them (Quick Join says what it is doing itself)
+    const button = this.quickFromTitle ? null : this.multiplayer
     const fromPanel = !!opts.fromPanel
     if (this.joining || this.playing) return 'failed'
     // waiting for another world: this is a visit (the world played last stays the same)
@@ -1115,6 +1122,9 @@ export default class UI {
       } else if (this.mpScreen.isOpen) {
         this.mpScreen.setStatus(long, true)
         boxity.screen('panel')
+      } else if (this.quickFromTitle) {
+        boxity.screen('menu')
+        this.quickSay(short)
       } else {
         boxity.screen('menu')
         if (button) {
@@ -1138,19 +1148,66 @@ export default class UI {
       try {
         pick = await quickPlay(this.queue.active ? [this.queue.worldId] : [], this.gameMode)
       } catch (e) {
-        this.mpScreen.setStatus(e instanceof ApiError && e.kind === 'offline' ? 'Could not reach the server' : 'Quick Play is not available right now', true)
+        this.quickStatus(e instanceof ApiError && e.kind === 'offline' ? 'Could not reach the server' : 'Quick Play is not available right now', true)
         return 'failed'
       }
       const user = boxity.getUser()
       const target: WorldTarget = pick.worldId
         ? { worldId: pick.worldId }
         : { create: true, mode: this.gameMode, publicName: user ? `${user.displayName || user.username}'s World`.slice(0, 32) : 'New World' }
-      this.mpScreen.setStatus(pick.worldId ? `Joining ${pick.publicName || pick.worldId}...` : 'Every world is full: making a new one...')
+      this.quickStatus(pick.worldId ? `Joining ${pick.publicName || pick.worldId}...` : 'Every world is full: making a new one...')
       const r = await this.joinWorld(target, { quick: true, label: pick.publicName || pick.worldId || '' })
       if (r !== 'full') return r
     }
-    this.mpScreen.setStatus('Every world filled up just now. Try again in a moment.', true)
+    this.quickStatus('Every world filled up just now. Try again in a moment.', true)
     return 'failed'
+  }
+
+  /** Quick Play's progress: on the multiplayer menu when it is open, else on the title's Quick Join button */
+  private quickStatus(text: string, bad = false) {
+    if (this.quickFromTitle) this.quickSay(text, bad)
+    else this.mpScreen.setStatus(text, bad)
+  }
+
+  /** the Quick Join button's one line while it works (its own name again when done) */
+  private quickSay(text: string, bad = false) {
+    const b = this.quickJoinBtn
+    if (!b) return
+    const name = b.querySelector('.quick-name')
+    if (name) name.textContent = text
+    b.classList.toggle('busy', text !== 'Quick Join')
+    b.classList.toggle('bad', bad)
+  }
+
+  /**
+   * The title's Quick Join: the busiest world of the chosen mode with a free seat, with one tap (no
+   * list). Without internet My World opens instead (its note says so). The button says what is
+   * happening; a failure stays on it for a moment, then it is itself again.
+   */
+  async quickJoinFromTitle() {
+    if (this.playing || this.joining || this.quickFromTitle) return
+    if (!navigator.onLine) {
+      this.openWorlds()
+      return
+    }
+    const b = this.quickJoinBtn
+    this.quickFromTitle = true
+    if (b) b.disabled = true
+    this.quickSay('Finding a world...')
+    boxity.screen('lobby')
+    try {
+      const r = await this.quickPlay()
+      if (r === 'joined') this.quickSay('Quick Join')
+      else {
+        // the button keeps the reason for a moment (it reads "World Full", "Server Offline"...)
+        await new Promise(res => setTimeout(res, 1800))
+        this.quickSay('Quick Join')
+      }
+    } finally {
+      this.quickFromTitle = false
+      if (b) b.disabled = false
+      if (!this.playing) boxity.screen('menu')
+    }
   }
 
   /** "Your world has space! Join now?": leave the world we are in (single player is saved), then join */
@@ -1631,6 +1688,7 @@ export default class UI {
     this.crossHair.classList.remove('hidden')
     this.feature?.classList.add('hidden')
     this.multiplayer?.classList.add('hidden')
+    this.quickJoinBtn?.classList.add('hidden')
     this.privateBtn?.classList.add('hidden')
     this.refreshTitleButtons()
     this.hotbar.setVisible(true)
@@ -1680,6 +1738,7 @@ export default class UI {
     this.current = null
     this.feature?.classList.remove('hidden')
     this.multiplayer?.classList.remove('hidden')
+    this.quickJoinBtn?.classList.remove('hidden')
     this.privateBtn?.classList.remove('hidden')
     this.setAddress('')
     this.hotbar.setVisible(false)
