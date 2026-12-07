@@ -17,11 +17,14 @@ export const TOOL_TIERS: ToolTierData[] = [
   { id: 'bronze', prefix: 'bronze', level: 2, speed: 6, durability: 350, material: 'bronze_ingot' }
 ]
 
-/** melee damage in half hearts and swings per second (Java 1.9+ values; hoes hit like a fist) */
+/**
+ * melee damage in half hearts and swings per second (Java 1.9+ values). Hoes: a little more than a fist
+ * (every tool hits harder than a bare hand; at 2 swings a second a diamond hoe matches a diamond pickaxe)
+ */
 export const TOOL_TYPES: ToolTypeData[] = [
   { id: 'pickaxe', pattern: ['MMM', ' S ', ' S '], category: 'tools', speed: 1.2, attack: { wood: 2, gold: 2, stone: 3, copper: 3, bronze: 3.5, iron: 4, ruby: 4.5, diamond: 5 } },
   { id: 'axe', pattern: ['MM', 'MS', ' S'], category: 'tools', speed: 0.9, attack: { wood: 7, gold: 7, stone: 9, copper: 9, bronze: 9, iron: 9, ruby: 9, diamond: 9 } },
   { id: 'shovel', pattern: ['M', 'S', 'S'], category: 'tools', speed: 1, attack: { wood: 2.5, gold: 2.5, stone: 3.5, copper: 3.5, bronze: 4, iron: 4.5, ruby: 5, diamond: 5.5 } },
   { id: 'sword', pattern: ['M', 'M', 'S'], category: 'combat', speed: 1.6, attack: { wood: 4, gold: 4, stone: 5, copper: 5, bronze: 5.5, iron: 6, ruby: 6.5, diamond: 7 } },
-  { id: 'hoe', pattern: ['MM', ' S', ' S'], category: 'tools', speed: 2 }
+  { id: 'hoe', pattern: ['MM', ' S', ' S'], category: 'tools', speed: 2, attack: { wood: 1.5, gold: 1.5, stone: 2, copper: 2, bronze: 2.5, iron: 2.5, ruby: 3, diamond: 3 } }
 ]

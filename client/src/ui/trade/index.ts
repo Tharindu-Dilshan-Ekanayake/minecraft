@@ -133,7 +133,7 @@ export default class TradeScreen {
   render() {
     const v = this.view
     if (!v) return
-    this.title.textContent = v.peddler ? 'Peddler' : `${v.name} - ${LEVELS[v.level - 1] ?? ''}`
+    this.title.textContent = v.peddler ? v.name : `${v.name} - ${LEVELS[v.level - 1] ?? ''}`
     this.xpBar.parentElement!.classList.toggle('hidden', v.peddler)
     this.xpBar.style.width = `${v.next ? Math.min(100, (v.xp / v.next) * 100) : 100}%`
     v.offers.forEach((o, i) => {

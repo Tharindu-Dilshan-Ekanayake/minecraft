@@ -12,11 +12,14 @@ const blockLook = (id: number) => {
   return { name: item?.name ?? pretty(name), icon: item?.icon ?? '' }
 }
 const stageTitle = (s: number) => (s === 0 ? 'Tutorial' : s >= WYRM_STAGE ? 'Boss' : `Phase ${s}`)
+/** how long the banner shows (style.css's ob-banner animation runs as long) */
+const BANNER_MS = 5000
 
 /**
  * One Block's panel (top left): the island's phase and how far into it, blocks broken, players
  * online, the next phase, the last block that came, fetches back from the void; Home and Repair.
- * A banner across the screen as a phase begins (the Wyrm, a new cycle). Folds to its title and bar
+ * A banner across the screen as a phase is finished (its reward chest, the next phase or the Wyrm)
+ * and as the Wyrm falls (its reward chest, a new cycle). Folds to its title and bar
  * with a tap on the title (phones start folded); the DOM changes only when the island does.
  */
 export default class OneBlockPanel {
@@ -45,8 +48,10 @@ export default class OneBlockPanel {
       </div>
       <div class="ob-foot"></div>`
     this.banner.className = 'ob-banner'
-    this.banner.innerHTML = '<small></small><b></b><span></span>'
+    this.banner.innerHTML = '<small></small><b></b><em class="ob-reward"><i></i><span></span></em><span class="ob-line"></span>'
     document.body.append(this.el, this.banner)
+    const bq = (s: string) => this.banner.querySelector(s) as HTMLElement
+    this.bf = { kicker: bq('small'), title: bq('b'), rewardIcon: bq('.ob-reward i'), reward: bq('.ob-reward span'), line: bq('.ob-line') }
     const q = <T extends HTMLElement>(s: string) => this.el.querySelector(s) as T
     this.f = {
       head: q('.ob-head'),
@@ -88,6 +93,7 @@ export default class OneBlockPanel {
 
   el = document.createElement('div')
   banner = document.createElement('div')
+  private bf: Record<'kicker' | 'title' | 'rewardIcon' | 'reward' | 'line', HTMLElement>
   private f: Record<'head' | 'cycle' | 'phase' | 'fill' | 'count' | 'breaks' | 'online' | 'next' | 'last' | 'lastIcon' | 'lastName' | 'rec' | 'foot' | 'cube', HTMLElement>
   onHome?: () => void
   onRepair?: () => void
@@ -112,6 +118,7 @@ export default class OneBlockPanel {
     this.el.classList.toggle('hidden', !view)
     if (!view) {
       this.banner.classList.remove('show')
+      this.el.classList.remove('dim')
       if (this.onlineTimer) clearInterval(this.onlineTimer)
       this.onlineTimer = null
       return
@@ -161,17 +168,14 @@ export default class OneBlockPanel {
     if (news === 'lucky') this.flash('lucky', `Lucky! ${lastName}`)
     else if (news === 'chest') this.flash('chest', 'A chest!')
     else if (news === 'mob') this.say?.('Something came with the block!', 1800)
-    else if (news === 'phase') {
-      const info = stageInfo(view.s)
-      const waves = (ONEBLOCK_PHASES[view.s]?.wave?.length ?? 0) > 0
-      this.showBanner(info.color, stageTitle(view.s), info.name, waves ? 'Monsters are coming — get to shelter!' : 'New blocks, creatures and chests')
-    } else if (news === 'wyrm') this.showBanner(stageInfo(view.s).color, 'Boss', 'The Wyrm Wakes', 'The Void Wyrm circles your island — bring a bow!')
+    else if (news === 'phase' || news === 'wyrm') this.phaseBanner(view)
     else if (news === 'wyrm_back') this.say?.('The Void Wyrm returns!', 2400)
     else if (news === 'victory')
-      this.showBanner('#ffd84a', 'Victory', 'The Void Wyrm has fallen', `Cycle ${view.c} begins — the phases come again, the waves bigger`)
+      this.showBanner('#ffd84a', 'Victory', 'The Void Wyrm has fallen', `Cycle ${view.c} begins — the phases come again, the waves bigger`, view.w)
     else if (news === 'recover') this.say?.('Fetched back from the void', 2200)
     else if (news === 'repair') this.say?.('Your block is back', 1600)
     else if (news === 'fine') this.say?.('Your block is fine — nothing to repair', 1800)
+    else if (news === 'trader') this.showBanner('#6aa8e8', 'A visitor!', 'The Skyfarer has landed', 'Swap dirt, stone and logs for ice, lava, seeds and more — he flies on in 5 minutes')
   }
 
   /** the Last result line glows (a rare block, a chest) */
@@ -184,16 +188,40 @@ export default class OneBlockPanel {
     if (kind === 'lucky') this.say?.(text, 1800)
   }
 
-  private showBanner(color: string, kicker: string, title: string, line: string) {
+  /** a phase finished: which, the one beginning (or the Wyrm), its reward, and what is coming */
+  private phaseBanner(view: IslandView) {
+    const info = stageInfo(view.s)
+    const done = `${stageTitle(view.s - 1)} complete!`
+    if (view.s >= WYRM_STAGE) {
+      this.showBanner(info.color, done, 'The Wyrm Wakes', 'The Void Wyrm circles your island — bring a bow!', view.w)
+      return
+    }
+    const waves = (ONEBLOCK_PHASES[view.s]?.wave?.length ?? 0) > 0
+    this.showBanner(info.color, done, info.name, `${stageTitle(view.s)} begins — ${waves ? 'monsters are coming, get to shelter!' : 'new blocks, creatures and chests'}`, view.w)
+  }
+
+  /** reward: the gold strip under the title (1: a chest beside the block, 2: its loot dropped on the block) */
+  private showBanner(color: string, kicker: string, title: string, line: string, reward?: 1 | 2) {
     const b = this.banner
     b.style.setProperty('--ob-c', color)
-    ;(b.querySelector('small') as HTMLElement).textContent = kicker
-    ;(b.querySelector('b') as HTMLElement).textContent = title
-    ;(b.querySelector('span') as HTMLElement).textContent = line
+    this.bf.kicker.textContent = kicker
+    this.bf.title.textContent = title
+    this.bf.line.textContent = line
+    b.classList.toggle('reward', !!reward)
+    if (reward) {
+      const icon = getItem('chest')?.icon
+      this.bf.rewardIcon.style.backgroundImage = icon ? `url(${icon})` : ''
+      this.bf.reward.textContent = reward === 1 ? 'Reward chest beside your block!' : 'Your reward dropped on the block'
+    }
     b.classList.remove('show')
     void b.offsetWidth
     b.classList.add('show')
+    // (a phone: the panel fades under it while it shows)
+    this.el.classList.add('dim')
     this.bannerTimer && clearTimeout(this.bannerTimer)
-    this.bannerTimer = setTimeout(() => b.classList.remove('show'), 4200)
+    this.bannerTimer = setTimeout(() => {
+      b.classList.remove('show')
+      this.el.classList.remove('dim')
+    }, BANNER_MS)
   }
 }

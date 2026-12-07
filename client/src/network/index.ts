@@ -7,6 +7,7 @@ import type { IslandView, IsleNews } from '../../../server/src/sim/oneblock.ts'
 import type { GameMode } from '../saves'
 import type { Difficulty } from '../../../server/src/sim/difficulty.ts'
 import RemotePlayers from './remotePlayers'
+import { WorldClock } from './clock'
 import { boxity, HOSTING_ID } from '../bloxity'
 import { getBloxityEnv } from '../bloxity/env'
 import { localServerUrl, rememberWorld } from './api'
@@ -149,7 +150,8 @@ export default class Network {
   afkMinutes = 10
   // world events from the server
   /** hit from (x, z), after armour; blocked = a raised shield stopped it (amount 0) */
-  onHurt?: (amount: number, x: number, z: number, blocked: boolean) => void
+  /** we were hit from (x, z); tap: a Creative blow (pushed back, no harm) */
+  onHurt?: (amount: number, x: number, z: number, blocked: boolean, tap: boolean) => void
   /** survival: where we come back after dying (without a bed), picked apart from the other players */
   onSpawnSpot?: (x: number, y: number, z: number) => void
   /** content phase 9: through an Ember Gate (stand here now), fireballs, splash potions, instant effects */
@@ -193,12 +195,10 @@ export default class Network {
   private chestWaiters = new Map<string, (slots: unknown[] | null) => void>()
   private welcomeWaiter: ((w: Welcome) => void) | null = null
   private nextRid = 1
-  // server world time + when it was received (interpolated in between patches)
-  private serverTime = 0
-  private serverTimeAt = 0
-  /** the world time shown (worldTime): its value and when it was last moved on (performance.now) */
-  private shownTime = 0
-  private shownAt = 0
+  /** the world time shown (sky, light, clock): a steady clock of our own that leans toward the server's (clock.ts) */
+  private clock = new WorldClock()
+  /** the server's time in the last patch that changed it */
+  private heardTime = NaN
 
   lastSend = 0
   /**
@@ -391,7 +391,9 @@ export default class Network {
     room.onMessage('block', (m: { x: number; y: number; z: number; id: number }) => this.onBlock?.(m.x, m.y, m.z, m.id))
     room.onMessage('isle', (m: { v?: IslandView | null; n?: IsleNews }) => m && this.onIsland?.(m.v ?? null, m.n ?? null))
     room.onMessage('chunk_edits', (buf: Uint8Array) => this.onChunkEdits?.(buf))
-    room.onMessage('hurt', (m: { amount: number; x: number; z: number; blocked?: boolean }) => this.onHurt?.(m.amount, m.x, m.z, !!m.blocked))
+    room.onMessage('hurt', (m: { amount: number; x: number; z: number; blocked?: boolean; tap?: boolean }) =>
+      this.onHurt?.(m.amount, m.x, m.z, !!m.blocked, !!m.tap)
+    )
     room.onMessage('spawn', (m: { x: number; y: number; z: number }) => {
       if (m && [m.x, m.y, m.z].every(Number.isFinite)) this.onSpawnSpot?.(m.x, m.y, m.z)
     })
@@ -427,14 +429,12 @@ export default class Network {
     this.onAttach?.()
     // handlers are in place: now ask for our saved position / stats / inventory
     room.send('hello', {})
-    this.serverTime = room.state.time ?? 0
-    this.serverTimeAt = performance.now()
-    this.shownTime = this.serverTime
-    this.shownAt = this.serverTimeAt
+    this.heardTime = room.state.time ?? 0
+    this.clock.reset(this.heardTime, performance.now())
     room.onStateChange(state => {
-      if (state.time !== this.serverTime) {
-        this.serverTime = state.time
-        this.serverTimeAt = performance.now()
+      if (state.time !== this.heardTime) {
+        this.heardTime = state.time
+        this.clock.hear(state.time, performance.now())
       }
     })
     room.onMessage('pickup', (m: { item: string; count: number }) => this.onPickup?.(m.item, m.count))
@@ -694,21 +694,12 @@ export default class Network {
     })
 
   /**
-   * The world time to show (sky, light, clock): it runs on at the real pace between patches and eases
-   * toward the server's (patches come late or bunched: following each one made the sun shiver back and
-   * forth); never backwards; a big jump (the night slept through, a join) is followed at once.
+   * The world time to show (sky, light, clock): runs at the real pace and leans gently toward the
+   * server's, so late or bunched patches never stop the sun or make it race (clock.ts); a big jump (the
+   * night slept through, a join) is followed at once.
    */
   get worldTime() {
-    const now = performance.now()
-    const dt = Math.min(0.25, Math.max(0, (now - this.shownAt) / 1000))
-    this.shownAt = now
-    // where the server is now, as best known: its last time plus what has passed since (a second at most)
-    const target = this.serverTime + Math.min(1, (now - this.serverTimeAt) / 1000)
-    const next = this.shownTime + dt
-    const err = target - next
-    if (Math.abs(err) > 2) this.shownTime = target
-    else this.shownTime = Math.max(this.shownTime, next + err * Math.min(1, dt * 2))
-    return this.shownTime
+    return this.clock.time(performance.now())
   }
 
   /** The local look changed (Boxity customizer): replicate ids only. */

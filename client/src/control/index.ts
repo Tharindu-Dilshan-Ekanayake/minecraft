@@ -21,7 +21,9 @@ import { isMobile } from '../utils'
 import Inventory from '../inventory'
 import Survival from '../survival'
 import { getItem } from '../items'
-import { moveBody, liquidAt, touchingCactus, boxBlocked, type Body } from './physics'
+import { moveBody, liquidAt, touchingCactus, boxBlocked, hasSupport, supportBlock, type Body } from './physics'
+import { STEP_EVERY, STEP_FIRST, stepKindOf } from '../audio/underfoot'
+import { STEP_KINDS } from '../audio/sfx'
 import {
   B,
   BLOCK_DEFS,
@@ -62,6 +64,13 @@ import { actionsOfEvent, type Action } from '../keybinds'
 import { waterPush } from '../../../server/src/sim/water.ts'
 
 const GRAVITY = 32
+/** footsteps on a ladder: a rung every this far (up, down or across), like the classic games */
+const LADDER_EVERY = 1.67
+const LADDER_STEP = STEP_KINDS.indexOf('wood')
+/** a drop this high (blocks) lands with a thud: a jump's landing (its top is 1.25 up), a fall */
+const LAND_DROP = 1.1
+/** in another player (a teleport, a respawn, their step into us), we ease out at this speed (blocks / s) */
+const PART_SPEED = 2.5
 const JUMP_VELOCITY = 8.95 // 1.25 blocks
 const TERMINAL = 78.4
 /** blocks / s: a quarter faster than the classic 4.317 / 5.612 (players asked for brisker movement) */
@@ -224,6 +233,11 @@ export default class Control {
   /** content phase 11: a cart item used on a rail; riding a cart (where it is: the world sets it each frame) */
   onPlaceCart: ((x: number, y: number, z: number) => void) | null = null
   riding: { x: number; y: number; z: number } | null = null
+  /**
+   * the other players near, solid to us (multiplayer; main wires the remote players' list): for each of
+   * the first `count`, x, feet, z and height
+   */
+  others: { data: Float32Array; count: number } | null = null
   /** content phase 12: gliding on glider wings; the jump key as it was last frame */
   gliding = false
   private jumpWas = false
@@ -612,6 +626,12 @@ export default class Control {
       if (LIQUID[this.terrain.getBlock(x, y, z)]) return [x, y, z]
     }
     return null
+  }
+
+  /** a footstep on what the body stands on (`loud`, `rate`: a landing's thud); nothing under it: none */
+  private footstep(b: Body, loud: number, rate: number) {
+    const kind = stepKindOf(supportBlock(this.terrain, b.x, b.y, b.z))
+    if (kind >= 0) this.audio.playStep(kind, loud, rate)
   }
 
   /** the body is in a ladder's cell (feet or middle) */
@@ -1014,13 +1034,87 @@ export default class Control {
     if (isSign(id)) this.onEditSign?.(x, y, z)
   }
 
+  /** a block at (x, y, z) would be inside a player: this one, or another near (solid to us too) */
   private blockOverlapsPlayer(x: number, y: number, z: number) {
     const b = this.body
-    return (
+    if (
       x < b.x + PLAYER_HALF_WIDTH && x + 1 > b.x - PLAYER_HALF_WIDTH &&
       z < b.z + PLAYER_HALF_WIDTH && z + 1 > b.z - PLAYER_HALF_WIDTH &&
       y < b.y + PLAYER_HEIGHT && y + 1 > b.y
     )
+      return true
+    const o = this.others
+    if (o) {
+      const d = o.data
+      for (let k = 0; k < o.count * 4; k += 4) {
+        if (
+          x < d[k] + PLAYER_HALF_WIDTH && x + 1 > d[k] - PLAYER_HALF_WIDTH &&
+          z < d[k + 2] + PLAYER_HALF_WIDTH && z + 1 > d[k + 2] - PLAYER_HALF_WIDTH &&
+          y < d[k + 1] + d[k + 3] && y + 1 > d[k + 1]
+        )
+          return true
+      }
+    }
+    return false
+  }
+
+  /**
+   * Players are solid to each other, as in the classic games: walking into another stops at their body
+   * (sliding round it); being in one (a teleport, a respawn, their step into us) eases out at PART_SPEED
+   * (each game moves only its own player: two in one place part from both sides). Never into a wall, nor
+   * off an edge while sneaking. Their place is as drawn here (a moment behind their own).
+   */
+  private bumpPlayers(b: Body, x0: number, z0: number, dt: number, sneakEdges: boolean) {
+    const o = this.others
+    if (!o || !o.count) return
+    const d = o.data
+    const apart = PLAYER_HALF_WIDTH * 2
+    for (let k = 0; k < o.count * 4; k += 4) {
+      // above or below each other: no touch
+      if (b.y >= d[k + 1] + d[k + 3] || b.y + PLAYER_HEIGHT <= d[k + 1]) continue
+      const ox = d[k]
+      const oz = d[k + 2]
+      const dist = Math.hypot(b.x - ox, b.z - oz)
+      if (dist >= apart) continue
+      // out from their middle (right in it: any way; their game picks its own)
+      let nx: number
+      let nz: number
+      if (dist > 1e-4) {
+        nx = (b.x - ox) / dist
+        nz = (b.z - oz) / dist
+      } else {
+        const a = Math.random() * Math.PI * 2
+        nx = Math.cos(a)
+        nz = Math.sin(a)
+      }
+      // how deep in we were before this move (they as they are now) and are now: our own step in is
+      // undone at once (as a wall would), what was there already eases out
+      const deep0 = Math.max(0, apart - Math.hypot(x0 - ox, z0 - oz))
+      const deep = apart - dist
+      const out = Math.min(deep, Math.max(0, deep - deep0) + Math.min(deep0, PART_SPEED * dt))
+      if (out <= 0) continue
+      let tx = b.x + nx * out
+      let tz = b.z + nz * out
+      if (this.cannotStand(tx, b.y, tz, sneakEdges)) {
+        // a wall (or the edge) that way: along it, or stay
+        if (!this.cannotStand(tx, b.y, b.z, sneakEdges)) tz = b.z
+        else if (!this.cannotStand(b.x, b.y, tz, sneakEdges)) tx = b.x
+        else continue
+      }
+      b.x = tx
+      b.z = tz
+      // no speed on into them
+      const vn = b.vx * nx + b.vz * nz
+      if (vn < 0) {
+        b.vx -= vn * nx
+        b.vz -= vn * nz
+      }
+    }
+  }
+
+  /** the body can't be at (x, y, z): in a block, or (sneaking at an edge) over nothing */
+  private cannotStand(x: number, y: number, z: number, edges: boolean) {
+    return boxBlocked(this.terrain, x, y, z) || (edges && !hasSupport(this.terrain, x, y, z))
   }
 
   private updateTarget() {
@@ -1308,18 +1402,35 @@ export default class Control {
     const grounded = b.onGround && b.vy <= 0
     const climbRise = ladder ? Math.max(0, b.vy) * dt : 0
     moveBody(this.terrain, b, dt, sneaking && b.onGround, ladder && !dead)
+    if (!dead) this.bumpPlayers(b, x0, z0, dt, sneaking && b.onGround)
     // flying down onto the ground lands
     if (flying && b.onGround && b.vy <= 0) this.setFlying(false)
     const stepped = b.y - y0 - climbRise
     if ((grounded || ladder) && stepped > 1e-4 && stepped <= 0.61) this.stepOffset = Math.max(-1, this.stepOffset - stepped)
-    // footsteps on the block underfoot (quieter when sneaking: none)
-    if (b.onGround && !flying && !this.inWater && !sneaking) {
-      this.stepDist += Math.hypot(b.x - x0, b.z - z0)
-      if (this.stepDist > 1.5) {
+    // footsteps, as in the classic games: one every STEP_EVERY blocks walked (more often sprinting), the
+    // sound of what is underfoot. The distance counts in the air too (a running jump lands on a step); a
+    // drop of more than a block lands with a thud; on a ladder, the rungs. None while sneaking (as in
+    // Java: creeping up is silent), flying, swimming or gliding.
+    const moved = Math.hypot(b.x - x0, b.z - z0)
+    const fell = b.onGround && this.wasAirborne ? this.fallStart - b.y : 0
+    if (flying || sneaking || this.inWater || this.inLava || this.gliding || dead) this.stepDist = STEP_EVERY - STEP_FIRST
+    else if (ladder) {
+      this.stepDist += moved + Math.abs(b.y - y0)
+      if (this.stepDist >= LADDER_EVERY) {
         this.stepDist = 0
-        const under = this.terrain.getBlock(Math.floor(b.x), Math.floor(b.y - 0.1), Math.floor(b.z))
-        if (BLOCK_DEFS[under]) this.audio.playStep(BLOCK_DEFS[under].sound)
+        this.audio.playStep(LADDER_STEP)
       }
+    } else {
+      this.stepDist += moved
+      if (fell > LAND_DROP) {
+        this.stepDist = 0
+        this.footstep(b, Math.min(1.6, 1 + fell * 0.15), 0.85)
+      } else if (b.onGround && this.stepDist >= STEP_EVERY) {
+        this.stepDist = 0
+        this.footstep(b, this.sprinting ? 1.1 : 1, 1)
+      }
+      // standing still: the next walk starts with a step
+      if (moved < 0.001 && b.onGround) this.stepDist = Math.max(this.stepDist, STEP_EVERY - STEP_FIRST)
     }
     if (this.sprinting && !flying) this.survival.exhaust(Math.hypot(b.x - x0, b.z - z0) * 0.1)
 

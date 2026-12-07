@@ -70,6 +70,21 @@ export default class Survival {
     }
   }
 
+  /**
+   * A blow that hurts nothing (Creative): only the hurt cooldown, so the red flash shows (ACT_HURT).
+   * False while still in the cooldown of the last one (it does nothing then, as a hurt does).
+   */
+  tap() {
+    if (this.dead || this.hurtTimer > 0) return false
+    this.hurtTimer = 0.5
+    return true
+  }
+
+  /** just hurt (the first 0.4 s of the hurt cooldown): others see this player flash red (ACT_HURT) */
+  get hurtFlash() {
+    return this.hurtTimer > 0.1
+  }
+
   heal(amount: number) {
     if (this.dead) return
     this.health = Math.min(MAX_HEALTH, this.health + amount)

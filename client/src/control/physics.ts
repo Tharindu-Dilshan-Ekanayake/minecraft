@@ -95,6 +95,49 @@ export const boxBlocked = (w: BlockSource, x: number, y: number, z: number, inse
   return false
 }
 
+/**
+ * What the body with feet at (x, y, z) stands on, for its footsteps: of the collision boxes whose top
+ * is at the feet (within `slack`), the block under most of the body (at a ledge, the one holding it up,
+ * not the air under its middle; a carpet, not the floor below it; a fence's top). 0: nothing (in the air).
+ */
+export const supportBlock = (w: BlockSource, x: number, y: number, z: number, slack = 0.06) => {
+  source = w
+  let best = 0
+  let most = 0
+  const by0 = Math.floor(y - slack) - 1
+  const by1 = Math.floor(y + slack)
+  for (let by = by0; by <= by1; by++)
+    for (let bz = Math.floor(z - HW); bz <= Math.floor(z + HW); bz++)
+      for (let bx = Math.floor(x - HW); bx <= Math.floor(x + HW); bx++) {
+        const id = w.getBlock(bx, by, bz)
+        if (!SOLID[id]) continue
+        if (SHAPE_KIND[id]) {
+          cellBoxes.length = 0
+          shapeBoxes(id, bx, by, bz, getFromSource, true, cellBoxes)
+          for (let k = 0; k < cellBoxes.length; k += 6) {
+            const top = by + cellBoxes[k + 4] / 16
+            if (top < y - slack || top > y + slack) continue
+            const ox = Math.min(bx + cellBoxes[k + 3] / 16, x + HW) - Math.max(bx + cellBoxes[k] / 16, x - HW)
+            const oz = Math.min(bz + cellBoxes[k + 5] / 16, z + HW) - Math.max(bz + cellBoxes[k + 2] / 16, z - HW)
+            if (ox > 0 && oz > 0 && ox * oz > most) {
+              most = ox * oz
+              best = id
+            }
+          }
+        } else {
+          const top = by + COLLIDE_TOP[id]
+          if (top < y - slack || top > y + slack) continue
+          const ox = Math.min(bx + 1, x + HW) - Math.max(bx, x - HW)
+          const oz = Math.min(bz + 1, z + HW) - Math.max(bz, z - HW)
+          if (ox > 0 && oz > 0 && ox * oz > most) {
+            most = ox * oz
+            best = id
+          }
+        }
+      }
+  return best
+}
+
 /** something to stand on directly under the box? (sneak edge check) */
 export const hasSupport = (w: BlockSource, x: number, y: number, z: number) => {
   collect(w, x - HW, y - 0.1, z - HW, x + HW, y, z + HW)

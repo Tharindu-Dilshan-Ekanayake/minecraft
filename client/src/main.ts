@@ -23,7 +23,7 @@ import type { EffectName } from './audio/effects'
 import { isCinder } from '../../server/src/sim/cinder.ts'
 import { isDrift } from '../../server/src/sim/drift.ts'
 import { OPAQUE } from '../../server/src/sim/blocks.ts'
-import { ACT_BOW, ACT_EAT, ACT_GUARD, ACT_MINE, ACT_SIT, ACT_SNEAK, ACT_SPRINT, HEIGHT, SEA_LEVEL } from '../../server/src/sim/constants.ts'
+import { ACT_BOW, ACT_EAT, ACT_GUARD, ACT_HURT, ACT_MINE, ACT_SIT, ACT_SNEAK, ACT_SPRINT, HEIGHT, SEA_LEVEL } from '../../server/src/sim/constants.ts'
 import { daylight, isDaytime } from '../../server/src/sim/time.ts'
 import GameWorld from './world'
 import { setBlockIconPainter, warmIcons } from './items'
@@ -36,6 +36,8 @@ import '@fontsource/pixelify-sans/400.css'
 import './style.css'
 import { paintTitleBackground, showTitlePhoto } from './ui/titlebg'
 import { frameClock, isMobile } from './utils'
+import { stepKindOf } from './audio/underfoot'
+import { supportBlock } from './control/physics'
 
 // boot timeline (performance marks 'mb:*': read by the load-time test; a handful, once)
 performance.mark('mb:main')
@@ -207,11 +209,13 @@ const SPELLS: Record<string, [string, number, boolean, EffectName | null]> = {
   soak: ['#5290ea', 0, false, 'slurp'],
   squeeze: ['#5290ea', 0, false, 'squeeze'],
   steam: ['#e6ecf0', 16, false, 'steam'],
-  // One Block: the island's next block (a puff of light), a chest (gold), a rare block (glitter), a new phase
+  // One Block: the island's next block (a puff of light), a chest (gold), a rare block (glitter), a new phase,
+  // a phase's reward chest beside the block (a gold burst on it)
   isle_pop: ['#efe6ff', 8, false, 'isle_pop'],
   isle_chest: ['#ffd84a', 18, true, 'isle_chest'],
   isle_lucky: ['#7fffd4', 24, true, 'isle_lucky'],
-  isle_phase: ['#ffffff', 30, true, 'isle_phase']
+  isle_phase: ['#ffffff', 30, true, 'isle_phase'],
+  isle_reward: ['#ffd84a', 26, true, 'isle_reward']
 }
 let poofAt = 0
 world.onSpell = (kind, x, y, z) => {
@@ -373,6 +377,16 @@ boxity.onEmote.on(id => {
 boxity.onAvatar.on(() => network.sendAvatar())
 boxity.onProportions.on(() => network.sendAvatar())
 
+// another player hurt (a blow, an arrow, a fall...): their cry from where they are (they flash red: remotePlayers)
+network.remotePlayers.onHurt = (x, y, z) => audio.playEffectAt('hurt', x, y, z, 16)
+// another player's footstep, on what they walk on (their position is eased between updates: a little slack)
+network.remotePlayers.onStep = (x, y, z) => {
+  const kind = stepKindOf(supportBlock(terrain, x, y, z, 0.3))
+  if (kind >= 0) audio.playStepAt(kind, x, y, z)
+}
+// other players are solid to this one: we bump into them (no walking through), no block is put inside them
+control.others = network.remotePlayers.solids
+
 // chat bubbles above the sender's head (Boxity draws the chat box; Options: Chat Bubbles)
 boxity.onChat.on(m => {
   if (!m.isLocalPlayer && options.get().bubbles) network.remotePlayers.showChat(m)
@@ -499,7 +513,8 @@ let lastTick = 0
     (control.using === 'eat' ? ACT_EAT : 0) |
     (control.using === 'bow' ? ACT_BOW : 0) |
     (control.using === 'shield' ? ACT_GUARD : 0) |
-    (control.sitting ? ACT_SIT : 0)
+    (control.sitting ? ACT_SIT : 0) |
+    (control.survival.hurtFlash ? ACT_HURT : 0)
 
   renderer.info.reset()
   // on the title (no world, no live title world) there is nothing to draw behind the photo

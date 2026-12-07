@@ -332,7 +332,7 @@ export default class UI {
     })
     this.modePick.querySelector('.survival')?.addEventListener('click', () => this.chooseMode('survival'))
     this.modePick.querySelector('.creative')?.addEventListener('click', () => this.chooseMode('creative'))
-    // One Block is built but not out yet (features.ts): its card only says so, with a little shake
+    // One Block held back (features.ts): its card only says so, with a little shake
     const oneBlockCard = this.modePick.querySelector<HTMLElement>('.oneblock')
     oneBlockCard?.addEventListener('click', () => {
       if (ONEBLOCK_OPEN) return this.chooseMode('oneblock')
@@ -894,7 +894,7 @@ export default class UI {
   quickJoinBtn = document.querySelector<HTMLButtonElement>('#quick-join')
   /** a Quick Join from the title is running: its button shows the connection's state */
   private quickFromTitle = false
-  /** the game modes on the title (Survival; Creative coming soon) */
+  /** the game modes on the title (Survival, Creative, One Block) */
   private modePick = document.createElement('div')
   /** step two's header: the chosen mode, back to the modes */
   private modeBack = document.createElement('button')
