@@ -24,6 +24,7 @@ import { ACTIVE_MS, AFK_MS, MAX_ONLINE, isMember, mayTakeSeat } from './seats.ts
 import { roomStats, statsEnabled, type RoomStats } from '../api/stats.ts'
 import { ChatLimiter, cleanChat, type ChatLine } from '../sim/chat.ts'
 import { packSign } from '../sim/signs.ts'
+import { TEAM_MAX, islandView, type IslandView, type IsleList } from '../sim/oneblock.ts'
 
 /** tick times kept for load tests (GET /api/stats): the last TICK_RING ticks */
 const TICK_RING = 1200
@@ -183,6 +184,8 @@ const KILL_CREDIT_MS = 10000
 
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
 const isInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && Math.abs(v) < 1e7
+/** One Block: how long an invite to an island's team stands (ms) */
+const ISLE_INVITE_MS = 60_000
 /** how far from a player's eye a sign they write on may be (blocks) */
 const SIGN_REACH = 8
 const cleanBed = (v: unknown): PlayerData['bed'] => {
@@ -270,6 +273,49 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
   }
   /** One Block: when each player last asked for Repair / a fetch back (a few a second at most) */
   private isleAt = new Map<string, number>()
+  /** One Block: open invites to an island's team, by the invited player's session (the owner's key, who sent it, when) */
+  private isleInvites = new Map<string, { owner: string; from: string; at: number }>()
+  /** a player's name as others see it */
+  private nameOf(sessionId: string) {
+    const p = this.state.players.get(sessionId)
+    return (p?.displayName || p?.username || '').trim() || 'Player'
+  }
+  /** One Block: what a player's panel shows: the island they play, with their place in its names (0: its owner) */
+  private isleViewFor(sessionId: string): IslandView | null {
+    const key = this.isleOwner(sessionId)
+    const isle = this.session.isleHomeOf(key)
+    if (!isle) return null
+    return { ...islandView(isle), me: isle.owner === key ? 0 : 1 + isle.team.indexOf(key) }
+  }
+  /** One Block: a player is back on their own island (left a team, or sent off one): their panel, the way there, a line */
+  private isleBackHome(client: Client, text: string) {
+    const key = this.isleOwner(client.sessionId)
+    this.session.ensureIsland(key)
+    client.send('isle', { v: this.isleViewFor(client.sessionId), n: 'team' })
+    const spot = this.session.isleSpot(key)
+    if (spot) client.send('isle_go', spot)
+    const pd = this.players.get(client.sessionId)
+    if (pd) pd.spawn = this.pickSpawn(client.sessionId)
+    client.send('isle_note', { text })
+    this.worldDirty = true
+  }
+  /** One Block: the Islands list for a player: the top ten, everyone here (whose island they play), and whether theirs is full */
+  private sendIsleList(client: Client) {
+    const me = this.isleOwner(client.sessionId)
+    const home = this.session.isleHomeOf(me)
+    const top = this.session
+      .islandList()
+      .sort((a, b) => b.c - a.c || b.s - a.s || b.b - a.b)
+      .slice(0, 10)
+      .map(i => ({ slot: i.slot, names: i.names, s: i.s, c: i.c, b: i.b, mine: !!home && home.slot === i.slot }))
+    const here: { sid: string; name: string; slot: number; team: boolean }[] = []
+    for (const c of this.clients) {
+      if (c.sessionId === client.sessionId) continue
+      const isle = this.session.isleHomeOf(this.isleOwner(c.sessionId))
+      if (isle) here.push({ sid: c.sessionId, name: this.nameOf(c.sessionId), slot: isle.slot, team: !!home && isle === home })
+    }
+    client.send('isle_list', { top, here, owner: !!home && home.owner === me, full: !!home && home.team.length >= TEAM_MAX } satisfies IsleList)
+  }
   private isleAsk(client: Client) {
     const now = Date.now()
     if (now - (this.isleAt.get(client.sessionId) ?? 0) < 400 || !this.oneBlockWorld) return false
@@ -471,6 +517,73 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
     isle_recover: (client: Client) => {
       if (this.isleAsk(client)) this.session.recoverIsland(this.isleOwner(client.sessionId))
     },
+    // One Block: the phases list's Go (back to a phase reached this cycle, or on to the furthest again)
+    isle_travel: (client: Client, msg: { s?: unknown }) => {
+      if (!msg || !isInt(msg.s) || !this.isleAsk(client)) return
+      if (!this.session.travelIsland(this.isleOwner(client.sessionId), msg.s)) client.send('isle_note', { text: 'Your island cannot go to that phase now' })
+    },
+    // One Block: the Islands list (top islands, everyone here)
+    isle_list: (client: Client) => {
+      if (this.isleAsk(client)) this.sendIsleList(client)
+    },
+    // One Block: an island's owner invites a player here onto its team
+    isle_invite: (client: Client, msg: { to?: unknown }) => {
+      if (!msg || typeof msg.to !== 'string' || !this.isleAsk(client)) return
+      const key = this.isleOwner(client.sessionId)
+      const home = this.session.isleHomeOf(key)
+      const target = this.clients.find(c => c.sessionId === msg.to)
+      if (!home || !target || target === client) return
+      const note = (text: string) => client.send('isle_note', { text })
+      if (home.owner !== key) return note('Only the island\'s owner can invite players')
+      if (home.team.length >= TEAM_MAX) return note(`Your island team is full (${TEAM_MAX + 1} players)`)
+      if (this.session.isleHomeOf(this.isleOwner(target.sessionId)) === home) return note('They are on your island already')
+      this.isleInvites.set(target.sessionId, { owner: key, from: client.sessionId, at: Date.now() })
+      target.send('isle_invite', { from: client.sessionId, name: this.nameOf(client.sessionId) })
+      note(`Invite sent to ${this.nameOf(target.sessionId)}`)
+    },
+    // One Block: an invite taken: the player joins that island's team and goes there
+    isle_join: (client: Client, msg: { from?: unknown }) => {
+      if (!msg || typeof msg.from !== 'string' || !this.isleAsk(client)) return
+      const inv = this.isleInvites.get(client.sessionId)
+      this.isleInvites.delete(client.sessionId)
+      if (!inv || inv.from !== msg.from || Date.now() - inv.at > ISLE_INVITE_MS) return client.send('isle_note', { text: 'That invite has run out' })
+      const key = this.isleOwner(client.sessionId)
+      if (!this.session.joinIsland(inv.owner, key, this.nameOf(client.sessionId))) return client.send('isle_note', { text: 'You could not join that island (its team may be full)' })
+      const spot = this.session.isleSpot(key)
+      if (spot) client.send('isle_go', spot)
+      const pd = this.players.get(client.sessionId)
+      if (pd) pd.spawn = this.pickSpawn(client.sessionId)
+      this.clients.find(c => c.sessionId === inv.from)?.send('isle_note', { text: `${this.nameOf(client.sessionId)} joined your island!` })
+      this.worldDirty = true
+    },
+    // One Block: an invite turned down
+    isle_decline: (client: Client, msg: { from?: unknown }) => {
+      const inv = this.isleInvites.get(client.sessionId)
+      if (!inv || !msg || inv.from !== msg.from) return
+      this.isleInvites.delete(client.sessionId)
+      this.clients.find(c => c.sessionId === inv.from)?.send('isle_note', { text: `${this.nameOf(client.sessionId)} said no thanks` })
+    },
+    // One Block: a player leaves the team they are on (back to their own island)
+    isle_leave: (client: Client) => {
+      if (!this.isleAsk(client)) return
+      if (this.session.leaveIsland(this.isleOwner(client.sessionId))) this.isleBackHome(client, 'You left the island team')
+    },
+    // One Block: an island's owner sends a player off its team (i: their place in the names, 1 on)
+    isle_kick: (client: Client, msg: { i?: unknown }) => {
+      if (!msg || !isInt(msg.i) || !this.isleAsk(client)) return
+      const key = this.isleOwner(client.sessionId)
+      const home = this.session.isleHomeOf(key)
+      const who = home && home.owner === key ? home.team[msg.i - 1] : undefined
+      if (!who || !this.session.leaveIsland(who)) return
+      const c = this.clients.find(o => this.isleOwner(o.sessionId) === who)
+      if (c) this.isleBackHome(c, 'The island\'s owner sent you back to your own island')
+    },
+    // One Block: a look round another island (a visitor touches nothing there)
+    isle_visit: (client: Client, msg: { slot?: unknown }) => {
+      if (!msg || !isInt(msg.slot) || !this.isleAsk(client)) return
+      const spot = this.session.isleVisitSpot(msg.slot)
+      if (spot) client.send('isle_go', spot)
+    },
 
     // writing on a sign within reach (a few times a second at most)
     sign: (client: Client, msg: { x?: unknown; y?: unknown; z?: unknown; lines?: unknown }) => {
@@ -517,7 +630,7 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
         publicName: this.meta.publicName ?? this.worldId,
         maxOnline: MAX_ONLINE,
         private: !!this.meta.private,
-        ...(this.oneBlockWorld ? { isle: this.session.islandView(this.isleOwner(client.sessionId)) } : {}),
+        ...(this.oneBlockWorld ? { isle: this.isleViewFor(client.sessionId) } : {}),
         // the creator shares this address (W05-7KQ); nobody else is sent it
         ...(this.meta.inviteCode && ((pd.key && pd.key === this.meta.creator) || client.sessionId === this.creatorSession)
           ? { invite: `${this.worldId}-${this.meta.inviteCode}` }
@@ -1115,10 +1228,14 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
         },
         onFeat: (playerId, kind, what) => this.clients.find(c => c.sessionId === playerId)?.send('feat', { kind, what }),
         onThrow: (fx, fy, fz, tx, ty, tz, t, color) => this.sendNear('splash', { fx, fy, fz, tx, ty, tz, t, color }, fx, fz, ARROW_RANGE),
-        // One Block: an island changed: its player's panel (every tab of theirs) is told
+        // One Block: an island changed: the panels of everyone who plays it (its owner, its team) are told
         onIsland: (owner, view, news) => {
           this.worldDirty = true
-          for (const c of this.clients) if (this.isleOwner(c.sessionId) === owner) c.send('isle', { v: view, n: news })
+          for (const c of this.clients) {
+            const key = this.isleOwner(c.sessionId)
+            const home = this.session.isleHomeOf(key)
+            if (home?.owner === owner) c.send('isle', { v: { ...view, me: owner === key ? 0 : 1 + home.team.indexOf(key) }, n: news })
+          }
         },
         onInstant: (playerId, effect, amount) => this.clients.find(c => c.sessionId === playerId)?.send('instant', { effect, amount }),
         onEffects: playerId => {
@@ -1704,6 +1821,8 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
         this.players.delete(client.sessionId)
         throw new Error(`world ${this.worldId} is full`)
       }
+      // (their name on their islands' team lists)
+      this.session.oneBlock?.rename(this.isleOwner(client.sessionId), (auth.displayName || auth.username || '').trim() || 'Player')
       pd.spawn = this.pickSpawn(client.sessionId)
     }
     const p = new PlayerState()
@@ -1753,8 +1872,17 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
       await this.savePlayer(client.sessionId, pd)
     }
     // One Block: a guest's island is let go (nothing of a guest's is kept)
-    if (this.oneBlockWorld && pd && !pd.key) this.session.oneBlock?.forget(`guest:${client.sessionId}`)
+    if (this.oneBlockWorld && pd && !pd.key) {
+      // off a team they were on (its panels told); their own island's team go back to their own islands
+      this.session.leaveIsland(`guest:${client.sessionId}`)
+      const isle = this.session.oneBlock?.islands.get(`guest:${client.sessionId}`)
+      const team = isle ? [...isle.team] : []
+      this.session.oneBlock?.forget(`guest:${client.sessionId}`)
+      for (const c of this.clients) if (c.sessionId !== client.sessionId && team.includes(this.isleOwner(c.sessionId))) this.isleBackHome(c, 'The island\'s owner left: back to your own island')
+    }
     this.isleAt.delete(client.sessionId)
+    this.isleInvites.delete(client.sessionId)
+    for (const [sid, inv] of this.isleInvites) if (inv.from === client.sessionId) this.isleInvites.delete(sid)
     this.players.delete(client.sessionId)
     this.state.players.delete(client.sessionId)
     this.session.forget(client.sessionId)

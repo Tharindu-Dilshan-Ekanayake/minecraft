@@ -9,13 +9,20 @@
  * what comes next; GameSession puts it into the world (blocks, chests, creatures, waves).
  *
  * Single player has one island (owner ''); in multiplayer every player gets their own, ISLE_GAP
- * blocks apart on a square spiral round (0, 0), by their player key.
+ * blocks apart on a square spiral round (0, 0), by their player key. A player may join a friend's
+ * island (its team: up to TEAM_MAX besides the owner) and play there instead; only an island's own
+ * players may build, break or open anything on its ground (ISLE_ZONE round its block): visitors look.
+ *
+ * Also here: a chest from the block is common, rare or epic (CHEST_ROLLS); the creature that comes
+ * with a block is rolled a block ahead, so a monster's coming shows on the block before (IsleRoll.warn);
+ * each phase begins with its own first block; and an island may go back to any phase it has reached
+ * this cycle (travel: its rewards come once, the furthest phase's progress is kept).
  */
 import { BLOCK_DEFS, B } from './blocks.ts'
-import { MobType, type MobTypeId } from './mobs.ts'
+import { MOB_DEFS, MobType, type MobTypeId } from './mobs.ts'
 import { VOID_ISLE_Y } from './worldgen.ts'
 import { HEIGHT } from './constants.ts'
-import { ONEBLOCK_PHASES, ONEBLOCK_WYRM_STAGE, type OneBlockPhase } from './content/data/oneblock.ts'
+import { ONEBLOCK_CHEST_ODDS, ONEBLOCK_PHASES, ONEBLOCK_WYRM_STAGE, type OneBlockPhase } from './content/data/oneblock.ts'
 import { LOOT_REGISTRY } from './content/index.ts'
 import { ISLE_TRADES } from './content/data/townsfolk.ts'
 
@@ -34,6 +41,13 @@ export const WYRM_STAGE = ONEBLOCK_PHASES.length
 const CHEST_GAP = 5
 /** a share of a phase's weights under this is a rare block (a "lucky" sparkle) */
 const RARE_SHARE = 0.025
+/** an island's ground: this far round its block (each way) only its own players build, break or open things */
+export const ISLE_ZONE = 96
+/** players on an island's team besides its owner (four in all) */
+export const TEAM_MAX = 3
+/** a chest from the block by rarity (0 common, 1 rare, 2 epic): rolls of its phase's loot, and the table on top */
+export const CHEST_ROLLS: readonly (readonly [number, string | null])[] = [[1, null], [2, 'oneblock/rare'], [3, 'oneblock/epic']]
+export const CHEST_RARITY = ['Common', 'Rare', 'Epic'] as const
 
 /**
  * where a phase's reward chest may go round an island's block (offsets), group by group: the ring next
@@ -80,6 +94,8 @@ type Phase = {
   mobs: { type: MobTypeId; w: number }[]
   mobTotal: number
   wave: [MobTypeId, number][]
+  /** the block the phase begins with (null: one of its own) */
+  first: number | null
 }
 const mobId = (name: string) => (MobType as Record<string, MobTypeId>)[name]
 const PHASES: Phase[] = ONEBLOCK_PHASES.map(data => {
@@ -92,7 +108,8 @@ const PHASES: Phase[] = ONEBLOCK_PHASES.map(data => {
     total: blocks.reduce((s, b) => s + b.w, 0),
     mobs,
     mobTotal: mobs.reduce((s, m) => s + m.w, 0),
-    wave: (data.wave ?? []).filter(([n]) => mobId(n) !== undefined).map(([n, c]) => [mobId(n), c])
+    wave: (data.wave ?? []).filter(([n]) => mobId(n) !== undefined).map(([n, c]) => [mobId(n), c]),
+    first: data.first ? (BLOCK_ID.get(data.first) ?? null) : null
   }
 })
 /** what the block is while the Wyrm circles: the Drift's */
@@ -107,14 +124,24 @@ export const oneBlockProblems = () => {
     for (const [n] of p.mobs ?? []) if (mobId(n) === undefined) out.push(`${p.id}: no creature ${n}`)
     for (const [n] of p.wave ?? []) if (mobId(n) === undefined) out.push(`${p.id}: no wave creature ${n}`)
     if (!LOOT_REGISTRY.has(p.chest)) out.push(`${p.id}: no loot table ${p.chest}`)
+    if (p.first && !BLOCK_ID.has(p.first)) out.push(`${p.id}: no first block ${p.first}`)
   }
-  if (!LOOT_REGISTRY.has('oneblock/victory')) out.push('no loot table oneblock/victory')
+  for (const t of ['oneblock/victory', ...CHEST_ROLLS.map(([, t]) => t)]) if (t && !LOOT_REGISTRY.has(t)) out.push(`no loot table ${t}`)
   return out
 }
 
-/** a stage's name, colour and length (0: it lasts until the Wyrm falls) */
-export const stageInfo = (stage: number) =>
-  stage >= WYRM_STAGE ? { ...ONEBLOCK_WYRM_STAGE, length: 0 } : { id: PHASES[stage].data.id, name: PHASES[stage].data.name, color: PHASES[stage].data.color, length: PHASES[stage].data.length }
+/** a stage's name, colour, length (0: it lasts until the Wyrm falls), the words over its block and its look */
+export const stageInfo = (stage: number): { id: string; name: string; color: string; length: number; tagline: string; look?: OneBlockPhase['look'] } => {
+  if (stage >= WYRM_STAGE) return { ...ONEBLOCK_WYRM_STAGE, length: 0 }
+  const d = PHASES[Math.max(0, stage)].data
+  return { id: d.id, name: d.name, color: d.color, length: d.length, tagline: d.tagline, look: d.look }
+}
+/** the break (all told, in a cycle) a stage begins at: its place on the phases' list */
+export const stageStart = (stage: number) => {
+  let n = 0
+  for (let s = 0; s < Math.min(stage, PHASES.length); s++) n += PHASES[s].data.length
+  return n
+}
 
 export type Island = {
   /** the player key it belongs to ('' in single player) */
@@ -137,6 +164,15 @@ export type Island = {
   recoveries: number
   /** blocks since the last chest */
   sinceChest: number
+  /** the creature coming with the next block (rolled a block ahead: a monster's warning shows on this one) */
+  next: MobTypeId | null
+  /** the furthest stage reached this cycle (travel goes back to any up to it) and how far into it */
+  top: number
+  topIn: number
+  /** the keys of the players who joined it (besides its owner) */
+  team: string[]
+  /** its players' names by key (the panel's team list) */
+  names: Record<string, string>
 }
 
 /**
@@ -154,7 +190,24 @@ export const isleStand = (solidAt: (x: number, y: number, z: number) => boolean,
  * a creature with it), a new phase (a reward chest for the last, its wave), the Wyrm (come, come back, fallen),
  * a fetch back from the void, the block put back (Repair; fine: there was nothing to put back)
  */
-export type IsleNews = 'block' | 'chest' | 'lucky' | 'mob' | 'phase' | 'wyrm' | 'wyrm_back' | 'victory' | 'recover' | 'repair' | 'fine' | 'trader' | null
+export type IsleNews =
+  | 'block'
+  | 'chest'
+  | 'chest_rare'
+  | 'chest_epic'
+  | 'lucky'
+  | 'mob'
+  | 'phase'
+  | 'wyrm'
+  | 'wyrm_back'
+  | 'victory'
+  | 'recover'
+  | 'repair'
+  | 'fine'
+  | 'trader'
+  | 'travel'
+  | 'team'
+  | null
 
 /**
  * The Skyfarer, a trader who lands on islands (session.ts isleTraders): his first visit this long after
@@ -185,17 +238,46 @@ export const skyfarerWares = (stage: number, cycle: number, random: () => number
 
 /**
  * what an island's browser is told (and its panel shows). w only comes with the news of a phase
- * finished or the Wyrm fallen: 1 the reward chest is beside the block, 2 no room, its loot dropped on it
+ * finished or the Wyrm fallen: 1 the reward chest is beside the block, 2 no room, its loot dropped on it.
+ * wm: the monster the next block brings (-1: none); t: the furthest stage this cycle; n (multiplayer):
+ * its players' names, the owner's first; me: the one told's place in n (the room adds it).
  */
-export type IslandView = { x: number; y: number; z: number; b: number; s: number; i: number; c: number; l: number; r: number; rr: boolean; w?: 1 | 2 }
-export const islandView = (i: Island): IslandView => ({ x: i.x, y: i.y, z: i.z, b: i.breaks, s: i.stage, i: i.inStage, c: i.cycle, l: i.last, r: i.recoveries, rr: i.rare })
+export type IslandView = { x: number; y: number; z: number; b: number; s: number; i: number; c: number; l: number; r: number; rr: boolean; wm: number; t: number; n?: string[]; me?: number; w?: 1 | 2 }
+export const islandView = (i: Island): IslandView => ({
+  x: i.x,
+  y: i.y,
+  z: i.z,
+  b: i.breaks,
+  s: i.stage,
+  i: i.inStage,
+  c: i.cycle,
+  l: i.last,
+  r: i.recoveries,
+  rr: i.rare,
+  wm: i.next !== null && MOB_DEFS[i.next]?.hostile ? i.next : -1,
+  t: i.top,
+  ...(i.owner ? { n: [i.names[i.owner] ?? 'Player', ...i.team.map(k => i.names[k] ?? 'Player')] } : {})
+})
+
+/**
+ * the Islands list a player is sent (multiplayer): the top ten islands (by cycle, phase, blocks broken;
+ * mine: the one they play), everyone else here (the slot of the island they play; team: it is theirs
+ * too), and whether the island they play is their own (they may invite) and its team full
+ */
+export type IsleList = {
+  top: { slot: number; names: string[]; s: number; c: number; b: number; mine: boolean }[]
+  here: { sid: string; name: string; slot: number; team: boolean }[]
+  owner: boolean
+  full: boolean
+}
 
 /** what comes after a break */
 export type IsleRoll = {
   /** the new block (a chest: B.chest_n) */
   block: number
-  /** its loot table when it is a chest */
+  /** its loot table when it is a chest, and its rarity (CHEST_ROLLS) */
   chest: string | null
+  rarity: 0 | 1 | 2
   /** a creature that comes with it (on top) */
   mob: MobTypeId | null
   rare: boolean
@@ -205,17 +287,36 @@ export type IsleRoll = {
   wave: [MobTypeId, number][]
   /** the Wyrm's stage began */
   wyrm: boolean
-  /** a phase was finished: its reward chest's loot table (the chest goes beside the block) */
+  /** a phase was finished (the first time this cycle): its reward chest's loot table (the chest goes beside the block) */
   reward: string | null
+  /** the monster the next block will bring (its warning shows on this one) */
+  warn: MobTypeId | null
 }
 
-type SavedIsle = { o: string; s: number; b: number; st: number; i: number; c: number; l: number; r: number; sc: number }
+type SavedIsle = {
+  o: string
+  s: number
+  b: number
+  st: number
+  i: number
+  c: number
+  l: number
+  r: number
+  sc: number
+  nx?: number
+  t?: number
+  ti?: number
+  tm?: string[]
+  nm?: Record<string, string>
+}
 
 export class OneBlock {
   /** islands by owner */
   readonly islands = new Map<string, Island>()
   /** islands by their block's cell ("x,y,z") */
   private readonly cells = new Map<string, Island>()
+  /** players on another's island: their key -> that island */
+  private readonly member = new Map<string, Island>()
 
   constructor(private readonly random: () => number = Math.random) {}
 
@@ -251,6 +352,11 @@ export class OneBlock {
       rare: false,
       recoveries: 0,
       sinceChest: 0,
+      next: null,
+      top: 0,
+      topIn: 0,
+      team: [],
+      names: Object.create(null) as Record<string, string>,
       ...from
     }
     this.islands.set(owner, isle)
@@ -263,29 +369,39 @@ export class OneBlock {
   /** what its platform is made of */
   static readonly PLATFORM_BLOCK = B.oak_planks
 
-  /** the island's block was broken: count it, move the phase on, and say what comes now */
-  roll(isle: Island): IsleRoll {
+  /**
+   * the island's block was broken: count it, move the phase on, and say what comes now. `peaceful`:
+   * no monster is rolled (a Peaceful world lets none in, so none is warned of)
+   */
+  roll(isle: Island, peaceful = false): IsleRoll {
     isle.breaks++
     isle.inStage++
     isle.sinceChest++
-    const out: IsleRoll = { block: B.grass_block, chest: null, mob: null, rare: false, stage: null, wave: [], wyrm: false, reward: null }
-    // the phase is done: a reward chest for it (the loot of the phase to come; the Drift's, a bow and
-    // arrows among it, for the Wyrm), and the next begins with its wave; the block is the new phase's
+    const out: IsleRoll = { block: B.grass_block, chest: null, rarity: 0, mob: null, rare: false, stage: null, wave: [], wyrm: false, reward: null, warn: null }
+    // the phase is done: the next begins with its wave and its own first block; the first time this
+    // cycle a reward chest comes for it (the loot of the phase to come; the Drift's, a bow and arrows
+    // among it, for the Wyrm). Back in it after a trip to an earlier phase: on from where it was left.
     if (isle.stage < WYRM_STAGE && isle.inStage >= PHASES[isle.stage].data.length) {
       isle.stage++
-      isle.inStage = 0
       isle.sinceChest = 0
       out.stage = isle.stage
       out.wyrm = isle.stage === WYRM_STAGE
       const p = phaseOf(isle.stage)
-      out.reward = p.data.chest
+      if (isle.stage > isle.top) {
+        isle.top = isle.stage
+        isle.topIn = 0
+        out.reward = p.data.chest
+      }
+      isle.inStage = isle.stage === isle.top ? isle.topIn : 0
       // bigger each cycle (up to 3 more of each kind)
       if (!out.wyrm) out.wave = p.wave.map(([t, n]) => [t, n + Math.min(3, isle.cycle - 1)])
     }
+    if (isle.stage === isle.top) isle.topIn = isle.inStage
     const p = phaseOf(isle.stage)
-    // the tutorial's sure start
-    const opening = isle.cycle === 1 && isle.stage === 0 ? p.data.opening : undefined
-    if (opening && isle.inStage <= opening.length) {
+    // the tutorial's sure start (only on the way through it the first time)
+    const opening = isle.cycle === 1 && isle.stage === 0 && isle.top === 0 ? p.data.opening : undefined
+    if (out.stage !== null && p.first !== null) out.block = p.first
+    else if (opening && isle.inStage <= opening.length) {
       const name = opening[isle.inStage - 1]
       if (name === 'chest') {
         out.block = B.chest_n
@@ -295,26 +411,118 @@ export class OneBlock {
     } else if (p.data.chestChance > 0 && isle.sinceChest >= CHEST_GAP && this.random() < p.data.chestChance) {
       out.block = B.chest_n
       out.chest = p.data.chest
+      out.rarity = this.rarity()
       isle.sinceChest = 0
     } else {
       let r = this.random() * p.total
       const pick = p.blocks.find(b => (r -= b.w) < 0) ?? p.blocks[0]
       out.block = pick.id
       out.rare = pick.rare
-      if (p.mobTotal > 0 && this.random() < (p.data.mobChance ?? 0)) {
-        let m = this.random() * p.mobTotal
-        out.mob = (p.mobs.find(c => (m -= c.w) < 0) ?? p.mobs[0]).type
-      }
     }
+    // the creature rolled a block ago comes now (as a phase begins its wave comes instead); the next
+    // one is rolled now, so a monster shows its warning on this block (none when the next break ends the phase)
+    if (out.stage === null) out.mob = isle.next
+    const left = isle.stage < WYRM_STAGE ? PHASES[isle.stage].data.length - isle.inStage : Infinity
+    isle.next = left > 1 ? this.rollMob(p, peaceful) : null
+    if (isle.next !== null && MOB_DEFS[isle.next]?.hostile) out.warn = isle.next
     isle.last = out.block
     isle.rare = out.rare
     return out
   }
 
-  /** an island let go (a guest left: nothing of theirs is kept); its blocks stay where they are */
+  /** a creature for a block of phase p, by its chance (null: none) */
+  private rollMob(p: Phase, peaceful: boolean): MobTypeId | null {
+    if (p.mobTotal <= 0 || this.random() >= (p.data.mobChance ?? 0)) return null
+    let m = this.random() * p.mobTotal
+    const type = (p.mobs.find(c => (m -= c.w) < 0) ?? p.mobs[0]).type
+    return peaceful && MOB_DEFS[type]?.hostile ? null : type
+  }
+
+  /** a chest's rarity: 0 common, 1 rare, 2 epic (ONEBLOCK_CHEST_ODDS) */
+  private rarity(): 0 | 1 | 2 {
+    const r = this.random()
+    return r < ONEBLOCK_CHEST_ODDS.epic ? 2 : r < ONEBLOCK_CHEST_ODDS.epic + ONEBLOCK_CHEST_ODDS.rare ? 1 : 0
+  }
+
+  /**
+   * the island goes back (or on again) to `stage`: any it has reached this cycle, never the Wyrm's, and
+   * not while the Wyrm circles (it has to fall first). The furthest phase's progress is kept for when it
+   * comes back to it; a phase's reward chest comes only the first time. False: not allowed.
+   */
+  travel(isle: Island, stage: number) {
+    if (!Number.isInteger(stage) || stage < 0 || stage > isle.top || stage >= WYRM_STAGE || isle.stage >= WYRM_STAGE || stage === isle.stage) return false
+    isle.stage = stage
+    isle.inStage = stage === isle.top ? isle.topIn : 0
+    isle.sinceChest = 0
+    isle.next = null
+    return true
+  }
+
+  /** the block an island begins a phase with after a trip (its own first block, else one of its own) */
+  travelBlock(isle: Island) {
+    const p = phaseOf(isle.stage)
+    const id = p.first ?? this.refill(isle)
+    isle.last = id
+    isle.rare = false
+    return id
+  }
+
+  /** the island a player plays: the one whose team they joined, else their own */
+  homeOf(key: string) {
+    return this.member.get(key) ?? this.islands.get(key)
+  }
+
+  /** is the player one of the island's own (its owner or on its team) */
+  belongs(isle: Island, key: string) {
+    return isle.owner === key || isle.team.includes(key)
+  }
+
+  /** the island whose ground (x, z) is on (within ISLE_ZONE of its block each way), if any */
+  zoneAt(x: number, z: number) {
+    const cx = Math.round(x / ISLE_GAP) * ISLE_GAP
+    const cz = Math.round(z / ISLE_GAP) * ISLE_GAP
+    if (Math.abs(x - cx) > ISLE_ZONE || Math.abs(z - cz) > ISLE_ZONE) return undefined
+    return this.cells.get(`${cx | 0},${ISLE_Y},${cz | 0}`)
+  }
+
+  /** a player joins an island's team (off any other team first). False: it is theirs already, or full */
+  join(isle: Island, key: string, name: string) {
+    if (this.belongs(isle, key) || isle.team.length >= TEAM_MAX) return false
+    this.leave(key)
+    isle.team.push(key)
+    isle.names[key] = name.slice(0, 32)
+    this.member.set(key, isle)
+    return true
+  }
+
+  /** a player leaves the team they are on: the island they left (null: on none) */
+  leave(key: string) {
+    const isle = this.member.get(key)
+    if (!isle) return null
+    isle.team = isle.team.filter(k => k !== key)
+    delete isle.names[key]
+    this.member.delete(key)
+    return isle
+  }
+
+  /** a player's name as their islands' panels show it */
+  rename(key: string, name: string) {
+    const clean = name.slice(0, 32)
+    const own = this.islands.get(key)
+    if (own) own.names[key] = clean
+    const on = this.member.get(key)
+    if (on) on.names[key] = clean
+  }
+
+  /**
+   * an island let go (a guest left: nothing of theirs is kept); its blocks stay where they are. Off any
+   * team they were on; their island's team go back to their own islands.
+   */
   forget(owner: string) {
+    this.leave(owner)
     const isle = this.islands.get(owner)
     if (!isle) return
+    for (const k of isle.team) this.member.delete(k)
     this.islands.delete(owner)
     this.cells.delete(`${isle.x},${isle.y},${isle.z}`)
   }
@@ -334,13 +542,31 @@ export class OneBlock {
     isle.cycle++
     isle.stage = 1
     isle.inStage = 0
+    isle.top = 1
+    isle.topIn = 0
+    isle.next = null
   }
 
   toJSON() {
     return {
       v: 1,
       isles: [...this.islands.values()].map(
-        (i): SavedIsle => ({ o: i.owner, s: i.slot, b: i.breaks, st: i.stage, i: i.inStage, c: i.cycle, l: i.last, r: i.recoveries, sc: i.sinceChest })
+        (i): SavedIsle => ({
+          o: i.owner,
+          s: i.slot,
+          b: i.breaks,
+          st: i.stage,
+          i: i.inStage,
+          c: i.cycle,
+          l: i.last,
+          r: i.recoveries,
+          sc: i.sinceChest,
+          ...(i.next !== null ? { nx: i.next } : {}),
+          t: i.top,
+          ti: i.topIn,
+          ...(i.team.length ? { tm: [...i.team] } : {}),
+          ...(Object.keys(i.names).length ? { nm: { ...i.names } } : {})
+        })
       )
     }
   }
@@ -349,6 +575,7 @@ export class OneBlock {
   load(data: unknown) {
     this.islands.clear()
     this.cells.clear()
+    this.member.clear()
     const list = (data as { isles?: unknown } | null)?.isles
     if (!Array.isArray(list)) return
     const int = (v: unknown, lo: number, hi: number, d: number) => (Number.isInteger(v) && (v as number) >= lo && (v as number) <= hi ? (v as number) : d)
@@ -358,15 +585,35 @@ export class OneBlock {
       const slot = int(d.s, 0, ISLE_SLOTS - 1, -1)
       if (slot < 0 || slots.has(slot)) continue
       slots.add(slot)
+      const stage = int(d.st, 0, WYRM_STAGE, 0)
+      const inStage = int(d.i, 0, 1e6, 0)
+      // (an older save: the furthest stage is the one it is in)
+      const top = Math.max(stage, int(d.t, 0, WYRM_STAGE, stage))
+      const next = int(d.nx, 0, 65535, -1)
+      const names = Object.create(null) as Record<string, string>
+      if (d.nm && typeof d.nm === 'object') for (const [k, v] of Object.entries(d.nm).slice(0, TEAM_MAX + 1)) if (typeof v === 'string' && k.length <= 64) names[k] = v.slice(0, 32)
+      const team = Array.isArray(d.tm) ? d.tm.filter((k): k is string => typeof k === 'string' && k.length > 0 && k.length <= 64 && k !== d.o).slice(0, TEAM_MAX) : []
       this.add(d.o, slot, {
         breaks: int(d.b, 0, 1e9, 0),
-        stage: int(d.st, 0, WYRM_STAGE, 0),
-        inStage: int(d.i, 0, 1e6, 0),
+        stage,
+        inStage,
         cycle: int(d.c, 1, 1e4, 1),
         last: int(d.l, 0, 65535, B.grass_block),
         recoveries: int(d.r, 0, 1e9, 0),
-        sinceChest: int(d.sc, 0, 1e6, 0)
+        sinceChest: int(d.sc, 0, 1e6, 0),
+        next: next >= 0 && MOB_DEFS[next as MobTypeId] ? (next as MobTypeId) : null,
+        top,
+        topIn: stage === top ? inStage : int(d.ti, 0, 1e6, 0),
+        team: [...new Set(team)],
+        names
       })
     }
+    // who is on whose team (a player on two: the first keeps them)
+    for (const isle of this.islands.values())
+      isle.team = isle.team.filter(k => {
+        if (this.member.has(k)) return false
+        this.member.set(k, isle)
+        return true
+      })
   }
 }

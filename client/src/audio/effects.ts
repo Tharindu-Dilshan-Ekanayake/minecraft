@@ -76,6 +76,10 @@ export type EffectName =
   | 'isle_lucky'
   | 'isle_phase'
   | 'isle_reward'
+  // a rare chest (a cool shimmer), an epic chest (a gong and a bright chord), a monster in the next block (a low growl)
+  | 'isle_rare'
+  | 'isle_epic'
+  | 'isle_warn'
   // an achievement reached (a bright two-note chime); a reward taken (a short rising fanfare)
   | 'achieve'
   | 'reward'
@@ -748,6 +752,53 @@ const RECIPES: Record<EffectName, (ctx: BaseAudioContext) => AudioBuffer> = {
       const g = t - 0.6
       if (g > 0) v += (r() * 2 - 1) * 0.05 * Math.exp(-g * 3) * (0.5 + 0.5 * Math.sin(TWO_PI * 31 * t))
       return v
+    })
+  },
+  // a rare chest: the chest's clunk, then a cool glassy arpeggio up E major with a shimmer under it
+  isle_rare: ctx => {
+    const run = [659.25, 830.61, 987.77, 1318.51, 1661.22, 1975.53]
+    return make(ctx, 1.4, 0.5, 956, (t, r) => {
+      let v = (Math.sin(TWO_PI * 125 * t) * 0.8 + (r() * 2 - 1) * 0.45) * Math.min(1, t / 0.002) * Math.exp(-t * 36)
+      run.forEach((f, i) => {
+        const s = t - 0.12 - i * 0.065
+        if (s > 0) v += (Math.sin(TWO_PI * f * s) + 0.4 * Math.sin(TWO_PI * f * 3.01 * s) * Math.exp(-s * 9)) * Math.min(1, s / 0.004) * Math.exp(-s * (3.4 + i * 0.3)) * 0.38
+      })
+      return v + Math.sin(TWO_PI * 2637 * t) * 0.05 * Math.sin(Math.PI * Math.min(1, t / 1.4)) * (0.5 + 0.5 * Math.sin(TWO_PI * 13 * t))
+    })
+  },
+  // an epic chest: a deep gong, a bright chord swelling over it (A, C#, E, B) and a glittering run on top
+  isle_epic: ctx => {
+    const chord = [440, 554.37, 659.25, 987.77]
+    const run = [1760, 2217.46, 2637.02, 3322.44]
+    let gong = 0
+    return make(ctx, 2.4, 0.56, 957, (t, r) => {
+      gong += (TWO_PI * (72 + 6 * Math.exp(-t * 3))) / ctx.sampleRate
+      let v = (Math.sin(gong) + 0.5 * Math.sin(gong * 2.41) + 0.25 * Math.sin(gong * 3.93)) * Math.min(1, t / 0.006) * Math.exp(-t * 1.6) * 0.7
+      v += (r() * 2 - 1) * 0.2 * Math.exp(-t * 30)
+      const swell = Math.min(1, Math.max(0, t - 0.1) / 0.5) * Math.min(1, (2.4 - t) / 1)
+      chord.forEach((f, i) => {
+        const vib = 1 + 0.005 * Math.sin(TWO_PI * (5 + i * 0.4) * t)
+        v += (Math.sin(TWO_PI * f * vib * t) + 0.3 * Math.sin(TWO_PI * f * 2 * t)) * swell * 0.22
+      })
+      run.forEach((f, i) => {
+        const s = t - 0.55 - i * 0.08
+        if (s > 0) v += Math.sin(TWO_PI * f * s) * Math.min(1, s / 0.004) * Math.exp(-s * 4) * 0.26
+      })
+      return v
+    })
+  },
+  // a monster in the next block: a low rumbling growl, two dark tones a half step apart beating together
+  isle_warn: ctx => {
+    let a = 0
+    let b = 0
+    let lp = 0
+    return make(ctx, 1.15, 0.5, 958, (t, r) => {
+      a += (TWO_PI * (82 - 10 * t)) / ctx.sampleRate
+      b += (TWO_PI * (87 - 12 * t)) / ctx.sampleRate
+      lp += 0.05 * (r() * 2 - 1 - lp)
+      const env = Math.min(1, t / 0.12) * Math.min(1, (1.15 - t) / 0.45)
+      const growl = (Math.sin(a) + Math.sin(b) + 0.5 * Math.sin(a * 2) + 0.3 * Math.sin(b * 3)) * (0.7 + 0.3 * Math.sin(TWO_PI * 11 * t))
+      return (growl * 0.6 + lp * 3) * env
     })
   },
   // the player is hurt: a soft low "oof" (a voiced burst falling in pitch)

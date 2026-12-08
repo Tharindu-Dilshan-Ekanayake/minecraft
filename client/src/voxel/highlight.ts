@@ -71,9 +71,10 @@ const crackCanvas = () => {
       }
     }
     on[cy * 16 + cx] = 2
-    // the face darkens as it nears breaking (inside the same margin)
+    // the face darkens as it nears breaking: all of it, edge to edge. (Kept a pixel inside the edges, the
+    // darker square in a light frame on every face looked like a smaller box inside the block.)
     g.fillStyle = `rgba(0,0,0,${(0.025 * stage).toFixed(3)})`
-    g.fillRect(1, y0 + 1, 14, 14)
+    g.fillRect(0, y0, 16, 16)
     g.fillStyle = 'rgba(255,255,255,0.18)'
     for (let i = 0; i < 256; i++) if (on[i] === 2 && i < 224 && !on[i + 16]) g.fillRect(i & 15, y0 + (i >> 4) + 1, 1, 1)
     for (let i = 0; i < 256; i++) {

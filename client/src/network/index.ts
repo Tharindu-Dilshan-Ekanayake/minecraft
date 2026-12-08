@@ -3,7 +3,7 @@ import type { TradeView } from '../../../server/src/sim/session.ts'
 import type { RaidInfo } from '../../../server/src/sim/mobs.ts'
 import type { Room } from '@colyseus/sdk'
 import type { ChatLine } from '../../../server/src/sim/chat.ts'
-import type { IslandView, IsleNews } from '../../../server/src/sim/oneblock.ts'
+import type { IslandView, IsleList, IsleNews } from '../../../server/src/sim/oneblock.ts'
 import type { GameMode } from '../saves'
 import type { Difficulty } from '../../../server/src/sim/difficulty.ts'
 import type { DailyRecord, DailyState } from '../../../server/src/sim/daily.ts'
@@ -147,6 +147,14 @@ export default class Network {
   onBlock?: (x: number, y: number, z: number, id: number) => void
   /** One Block: the player's island changed (what happened) */
   onIsland?: (view: IslandView | null, news: IsleNews) => void
+  /** One Block: off to this spot (feet: an island visited, a team joined or left) */
+  onIsleGo?: (x: number, y: number, z: number) => void
+  /** One Block: a line for the player (an invite sent, a friend joined, a refusal) */
+  onIsleNote?: (text: string) => void
+  /** One Block: an island's owner invites the player onto its team (from: their session) */
+  onIsleInvite?: (from: string, name: string) => void
+  /** One Block: the Islands list */
+  onIsleList?: (list: IsleList) => void
   // called when the connection drops without us leaving
   /** the connection ended for good (code: why; CLOSE_AFK / CLOSE_REPLACED are explained to the player) */
   onDisconnect?: (code?: number) => void
@@ -404,6 +412,12 @@ export default class Network {
 
     room.onMessage('block', (m: { x: number; y: number; z: number; id: number }) => this.onBlock?.(m.x, m.y, m.z, m.id))
     room.onMessage('isle', (m: { v?: IslandView | null; n?: IsleNews }) => m && this.onIsland?.(m.v ?? null, m.n ?? null))
+    room.onMessage('isle_go', (m: { x?: unknown; y?: unknown; z?: unknown }) => {
+      if (m && typeof m.x === 'number' && typeof m.y === 'number' && typeof m.z === 'number') this.onIsleGo?.(m.x, m.y, m.z)
+    })
+    room.onMessage('isle_note', (m: { text?: unknown }) => m && typeof m.text === 'string' && this.onIsleNote?.(m.text))
+    room.onMessage('isle_invite', (m: { from?: unknown; name?: unknown }) => m && typeof m.from === 'string' && this.onIsleInvite?.(m.from, String(m.name ?? 'A player')))
+    room.onMessage('isle_list', (m: IsleList) => m && Array.isArray(m.top) && Array.isArray(m.here) && this.onIsleList?.(m))
     room.onMessage('chunk_edits', (buf: Uint8Array) => this.onChunkEdits?.(buf))
     room.onMessage('hurt', (m: { amount: number; x: number; z: number; blocked?: boolean; tap?: boolean }) =>
       this.onHurt?.(m.amount, m.x, m.z, !!m.blocked, !!m.tap)
