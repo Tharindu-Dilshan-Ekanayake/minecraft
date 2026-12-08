@@ -30,6 +30,7 @@ import Saves, {
   type WorldSave
 } from '../saves'
 import OneBlockPanel from './oneblock'
+import EnterScreen from './enterScreen'
 import { AnvilScreen, EnchantScreen, GrindstoneScreen, SmithingScreen } from './workstation'
 import AlembicScreen from './alembic'
 import { containerSize } from '../../../server/src/sim/blocks.ts'
@@ -90,6 +91,8 @@ const markFlown = () => {
 
 /** a new creative world's hotbar (the inventory screen has every item) */
 const CREATIVE_HOTBAR = ['grass_block', 'stone_bricks', 'oak_planks', 'oak_log', 'glass', 'bricks', 'white_wool', 'torch', 'lantern']
+/** once the page has been painted (the entering screen is on screen before a world's start takes the main thread) */
+const nextPaint = () => new Promise<void>(done => requestAnimationFrame(() => setTimeout(done, 0)))
 
 export default class UI {
   constructor(terrain: VoxelTerrain, control: Control, network: Network, world: GameWorld, renderer?: THREE.WebGLRenderer) {
@@ -137,6 +140,10 @@ export default class UI {
     this.raidEl.innerHTML = '<div class="raid-title"></div><div class="raid-track"><div></div></div>'
     document.body.appendChild(this.raidEl)
     world.onRaid = info => this.setRaid(info)
+    // the screen over the land being made when a world opens (no standing in an empty sky), and over a
+    // long jump (respawn, gate, island) to land not drawn yet
+    this.enterScreen = new EnterScreen(terrain, control)
+    control.onFar = (x, z) => this.playing && this.enterScreen.showIfNeeded(x, z)
     // One Block: the island's panel; a fall into the void comes back home (counted)
     this.oneBlock = new OneBlockPanel(isMobile)
     this.oneBlock.say = (text, ms) => this.toast(text, ms)
@@ -253,10 +260,12 @@ export default class UI {
     }
     this.worldsScreen.onCreate = (name, seed, mode, difficulty) => {
       this.chooseMode(mode)
-      this.createWorld(name, seed, difficulty)
+      void this.createWorld(name, seed, difficulty)
       !isMobile && control.control.lock()
     }
     this.worldsScreen.onCancel = () => boxity.screen('menu')
+    // My World lists the title's mode only: another mode's list (its button there, an imported world of it)
+    this.worldsScreen.onMode = mode => this.chooseMode(mode)
     // multiplayer menu: every join goes through joinWorld (matchmaker, by world id)
     this.mpScreen = new MultiplayerScreen()
     this.mpScreen.onJoin = (target, label) => this.joinWorld(target, { label })
@@ -923,7 +932,7 @@ export default class UI {
   private modeBack = document.createElement('button')
 
   private modeIcons: (string | undefined)[] = []
-  /** the game mode chosen on the title: online lists show this mode's worlds; My World makes new ones in it */
+  /** the game mode chosen on the title: online lists and My World show this mode's worlds; My World makes new ones in it */
   gameMode: GameMode = 'survival'
 
   /** the title's step: the game modes, or the play buttons of the chosen mode */
@@ -1041,8 +1050,14 @@ export default class UI {
     this.terrain.setRadius(this.realmRadius(this.chosenDistance))
   }
 
-  /** put the player into the loaded world (terrain already started) */
-  private enterWorld(pos: Spawn, spawn: Spawn) {
+  /** the screen over the land being made (entering a world, a long jump) */
+  enterScreen: EnterScreen
+
+  /** put the player into the loaded world (terrain already started); title: the world's name for the entering screen */
+  private enterWorld(pos: Spawn, spawn: Spawn, title: string) {
+    // the land round the player is made and drawn behind the entering screen (up already when the world
+    // was chosen on this device; a multiplayer world: from here)
+    this.enterScreen.show(title)
     this.spawn = spawn
     // the player's place first, and the land round it asked of the terrain worker at once: it generates
     // while the main thread builds the rest below (1.4 s on a slow phone that the worker used to sit out)
@@ -1058,6 +1073,7 @@ export default class UI {
     this.control.active = true
     this.control.paused = false
     this.world.paused = false
+    this.enterScreen.start()
     this.onPlay()
   }
 
@@ -1101,7 +1117,7 @@ export default class UI {
       this.world.setJob(w?.job ?? null)
       this.bed = w?.bed ?? null
       const spawn = w?.spawn ?? findWorldSpawn(snap.seed, snap.gen)
-      this.enterWorld(w?.pos ?? spawn, spawn)
+      this.enterWorld(w?.pos ?? spawn, spawn, w?.publicName || w?.world || 'Multiplayer')
       if (w?.survival) this.control.survival.load(w.survival)
       // the world's game mode (creative: the server runs it so too) and difficulty (Peaceful: the server
       // keeps monsters out; here hunger stays full and health comes back); One Block: the player's island
@@ -1343,7 +1359,10 @@ export default class UI {
   }
 
   /** a new single player world (saved at once, so it shows in the list); difficulty: a Survival world's, for good */
-  createWorld(name: string, seedText: string, difficulty: Difficulty = 'normal') {
+  async createWorld(name: string, seedText: string, difficulty: Difficulty = 'normal') {
+    // the entering screen first, on screen before the world is started (a slow phone's start takes a moment)
+    this.enterScreen.show(name)
+    await nextPaint()
     if (this.network.connected) this.network.leave()
     // dev tooling can pin the seed (window.__seed)
     const devSeed = import.meta.env.DEV ? (window as unknown as { __seed?: number }).__seed : undefined
@@ -1368,7 +1387,7 @@ export default class UI {
     if (mode === 'creative') CREATIVE_HOTBAR.forEach((id, i) => getItem(id) && (this.control.inventory.slots[i] = { id, count: getItem(id)!.maxStack }))
     this.control.inventory.changed()
     const spawn = findWorldSpawn(seed, gen)
-    this.enterWorld(spawn, spawn)
+    this.enterWorld(spawn, spawn, name)
     void this.saveGame()
     // a second save once the view has loaded gives the world list a proper picture
     const id = this.current.id
@@ -1377,11 +1396,15 @@ export default class UI {
 
   /** play a saved world; false when it could not be read */
   async loadWorld(meta: WorldMeta) {
+    // the entering screen at the tap, while the save is read; on screen before the world is started
+    this.enterScreen.show(meta.name)
     const d = await this.saves.load(meta.id, meta.owner)
     if (!d || typeof d.seed !== 'number') {
       console.warn('[saves] world could not be read:', meta.name)
+      this.enterScreen.hide()
       return false
     }
+    await nextPaint()
     if (this.network.connected) this.network.leave()
     this.current = { ...meta }
     this.unsavedPlay = 0
@@ -1400,7 +1423,7 @@ export default class UI {
     this.peacefulHint()
     this.control.inventory.clear()
     this.control.inventory.load(d.inventory)
-    this.enterWorld(d.pos ?? findWorldSpawn(d.seed, gen), d.spawn ?? findWorldSpawn(d.seed, gen))
+    this.enterWorld(d.pos ?? findWorldSpawn(d.seed, gen), d.spawn ?? findWorldSpawn(d.seed, gen), meta.name)
     this.control.survival.load(d.survival)
     this.world.setCreative(modeOf(meta) === 'creative')
     this.dueFlyHint()
@@ -1754,6 +1777,7 @@ export default class UI {
   }
 
   onExit = () => {
+    this.enterScreen.hide()
     this.stopSleeping(false)
     this.closeScreens()
     this.chat.setShown(false)

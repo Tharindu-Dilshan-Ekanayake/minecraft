@@ -30,8 +30,11 @@ export type VertexArrays = { position: Uint16Array; uv: Uint16Array; rep: Uint8A
 /** one chunk's new vertices for its slot from vertex `vb` (positions already shifted; null: unchanged) */
 export type VertexWrite = { vb: number; position: Uint16Array | null; uv: Uint16Array; rep: Uint8Array; kind: Uint8Array; color: Uint8Array; light: Uint8Array }
 
-/** a whole region (both null: it has nothing left, remove it); urgent: the player's own edit is in it */
-export type RegionMsg = { type: 'region'; gen: number; rk: number; solid: MeshArrays | null; water: MeshArrays | null; minY: number; maxY: number; urgent?: boolean }
+/**
+ * a whole region (both null: it has nothing left, remove it); urgent: the player's own edit is in it;
+ * keys: the chunks whose meshes are in it (the world-entering screen waits until those round the player are)
+ */
+export type RegionMsg = { type: 'region'; gen: number; rk: number; solid: MeshArrays | null; water: MeshArrays | null; minY: number; maxY: number; urgent?: boolean; keys: number[] }
 
 /**
  * Changed chunks written into a region's buffers in place: vertices lo .. hi of the solid buffers
@@ -191,6 +194,11 @@ export class RegionBuilder {
   private urgentRegions = new Set<number>()
   /** the message being sent is urgent */
   private sendingUrgent = false
+  /**
+   * behind the world-entering screen: a region goes out as soon as it changes, no REGION_GAP_MS (its
+   * chunks come in one after another as the land is made; nobody sees the frames that upload them)
+   */
+  eager = false
 
   clear() {
     this.chunks.clear()
@@ -221,7 +229,7 @@ export class RegionBuilder {
     for (const rk of this.dirty) {
       const old = this.regions.get(rk)
       const urgent = this.urgentRegions.has(rk)
-      if (old && !urgent && now - old.at < REGION_GAP_MS) {
+      if (old && !urgent && !this.eager && now - old.at < REGION_GAP_MS) {
         wake = Math.min(wake, old.at + REGION_GAP_MS)
         continue
       }
@@ -356,7 +364,7 @@ export class RegionBuilder {
     if (!opaque.length && !water.length) {
       if (!old) return
       this.regions.delete(rk)
-      this.post({ type: 'region', gen, rk, solid: null, water: null, minY: 0, maxY: 0, urgent: this.sendingUrgent }, [])
+      this.post({ type: 'region', gen, rk, solid: null, water: null, minY: 0, maxY: 0, urgent: this.sendingUrgent, keys: [] }, [])
       return
     }
     // the same chunks as before, one of them changed (circuits, building): its slots get room to grow.
@@ -383,6 +391,7 @@ export class RegionBuilder {
       big: !!solidMerge?.big,
       at: now
     })
-    this.post({ type: 'region', gen, rk, solid, water: waterMerged, minY, maxY, urgent: this.sendingUrgent }, [...transferOf(solid), ...transferOf(waterMerged)])
+    const keys = parts.map(p => p.key)
+    this.post({ type: 'region', gen, rk, solid, water: waterMerged, minY, maxY, urgent: this.sendingUrgent, keys }, [...transferOf(solid), ...transferOf(waterMerged)])
   }
 }

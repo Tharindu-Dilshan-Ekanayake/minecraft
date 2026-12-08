@@ -4,7 +4,7 @@ import { isMobile } from '../utils'
 import { Ambient, type Place } from './ambient'
 import { EFFECT_NAMES, makeEffect, type EffectName } from './effects'
 import { Music } from './music'
-import { STEP_KINDS, VARIANTS, makeBreak, makeSound, makeStep } from './sfx'
+import { STEP_KINDS, VARIANTS, makeBreak, makeHit, makeStep } from './sfx'
 import SynthWorker from './synth.worker?worker'
 import type { SynthJob, SynthRequest, SynthResult } from './synth.worker'
 
@@ -23,6 +23,10 @@ const STEP_VOLUME = 0.1
 const STEP_HEARING = 16
 const STEPS_AT_ONCE = 6
 const DIG_VOLUME = 0.07
+/** block sounds (placing, digging, breaking) at once: more wait (fast building in Creative stays clear) */
+const BLOCK_SOUNDS_AT_ONCE = 8
+/** a tick of digging a little lower than the same block placed (cents): the tool chipping at it */
+const DIG_DETUNE = -150
 const EFFECT_VOLUME: Record<EffectName, number> = {
   open: 0.2,
   close: 0.22,
@@ -151,29 +155,12 @@ export default class Audio {
       return a
     }
 
-    // block sounds (4 variants per group, for breaking / placing and, quieter, for digging), the
+    // block sounds per kind of material (4 variants each: placing and, quieter, digging; breaking), the
     // effects, then the footsteps (4 per kind of ground): made in a worker (plain sample math), each
     // installed as it arrives
-    this.soundSet = this.groups.map(() => [])
-    this.digSet = this.groups.map(() => [])
-    this.breakSet = this.groups.map(() => [])
+    this.hitBuffers = STEP_KINDS.map(() => [])
+    this.breakBuffers = STEP_KINDS.map(() => [])
     this.stepBuffers = STEP_KINDS.map(() => [])
-    const installSound = (g: number, buffer: AudioBuffer) => {
-      const audio = route(new THREE.Audio(listener))
-      audio.setBuffer(buffer)
-      audio.setVolume(SFX_VOLUME)
-      this.soundSet[g].push(audio)
-      const dig = route(new THREE.Audio(listener))
-      dig.setBuffer(buffer)
-      dig.setVolume(DIG_VOLUME)
-      this.digSet[g].push(dig)
-    }
-    const installBreak = (g: number, buffer: AudioBuffer) => {
-      const audio = route(new THREE.Audio(listener))
-      audio.setBuffer(buffer)
-      audio.setVolume(SFX_VOLUME)
-      this.breakSet[g].push(audio)
-    }
     const installEffect = (name: EffectName, buffer: AudioBuffer) => {
       this.effects[name] = (MOB_SOUNDS.has(name) ? [0, 1, 2] : [0, 1]).map(() => {
         const a = route(new THREE.Audio(listener))
@@ -183,19 +170,15 @@ export default class Audio {
       })
     }
     const jobs: SynthJob[] = []
-    this.groups.forEach((group, g) => {
-      for (let v = 0; v < VARIANTS; v++) jobs.push({ id: g * VARIANTS + v, kind: 'sound', group, variant: v })
-    })
-    EFFECT_NAMES.forEach((name, i) => jobs.push({ id: this.groups.length * VARIANTS + i, kind: 'effect', name }))
-    for (const step of STEP_KINDS) for (let v = 0; v < VARIANTS; v++) jobs.push({ id: jobs.length, kind: 'step', step, variant: v })
+    for (const material of STEP_KINDS) for (let v = 0; v < VARIANTS; v++) jobs.push({ id: jobs.length, kind: 'hit', material, variant: v })
+    for (const name of EFFECT_NAMES) jobs.push({ id: jobs.length, kind: 'effect', name })
+    for (const material of STEP_KINDS) for (let v = 0; v < VARIANTS; v++) jobs.push({ id: jobs.length, kind: 'step', material, variant: v })
     // the breaking sounds last: the placing ones stand in until they are made
-    this.groups.forEach(group => {
-      for (let v = 0; v < VARIANTS; v++) jobs.push({ id: jobs.length, kind: 'break', group, variant: v })
-    })
+    for (const material of STEP_KINDS) for (let v = 0; v < VARIANTS; v++) jobs.push({ id: jobs.length, kind: 'break', material, variant: v })
     const install = (job: SynthJob, buffer: AudioBuffer) => {
-      if (job.kind === 'sound') installSound(this.groups.indexOf(job.group), buffer)
-      else if (job.kind === 'break') installBreak(this.groups.indexOf(job.group), buffer)
-      else if (job.kind === 'step') this.stepBuffers[STEP_KINDS.indexOf(job.step)].push(buffer)
+      if (job.kind === 'hit') this.hitBuffers[STEP_KINDS.indexOf(job.material)].push(buffer)
+      else if (job.kind === 'break') this.breakBuffers[STEP_KINDS.indexOf(job.material)].push(buffer)
+      else if (job.kind === 'step') this.stepBuffers[STEP_KINDS.indexOf(job.material)].push(buffer)
       else installEffect(job.name, buffer)
     }
     const ctx = listener.context
@@ -208,7 +191,7 @@ export default class Audio {
     if (worker) {
       worker.onmessage = (e: MessageEvent<SynthResult>) => {
         const job = jobs[e.data.id]
-        const buffer = ctx.createBuffer(1, e.data.samples.length, ctx.sampleRate)
+        const buffer = ctx.createBuffer(1, e.data.samples.length, e.data.rate)
         buffer.copyToChannel(e.data.samples, 0)
         install(job, buffer)
         if (e.data.id === jobs.length - 1) worker?.terminate()
@@ -223,13 +206,13 @@ export default class Audio {
         if (!job) return
         install(
           job,
-          job.kind === 'sound'
-            ? makeSound(ctx, job.group, job.variant)
+          job.kind === 'hit'
+            ? makeHit(ctx, job.material, job.variant)
             : job.kind === 'break'
-              ? makeBreak(ctx, job.group, job.variant)
+              ? makeBreak(ctx, job.material, job.variant)
               : job.kind === 'step'
-              ? makeStep(ctx, job.step, job.variant)
-              : makeEffect(ctx, job.name)
+                ? makeStep(ctx, job.material, job.variant)
+                : makeEffect(ctx, job.name)
         )
         idle(() => next(i + 1))
       }
@@ -262,23 +245,20 @@ export default class Audio {
   /** the player is in a world (not in the menus) */
   playing = false
 
-  // one sound set per block sound group (see server/src/sim/blocks.ts)
-  groups: SoundGroup[] = ['grass', 'sand', 'wood', 'leaf', 'dirt', 'stone', 'glass']
-
-  soundSet: THREE.Audio[][] = []
-  /** the block sounds again, quieter: the ticks while digging */
-  digSet: THREE.Audio[][] = []
+  /** a block placed (and, quieter and a little lower, dug at): 4 variants per kind of material (sfx.ts STEP_KINDS) */
+  private hitBuffers: AudioBuffer[][] = []
   /** a block breaking: fuller than placing (the pieces coming apart) */
-  breakSet: THREE.Audio[][] = []
-  /** footsteps: 4 variants per kind of ground (sfx.ts STEP_KINDS) */
+  private breakBuffers: AudioBuffer[][] = []
+  /** footsteps: 4 variants per kind of ground */
   private stepBuffers: AudioBuffer[][] = []
   effects: Partial<Record<EffectName, THREE.Audio[]>> = {}
 
-  index = 0
-  private digIndex = 0
   /** the last footstep's variant (the next is another) and others' steps sounding now */
   private lastStep = -1
   private stepsSounding = 0
+  /** the last block sound's variant (the next is another) and the block sounds sounding now */
+  private lastBlock = -1
+  private blockSounding = 0
 
   private syncBgm() {
     // desktop: while the game holds the pointer; phones: while in a world
@@ -350,15 +330,44 @@ export default class Audio {
     if (this.ready) this.listener.setMasterVolume(this.muted ? 0 : this.masterVolume)
   }
 
-  playSound(group: SoundGroup) {
-    if (this.muted) return
-    this.index = (this.index + 1) & 3
-    const set = this.soundSet[this.groups.indexOf(group)]
-    const sound = set?.[this.index % (set.length || 1)]
-    if (!sound || sound.isPlaying) return
-    // a little different each time (building fast no longer sounds like one sample over and over)
-    sound.detune = (Math.random() - 0.5) * 220
-    sound.play()
+  /**
+   * A block placed, or the sound of its material for an action (a door, a bucket). kind: the block's kind
+   * of material (underfoot.ts stepKindOf: gravel, snow, wool and metal apart from their group); else the
+   * group's own. A little different in pitch each time, never the same variant twice running.
+   */
+  playSound(group: SoundGroup, kind = -1) {
+    if (this.muted || !this.ready) return
+    this.startBlock(this.hitBuffers[this.materialOf(group, kind)], SFX_VOLUME, (Math.random() - 0.5) * 220)
+  }
+
+  private materialOf(group: SoundGroup, kind: number) {
+    return kind >= 0 && kind < STEP_KINDS.length ? kind : STEP_KINDS.indexOf(group)
+  }
+
+  /**
+   * A block sound: its own short-lived source (none skipped for a busy one), the pitch set before it
+   * starts. Not while the audio is held (a phone back from the background): it would sound late, all at once.
+   */
+  private startBlock(set: AudioBuffer[] | undefined, volume: number, cents: number) {
+    if (!set?.length || this.blockSounding >= BLOCK_SOUNDS_AT_ONCE) return
+    const ctx = this.listener.context
+    if (ctx.state !== 'running') return
+    let v = Math.floor(Math.random() * set.length)
+    if (v === this.lastBlock && set.length > 1) v = (v + 1 + Math.floor(Math.random() * (set.length - 1))) % set.length
+    this.lastBlock = v
+    const source = ctx.createBufferSource()
+    source.buffer = set[v]
+    source.playbackRate.value = Math.pow(2, cents / 1200)
+    const gain = ctx.createGain()
+    gain.gain.value = volume
+    source.connect(gain)
+    gain.connect(this.sfx)
+    source.onended = () => {
+      gain.disconnect()
+      this.blockSounding--
+    }
+    source.start()
+    this.blockSounding++
   }
 
   /**
@@ -406,29 +415,18 @@ export default class Audio {
     return true
   }
 
-  /** a tick while digging at a block */
-  /** a block broken: its breaking sound (the placing one until that is made) */
-  playBreak(group: SoundGroup) {
-    if (this.muted) return
-    const g = this.groups.indexOf(group)
-    if (!this.breakSet[g]?.length) return this.playSound(group)
-    this.index = (this.index + 1) & 3
-    const set = this.breakSet[g]
-    const sound = set[this.index % set.length]
-    if (sound.isPlaying) return
-    sound.detune = (Math.random() - 0.5) * 160
-    sound.play()
+  /** a block broken: its material's breaking sound (the placing one until that is made); kind as in playSound */
+  playBreak(group: SoundGroup, kind = -1) {
+    if (this.muted || !this.ready) return
+    const m = this.materialOf(group, kind)
+    if (!this.breakBuffers[m]?.length) return this.playSound(group, m)
+    this.startBlock(this.breakBuffers[m], SFX_VOLUME, (Math.random() - 0.5) * 160)
   }
 
-  playDig(group: SoundGroup) {
-    if (this.muted) return
-    this.digIndex = (this.digIndex + 1) & 3
-    const set = this.digSet[this.groups.indexOf(group)]
-    const sound = set?.[this.digIndex % (set.length || 1)]
-    if (!sound || sound.isPlaying) return
-    // the detune applies when it starts (setDetune needs a playing source)
-    sound.detune = (Math.random() - 0.5) * 300
-    sound.play()
+  /** a tick while digging at a block: its placing sound, quieter and a little lower; kind as in playSound */
+  playDig(group: SoundGroup, kind = -1) {
+    if (this.muted || !this.ready) return
+    this.startBlock(this.hitBuffers[this.materialOf(group, kind)], DIG_VOLUME, DIG_DETUNE + (Math.random() - 0.5) * 300)
   }
 
   /**

@@ -729,6 +729,8 @@ let lastTick = 0
   if (!idleTitle) renderer.render(scene, camera)
   if (ui.playing) network.remotePlayers.drawn(renderer.info.render.calls, renderer.info.render.triangles)
   guardTriangles(delta)
+  // the world-entering screen: away once the land round the player is drawn (counted in drawn frames)
+  ui.enterScreen.update()
 
   if (!loadingEnded) {
     loadingEnded = true

@@ -183,6 +183,11 @@ id the client connects to `ws://<page host>:2567` (the local server above).
 - **Single player worlds**: **Single Player** on the title opens *My World*, your worlds saved on this
   device with a picture of where you were, the last played date and the play time. Play one,
   create a new one (name and optional seed), rename one or delete one (it asks first).
+  Each mode has its own list: My World shows only the worlds of the mode chosen on the title
+  (Survival, Creative, One Block once it is out), with the mode's name by the title. A line
+  under it says how many worlds the other modes have ("Also here: 2 Survival worlds"); its
+  button opens that mode's list (the title's mode follows). An imported world of another mode
+  opens its mode's list, selected. `WorldsScreen.refresh` / `renderElsewhere`.
   Worlds are personal: an account's worlds show only to that Bloxity account, so people sharing a
   device never see, open, rename or delete each other's worlds. Guest worlds (made while not
   signed in, or in the first moment after the game opens, before the portal says who is playing)
@@ -393,22 +398,31 @@ Cost: one extra render pass with 2 draw calls and a few hundred triangles.
 ## Sound and feel
 
 - **Footsteps** that sound like the ground: their own sounds, not the block-breaking ones
-  (`STEPS` in `client/src/audio/sfx.ts`, made in the worker with the rest: 11 kinds x 4 variants,
-  ~0.2 s each, about 1.7 MB). Each is two hits, the heel then the roll onto the toe: grass crunches
-  softly, dirt thuds, sand shuffles, gravel and snow crunch, stone and glass tap, metal clanks, wood
-  knocks hollow, wool and carpets pat, leaves rustle. `client/src/audio/underfoot.ts` gives each
-  block its kind (the sound groups lump gravel and snow with sand, wool with leaves, metal blocks
-  with stone). The block underfoot is the one holding up most of the body (`supportBlock` in
-  `client/src/control/physics.ts`): at a ledge the grass you stand on, not the air under your middle
-  (that sounded like stone); a carpet, not the floor under it; a fence's top.
+  (`STEPS` in `client/src/audio/sfx.ts`, made by `crunch.ts` in the worker with the rest: 11 kinds
+  x 4 variants, 0.15 - 0.25 s each, 32 kHz, about 1.1 MB). Each is one soft contact: a smooth hush
+  of the ground's own colour that swells in over 3 - 13 ms and fades, a light grain on top and a
+  soft weight under it: grass swishes, dirt pats, sand shuffles, leaves rustle, gravel shifts, snow
+  presses down with a faint creak, stone and glass tap softly, wood knocks warm, metal clinks, wool
+  and carpets pat. Remade on 2026-12-08 for smooth walking: the steps before were two hits (the
+  heel, then the toe: at 2.6 steps a second that galloped), hissed up to 16 kHz (the centre of the
+  sound at 5 - 10 kHz on grass, sand, snow, gravel and leaves; now 0.75 - 2.8 kHz on every ground),
+  thumped (wool 81 %, dirt 72 % of the energy under 150 Hz; now under 3 %) and rang (wood, glass,
+  metal: a pitched knock on every step; now only metal's faint clink).
+  `client/src/audio/underfoot.ts` gives each block its kind (the sound groups lump gravel and snow
+  with sand, wool with leaves, metal blocks with stone). The block underfoot is the one holding up
+  most of the body (`supportBlock` in `client/src/control/physics.ts`): at a ledge the grass you
+  stand on, not the air under your middle (that sounded like stone); a carpet, not the floor under
+  it; a fence's top.
   - One step every 2.08 blocks walked, the classic games' rhythm at this game's pace: about 2.6 a
     second walking, 3.4 sprinting (a little louder). A walk starts with a step. A running jump
     lands on a step; a drop of more than a block (a jump, a fall) lands with a heavier thud. Ladders
     sound their rungs. Sneaking (as in Java), flying, swimming and gliding make none.
   - Other players' steps are heard from where they walk, within 16 blocks, quieter further off, at
     most 6 at once (none while they sneak or sit).
-  - Levels by loudness, not peak (no variant stands out): every kind within 3 dB, about as loud as
-    the quieter block sounds; before, sand, snow and gravel steps were nearly silent (-54 dB).
+  - Levels by loudness, not peak (no variant stands out): about -22 dB (A-weighted, the loudest
+    50 ms), sand, snow, leaves, metal and glass -23, wool -24, so no ground is much louder than
+    another (the steps before ranged -19 to -25 dB; earlier still, sand, snow and gravel steps were
+    nearly silent, -54 dB).
     Each step is its own short-lived source (none skipped, pitch set before it starts).
 - Digging ticks while mining, breaking and placing sounds, doors and gates creaking open and
   knocking shut, a pop when items are picked up, soft clicks on buttons.
@@ -1319,9 +1333,23 @@ sound or music files (the font is the only downloaded asset).
   rendered from the atlas.
 - **Mob skins:** painted into each mob's box UV layout (`client/src/mobs/skins.ts`). The
   exploding mob is a mossy stone figure with glowing seams.
-- **Block sounds:** synthesized from filtered noise, grain crackle and decaying partials, with
-  4 variants per material (`client/src/audio/sfx.ts`). They are rendered one variant per idle
-  slot after startup (a few ms each), at the loudness of the sounds they replaced.
+- **Block sounds** (breaking, placing, digging: `client/src/audio/crunch.ts`, recipes in
+  `client/src/audio/sfx.ts`): per kind of material (11: grass, dirt, sand, gravel, snow, stone,
+  metal, wood, wool, leaves, glass; `underfoot.ts` tells gravel, snow, wool and metal apart from the
+  7 block sound groups), 4 variants each. Each sound is thousands of tiny random impacts (grains
+  of soil, blades of grass, fibres of wood, chips of stone) ringing through a few resonances of the
+  material that wander at every impact, the way crumbling soil, gravel or splintering wood really
+  sound. Hard materials crack at the first contact; a block's weight is low filtered noise, never a
+  low sine. The old sounds were built on decaying 70 - 90 Hz sines struck 3 - 5 times, which is
+  how a drum is synthesized: players heard drums (58 - 90 % of the energy under 150 Hz in dirt,
+  grass and stone; now 0 - 3 %). Glass shards, stone chips and splinters ring as they fly; metal
+  clanks; the crumbling after the hit comes at random, so no two variants share a rhythm.
+  Placing is one contact of the same material; digging plays it quieter and 150 cents lower,
+  every 0.25 s. Loudness (A-weighted, the loudest 50 ms): about -22 dB, the soft materials quieter.
+  Made at 32 kHz in the synth worker, placing first and breaking last (the placing sound stands in
+  meanwhile): 88 sounds, 3.2 MB, 1 - 2 ms each. Each play is its own short-lived source (at most
+  8 block sounds at once; none while the audio is suspended). Footsteps are made the same way, as
+  one soft contact (see Sound and feel).
 - **Music:** generative ambient (`client/src/audio/music.ts`): pad chords, a soft bass and a
   sparse plucked melody in a random key, through a small comb reverb. Pieces of 1.5 - 2.5
   minutes alternate with quiet gaps. Notes are scheduled by a 300 ms timer (never per frame),
@@ -1412,8 +1440,9 @@ Four things that give a reason to come back, all original content, single player
   Beacon shard whose beam shows from afar. The first player within 4.5 blocks takes 6 jade, a diamond
   and 4 glimmer dust (`star_claim` burst, the *Star Catcher* achievement); an unclaimed shard is gone
   by day. One star a night.
-- Also this pass: the **breaking sound** of each material is its own now (the hit, then the pieces
-  coming apart, a low thump: `makeBreak`, a fourth set of 7 x 4 buffers made last in the worker);
+- Also this pass: the **breaking sound** of each material is its own now (remade on 2026-12-08:
+  see Block sounds, no more low thump) and **footsteps** are smooth (one soft contact: no gallop,
+  hiss or thump);
   rain, drops and thunder are about 5 dB quieter; the title's **playing now** badge asks every 10 s.
 
 ## Multiplayer
@@ -1500,6 +1529,14 @@ Four things that give a reason to come back, all original content, single player
   or pins; My Worlds shows "visited".
 - **AFK.** No input for 10 minutes (`WORLD_AFK_SECONDS`): the player is warned a minute before,
   then leaves the world to free the seat, and the menu says why (no automatic rejoin).
+- **A reconnect keeps the land.** Joining the same world again (after a dropped connection, a
+  server update, or a sign-in as another account) no longer wipes the terrain (that left the
+  player floating in an empty sky for seconds, often noticed at a day / night change). With the
+  same seed and generation, `VoxelTerrain.resync` asks the server for the edits of every chunk
+  in view again and fixes only the blocks that differ (`applyResync`; a chunk that lost an edit
+  is remade). A renewed sign-in token of the same account does not rejoin at all
+  (`Network.onUserChanged`). Measured: during a rejoin the drawn regions stayed at 38 of 38 every
+  frame; the edit the player had missed came back and the block only they had went.
 - **Inactive worlds.** No players for 14 days (`WORLD_INACTIVE_DAYS`): not in Browse or Quick
   Play, data kept, only members can join; it is active again as soon as a member plays.
 - **World busy on another server.** With several pods, a world can be open on a pod the
@@ -1729,6 +1766,23 @@ the page was ready (DOMContentLoaded) in about 6 s instead of 28 s. What does it
   models in 24 ms slices between the arriving chunks (`MobRenderer.buildAllSoon`; a creature seen
   before its turn gets its model then). Tap to `mb:playable`: 0.4 s; first visit to standing in a new
   Survival world on normal 4G: 5.1 s (was 6.8), on slow 4G 6.4 s (was 8.6).
+- **The entering screen: no more standing in an empty sky.** Choosing a world (create, play, join,
+  Quick Join) puts up a screen at the tap (`ui/enterScreen.ts`): the boot screen's evening sky and
+  turning block, the world's name, a green bar with a step ("Shaping the land", "Building around
+  you", "Ready!") and a tip. It shows before the heavy part of starting the world (`nextPaint`), so
+  it is on screen 7 ms after the tap instead of 0.8 s. It goes once the land round the player (out
+  to 3 chunks, or the view distance) is drawn: made, meshed and in its region's meshes
+  (`VoxelTerrain.landAround`; empty chunks such as One Block's void count as drawn), the player is
+  on their block, and 2 frames have been drawn. Meanwhile the player waits (`Control.held`) and the
+  terrain is in a hurry (`VoxelTerrain.loading`): up to 16 region uploads and 12 ms a frame, and
+  no 200 ms pause between a region's rebuilds. Always (not only then), the worker meshes the
+  nearest chunk as soon as its neighbours are made, instead of first making every missing chunk
+  in view (the land round the player is drawn sooner). A long jump (over 16 blocks: a far respawn, an
+  Ember Gate) brings it up without a title only if the land within 1.5 chunks of the landing spot
+  is not drawn. Limits: 15 s once the world is in, 30 s if it never comes. Marks: `mb:enter`,
+  `mb:playable`, `mb:shown`. Measured (desktop, a new Survival world): tap to `mb:shown` 0.7 to
+  1.2 s; One Block 0.74 s; playing a saved world again 0.32 s; a long jump 0.54 s; a phone with a
+  4x slower CPU 2.1 s.
 
 ## Every device: compatibility and smoothness
 

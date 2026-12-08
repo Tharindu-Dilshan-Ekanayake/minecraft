@@ -140,8 +140,14 @@ export default class GameWorld {
     // the world streams per chunk: edits first, then the chunk (see Terrain remote mode)
     terrain.requestEdits = flat => network.requestChunks(flat)
     network.onChunkEdits = buf => terrain.receiveEdits(buf)
-    // reconnected (maybe to another room): stream the world again, edits may have changed meanwhile
-    network.onReattach = (seed, gen) => terrain.active && terrain.newWorld(seed, [], true, gen)
+    // reconnected (maybe to another room), edits may have changed meanwhile. The same world: the land stays
+    // on screen and only what changed comes in (resync); restarting the land here left the player standing
+    // in an empty sky for seconds after every drop. Another world: streamed from the start
+    network.onReattach = (seed, gen) => {
+      if (!terrain.active) return
+      if (seed === terrain.seed && gen === terrain.genVersion) terrain.resync()
+      else terrain.newWorld(seed, [], true, gen)
+    }
     network.onHurt = (amount, x, z, blocked, tap) => this.hitLocal(amount, x, z, blocked, tap)
     network.onExplosion = (_x, _y, _z, blocks) => {
       for (let i = 0; i < blocks.length; i += 3) terrain.setBlock(blocks[i], blocks[i + 1], blocks[i + 2], B.air)

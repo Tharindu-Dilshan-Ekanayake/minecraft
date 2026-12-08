@@ -3,6 +3,9 @@ import { backupFileName, cleanWorldName, difficultyOfWorld, downloadFile, modeNa
 import { ONEBLOCK_OPEN } from '../../features'
 import { difficultyName, type Difficulty } from '../../../../server/src/sim/difficulty.ts'
 
+/** the modes a player can choose on the title (each has its own list here) */
+const OPEN_MODES: GameMode[] = ONEBLOCK_OPEN ? ['survival', 'creative', 'oneblock'] : ['survival', 'creative']
+
 /** what a difficulty means, under its buttons (Create New World; the multiplayer create panel too) */
 export const DIFFICULTY_TEXT: Record<Difficulty, string> = {
   normal: 'Monsters come out at night and in caves; keep yourself fed',
@@ -25,10 +28,12 @@ const playTime = (s: number) => {
 
 /**
  * My World (opened by Single Player on the title): the player's own worlds on this device (per Bloxity account,
- * with the device's guest worlds too), every mode together, newest first, each with its picture, last
- * played date, mode and play time; play, create (name, optional seed, the mode), rename, delete (asks
- * first), back up to a file and import one. Everything is on the device (IndexedDB): it all works with
- * no internet. Worlds of another account are kept but not shown (a line says how many).
+ * with the device's guest worlds too) of the mode chosen on the title only (Survival, Creative and One Block
+ * each have their own list; its name is by the title), newest first, each with its picture, last played
+ * date, mode and play time; play, create (name, optional seed, the mode), rename, delete (asks first), back
+ * up to a file and import one. Everything is on the device (IndexedDB): it all works with no internet.
+ * The other modes' worlds are a tap away (a line says how many, a button opens that mode's list); worlds
+ * of another account are kept but not shown (a line says how many).
  */
 export default class WorldsScreen {
   /** scope: whose worlds ("user:<id>" / "guest"); who: a name for the subtitle (null = guest) */
@@ -40,8 +45,9 @@ export default class WorldsScreen {
     this.gameMode = gameMode
     this.root.className = 'worlds-screen hidden'
     this.root.innerHTML = `
-      <div class="worlds-title">My World</div>
+      <div class="worlds-title">My World <span class="worlds-tag"></span></div>
       <div class="worlds-sub">Your worlds are saved on this device</div>
+      <div class="worlds-elsewhere hidden"></div>
       <div class="worlds-others hidden"></div>
       <div class="worlds-offline hidden">You are offline. Your worlds still work: play on!</div>
       <div class="worlds-box">
@@ -109,6 +115,8 @@ export default class WorldsScreen {
     this.renameInput = q('.worlds-rename-name')
     this.subEl = q('.worlds-sub')
     this.othersEl = q('.worlds-others')
+    this.tagEl = q('.worlds-tag')
+    this.elsewhereEl = q('.worlds-elsewhere')
     this.hintEl = q('.worlds-hint')
     this.backupBtn = q('.w-backup')
     const file = q<HTMLInputElement>('.worlds-file')
@@ -166,6 +174,10 @@ export default class WorldsScreen {
   backupBtn: HTMLButtonElement
   /** "N more worlds here belong to another account" (signed out, or someone else signed in) */
   othersEl: HTMLElement
+  /** the list's mode, by the title */
+  tagEl: HTMLElement
+  /** the other modes' worlds: how many, a button to each mode's list */
+  elsewhereEl: HTMLElement
   /** the line under the list: how to play, or what Backup / Import just did */
   hintEl: HTMLElement
   private hintTimer: ReturnType<typeof setTimeout> | null = null
@@ -179,12 +191,15 @@ export default class WorldsScreen {
   /** a new Survival world's difficulty (Normal unless Peaceful is picked; it is the world's for good) */
   newDifficulty: Difficulty = 'normal'
   onCancel: (() => void) | null = null
+  /** another mode's list asked for (its button on the other modes' line, an import of that mode): the title's mode becomes it */
+  onMode: ((mode: GameMode) => void) | null = null
 
   async open() {
     this.isOpen = true
     // it opens on the world played last (the top one)
     this.selected = ''
     this.root.classList.remove('hidden')
+    this.plainHint()
     this.showList()
     await this.refresh()
   }
@@ -194,19 +209,59 @@ export default class WorldsScreen {
     if (!this.isOpen) return
     const scope = this.scope()
     const who = this.who()
+    const mode = this.gameMode()
     this.subEl.textContent = who ? `Your worlds are saved on this device (${who})` : 'Your worlds are saved on this device'
+    this.tagEl.textContent = modeName(mode)
+    this.tagEl.className = `worlds-tag ${mode}`
     this.list.textContent = 'Loading...'
-    const worlds = await this.saves.list(scope)
+    const all = await this.saves.list(scope)
     const others = await this.saves.othersCount(scope)
-    // the account may have changed while loading: only the latest answer counts
-    if (scope !== this.scope()) return
-    this.worlds = worlds
+    // the account (or the mode) may have changed while loading: only the latest answer counts
+    if (scope !== this.scope() || mode !== this.gameMode()) return
+    // each mode its own list
+    this.worlds = all.filter(w => modeOf(w) === mode)
+    this.renderElsewhere(all, mode)
     if (!this.worlds.some(w => w.id === this.selected)) this.selected = this.worlds[0]?.id ?? ''
     // worlds of another account are kept, not shown: say so (signed out by the portal, they are still here)
     this.othersEl.classList.toggle('hidden', others === 0)
     this.othersEl.textContent =
       others === 0 ? '' : `${others} more world${others === 1 ? '' : 's'} on this device belong${others === 1 ? 's' : ''} to ${who ? 'another' : 'a signed-in'} account: sign in with it to see ${others === 1 ? 'it' : 'them'}`
     this.renderList()
+  }
+
+  /** the other modes' worlds on this device (One Block's only once it is out): how many, a button to each list */
+  private renderElsewhere(all: WorldMeta[], mode: GameMode) {
+    this.elsewhereEl.textContent = ''
+    for (const m of OPEN_MODES) {
+      if (m === mode) continue
+      let n = 0
+      for (const w of all) if (modeOf(w) === m) n++
+      if (!n) continue
+      const b = document.createElement('button')
+      b.type = 'button'
+      b.className = `worlds-switch ${m}`
+      b.textContent = `${n} ${modeName(m)} world${n === 1 ? '' : 's'} \u25B8`
+      b.addEventListener('click', () => this.showMode(m))
+      this.elsewhereEl.append(b)
+    }
+    if (this.elsewhereEl.childElementCount) this.elsewhereEl.prepend('Also here: ')
+    this.elsewhereEl.classList.toggle('hidden', !this.elsewhereEl.childElementCount)
+  }
+
+  /** another mode's list (the title's mode becomes it) */
+  private async showMode(mode: GameMode) {
+    this.onMode?.(mode)
+    this.selected = ''
+    this.plainHint()
+    this.showList()
+    await this.refresh()
+  }
+
+  /** the usual line under the list (a Backup / Import note belongs to the list it was made in) */
+  private plainHint() {
+    if (this.hintTimer) clearTimeout(this.hintTimer)
+    this.hintTimer = null
+    this.hintEl.textContent = 'Select a world and click Play Selected World'
   }
 
   /** a short note in the line under the list (Backup / Import), then the usual hint again */
@@ -230,10 +285,15 @@ export default class WorldsScreen {
   private async importFile(file: File) {
     const meta = await this.saves.importWorld(file, this.scope())
     if (!meta) return this.say(`'${file.name}' is not a MineBuild world backup (or this device would not keep it)`, 7000)
+    // a world of another mode: that mode's list (One Block's not before it is out)
+    const mode = modeOf(meta)
+    if (mode !== this.gameMode() && OPEN_MODES.includes(mode)) this.onMode?.(mode)
     await this.refresh()
+    if (!this.worlds.some(w => w.id === meta.id))
+      return this.say(`'${meta.name}' imported: it is a ${modeName(mode)} world${mode === 'oneblock' ? ', and One Block is coming soon' : ''}`, 7000)
     this.selected = meta.id
     this.renderList()
-    this.say(`'${meta.name}' imported: select it and click Play Selected World`, 7000)
+    this.say(`'${meta.name}' imported (${modeName(mode)}): select it and click Play Selected World`, 7000)
   }
 
   close() {
@@ -345,7 +405,7 @@ export default class WorldsScreen {
     if (!this.worlds.length) {
       const empty = document.createElement('div')
       empty.className = 'worlds-empty'
-      empty.textContent = 'No worlds yet. Click Create New World to start one.'
+      empty.textContent = `No ${modeName(this.gameMode())} worlds yet. Click Create New World to start one.`
       this.list.appendChild(empty)
       return
     }

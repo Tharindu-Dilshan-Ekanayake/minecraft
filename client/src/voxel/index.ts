@@ -20,14 +20,21 @@ import { B, OPAQUE, TARGETABLE } from '../../../server/src/sim/blocks.ts'
 import { cutoutMaterial, opaqueMaterial, waterMaterial } from './material'
 import type { MeshArrays } from './mesher'
 import { SECTIONS, SectionCuller } from './sections'
-import { REGION, applyWrite, type PatchMsg, type RegionMsg, type VertexArrays } from './regions'
+import { REGION, applyWrite, regionKeyOf, type PatchMsg, type RegionMsg, type VertexArrays } from './regions'
 import { cutoutTiles } from './atlas'
 
 /** ask the server again for chunk edits that did not arrive in this time (ms) */
 const EDITS_RETRY_MS = 1500
-type Region = { opaque: THREE.Mesh | null; cutout: THREE.Mesh | null; water: THREE.Mesh | null }
+/** a region's meshes; keys: the chunks whose meshes are in them */
+type Region = { opaque: THREE.Mesh | null; cutout: THREE.Mesh | null; water: THREE.Mesh | null; keys: number[] }
 /** region updates past the first stop once a frame has spent this long on them (ms) */
 const REGION_FRAME_MS = 2
+/**
+ * Behind the world-entering screen (nobody sees a long frame there): up to this many region updates a
+ * frame, for up to this long (ms). LOW's one a frame took a slow phone ~20 frames for the land round it.
+ */
+const LOADING_REBUILDS = 16
+const LOADING_FRAME_MS = 12
 /** a region geometry's vertex arrays (shared by its solid and cutout meshes) */
 const regionArrays = (g: THREE.BufferGeometry): VertexArrays => ({
   position: g.attributes.position.array as Uint16Array,
@@ -70,8 +77,8 @@ const markRange = (g: THREE.BufferGeometry, lo: number, hi: number, positions: b
     attr.needsUpdate = true
   }
 }
-/** a chunk's mesh is ready (merged into its region by the worker): its cave-culling table */
-type MeshMsg = { type: 'mesh'; gen: number; cx: number; cz: number; vis?: Uint16Array }
+/** a chunk's mesh is ready (merged into its region by the worker): its cave-culling table; empty: nothing to draw */
+type MeshMsg = { type: 'mesh'; gen: number; cx: number; cz: number; vis?: Uint16Array; empty?: boolean }
 type DataMsg = { type: 'data'; gen: number; cx: number; cz: number; data: Uint16Array }
 
 export type RayHit = { x: number; y: number; z: number; nx: number; ny: number; nz: number; id: number; distance: number }
@@ -130,6 +137,8 @@ export default class VoxelTerrain {
   private requested = new Map<number, boolean>()
   /** chunks with a mesh -> their cave-culling table */
   private chunkVis = new Map<number, Uint16Array | undefined>()
+  /** meshed chunks with nothing to draw (in no region) */
+  private emptyChunks = new Set<number>()
   private regions = new Map<number, Region>()
   /** region / patch messages from the worker, applied a few a frame (in order) */
   private regionQueue: (RegionMsg | PatchMsg)[] = []
@@ -324,9 +333,88 @@ export default class VoxelTerrain {
       if (!this.asked.has(key) || this.known.has(key)) return
       this.asked.delete(key)
       this.known.add(key)
+      if (this.resyncing.delete(key) && this.requested.has(key)) {
+        this.applyResync(cx, cz, key, packed)
+        return
+      }
       this.world.setChunkEdits(cx, cz, packed)
       this.areaDirty = true
     })
+  }
+
+  /** multiplayer: chunks on screen whose edits are asked for again after a reconnect (resync) */
+  private resyncing = new Set<number>()
+
+  /**
+   * Multiplayer, back in the same world after the connection dropped: the land stays on screen (no
+   * empty sky while it streams again). Every chunk in use asks the server for its edits again; what
+   * changed meanwhile goes in block by block when they come (applyResync).
+   */
+  resync() {
+    if (!this.active || !this.remote) return
+    const now = performance.now()
+    for (const key of this.known) {
+      // in use: asked again (until its reply it takes no live edits: they are in the reply)
+      if (this.requested.has(key)) this.resyncing.add(key)
+      else {
+        // not in use: forgotten (asked again when it comes into range, not made from old edits)
+        const [cx, cz] = chunkOf(key)
+        this.world.dropChunkEdits(cx, cz)
+      }
+    }
+    this.known.clear()
+    for (const key of this.resyncing) this.asked.set(key, now)
+    // every question again at once (the old connection's went unanswered)
+    const flat: number[] = []
+    for (const key of this.asked.keys()) {
+      this.asked.set(key, now)
+      const [cx, cz] = chunkOf(key)
+      flat.push(cx, cz)
+    }
+    this.retryAt = now + EDITS_RETRY_MS
+    if (flat.length) this.requestEdits?.(flat)
+  }
+
+  /**
+   * A chunk's edits again after a reconnect: each block that changed meanwhile goes in as a live edit
+   * would (the worker remeshes only what it touches). An edit gone (never, unless the server lost it):
+   * the chunk is made again from the server's list.
+   */
+  private applyResync(cx: number, cz: number, key: number, packed: Uint8Array) {
+    const old = this.world.chunkEdits.get(key)
+    const fresh = new Map<number, number>()
+    for (let o = 0; o + 2 < packed.length; ) {
+      const hi = packed[o + 1]
+      const i = packed[o] | ((hi & 0x7f) << 8)
+      let id = packed[o + 2]
+      if (hi & 0x80) {
+        if (o + 3 >= packed.length) break
+        id |= packed[o + 3] << 8
+        o += 4
+      } else o += 3
+      fresh.set(i, id)
+    }
+    let lost = false
+    if (old) for (const i of old.keys()) if (!fresh.has(i)) lost = true
+    if (lost || !this.world.chunks.has(key)) {
+      // made again: its edits replaced, the chunk forgotten and asked for anew
+      this.world.setChunkEdits(cx, cz, packed)
+      this.requested.delete(key)
+      this.world.removeChunk(cx, cz)
+      this.disposeMesh(key)
+      this.worker.postMessage({ type: 'drop', keys: [key] })
+      this.areaDirty = true
+      return
+    }
+    for (const [i, id] of fresh) {
+      if (old?.get(i) === id) continue
+      const x = cx * CHUNK + (i & 15)
+      const y = i >> 8
+      const z = cz * CHUNK + ((i >> 4) & 15)
+      this.world.setBlock(x, y, z, id)
+      this.worker.postMessage({ type: 'edit', x, y, z, id, urgent: false })
+      this.onEdit?.(x, y, z)
+    }
   }
 
   private retryAsks() {
@@ -342,9 +430,54 @@ export default class VoxelTerrain {
     if (flat.length) this.requestEdits?.(flat)
   }
 
+  /**
+   * The world-entering screen is up: region updates are not held back, here (LOADING_REBUILDS) or in
+   * the worker (no REGION_GAP_MS between a region's merges)
+   */
+  get loading() {
+    return this.loadingOn
+  }
+  set loading(on: boolean) {
+    if (on === this.loadingOn) return
+    this.loadingOn = on
+    this.worker.postMessage({ type: 'loading', on })
+  }
+  private loadingOn = false
+
+  /**
+   * The land round (x, z), for the world-entering screen: of the chunks out to `r` from the one at
+   * (x, z), how many are drawn (meshed, and that mesh in its region's meshes here; or nothing to draw),
+   * and of those out to r + 1.5 (what their meshes are made from), how many are made. Fills and returns
+   * a reused object.
+   */
+  landAround(x: number, z: number, r: number) {
+    const s = this.land
+    s.made = s.madeAll = s.near = s.nearAll = 0
+    const cx = Math.floor(x / CHUNK)
+    const cz = Math.floor(z / CHUNK)
+    const rm = r + 1.5
+    const span = Math.ceil(rm)
+    for (let dz = -span; dz <= span; dz++)
+      for (let dx = -span; dx <= span; dx++) {
+        const d2 = dx * dx + dz * dz
+        if (d2 > rm * rm) continue
+        const key = chunkKey(cx + dx, cz + dz)
+        s.madeAll++
+        if (this.world.chunks.has(key)) s.made++
+        if (d2 > r * r) continue
+        s.nearAll++
+        if (this.chunkVis.has(key) && (this.emptyChunks.has(key) || !!this.regions.get(regionKeyOf(cx + dx, cz + dz))?.keys.includes(key))) s.near++
+      }
+    return s
+  }
+  private land = { made: 0, madeAll: 0, near: 0, nearAll: 0 }
+
   update() {
     if (!this.active) return
-    this.applyRegions(this.regionRebuilds)
+    // a camera or view distance that is not a number would put every chunk out of range: all of them
+    // dropped, the land gone for seconds while it came again (never let one bad frame do that)
+    if (!Number.isFinite(this.camera.position.x) || !Number.isFinite(this.camera.position.z) || !Number.isFinite(this.radius + this.meshMargin)) return
+    this.applyRegions(this.loading ? Math.max(this.regionRebuilds, LOADING_REBUILDS) : this.regionRebuilds)
     this.cull()
     if (this.remote && this.asked.size && performance.now() >= this.retryAt) this.retryAsks()
     const cx = Math.floor(this.camera.position.x / CHUNK)
@@ -463,6 +596,8 @@ export default class VoxelTerrain {
       const old = this.chunkVis.get(key)
       if (!this.chunkVis.has(key) || !old || !m.vis || !sameVis(old, m.vis)) this.cullDirty = true
       this.chunkVis.set(key, m.vis)
+      if (m.empty) this.emptyChunks.add(key)
+      else this.emptyChunks.delete(key)
       this.regionUpdates.meshes++
     }
   }
@@ -579,6 +714,7 @@ export default class VoxelTerrain {
   /** a chunk lost its mesh (the worker hears it too, and updates its region) */
   private disposeMesh(key: number) {
     if (this.chunkVis.delete(key)) this.cullDirty = true
+    this.emptyChunks.delete(key)
   }
 
   private disposeRegion(rk: number) {
@@ -605,8 +741,9 @@ export default class VoxelTerrain {
     let n = 0
     let i = 0
     const t0 = performance.now()
+    const budget = this.loading ? LOADING_FRAME_MS : REGION_FRAME_MS
     // the player's own edits first, whatever the cap; then the rest within the cap and the time
-    while (i < q.length && (q[i].urgent || (n < max && (n === 0 || performance.now() - t0 <= REGION_FRAME_MS)))) {
+    while (i < q.length && (q[i].urgent || (n < max && (n === 0 || performance.now() - t0 <= budget)))) {
       const m = q[i++]
       n += m.type === 'region' ? this.setRegion(m) : this.patchRegion(m)
     }
@@ -622,7 +759,7 @@ export default class VoxelTerrain {
     const [rx, rz] = chunkOf(m.rk)
     const [opaque, cutout] = m.solid ? this.buildMeshes(m.solid, opaqueMaterial, cutoutMaterial, rx, rz, m.minY, m.maxY) : [null, null]
     const water = m.water ? this.buildMeshes(m.water, waterMaterial, null, rx, rz, m.minY, m.maxY)[0] : null
-    const region: Region = { opaque, cutout, water }
+    const region: Region = { opaque, cutout, water, keys: m.keys ?? [] }
     for (const mesh of [opaque, cutout, water]) if (mesh) this.group.add(mesh)
     this.regions.set(m.rk, region)
     return 1
@@ -666,8 +803,10 @@ export default class VoxelTerrain {
   }
 
   private clearMeshes() {
+    this.resyncing.clear()
     for (const rk of [...this.regions.keys()]) this.disposeRegion(rk)
     this.chunkVis.clear()
+    this.emptyChunks.clear()
     this.regionQueue.length = 0
   }
 

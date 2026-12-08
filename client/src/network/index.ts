@@ -141,6 +141,8 @@ export default class Network {
   relayRoomId = ''
   /** token the current connection was made with (to detect mid-game sign-in) */
   private joinedWithToken: string | null = null
+  /** the account the room was joined as (null: a guest) */
+  private joinedUserId: string | null = null
   private reconnecting = false
 
   // a block changed (any player, explosions excluded); also corrections of our own edits
@@ -406,6 +408,7 @@ export default class Network {
 
     this.room = room
     this.joinedWithToken = token
+    this.joinedUserId = boxity.getUser()?._id ?? null
     this.mapPlayers = []
     boxity.updateRoom(room.roomId)
     room.onMessage('map_players', (m: MapPlayer[]) => (this.mapPlayers = Array.isArray(m) ? m : []))
@@ -529,6 +532,13 @@ export default class Network {
     if (!room || this.reconnecting) return
     const token = boxity.getToken()
     if (token === this.joinedWithToken) return
+    // the same account with a fresh token (the portal renews it now and then): the room needs nothing.
+    // Rejoining for it took the whole world away and streamed it again, seconds of standing in the sky
+    const user = boxity.getUser()?._id ?? null
+    if (user && user === this.joinedUserId) {
+      this.joinedWithToken = token
+      return
+    }
     this.reconnecting = true
     const roomId = room.roomId
     const relay = this.relayRoomId
