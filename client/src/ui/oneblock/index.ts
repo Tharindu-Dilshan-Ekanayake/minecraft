@@ -1,7 +1,9 @@
-import { WYRM_STAGE, stageInfo, type IslandView, type IsleNews } from '../../../../server/src/sim/oneblock.ts'
+import { CHEST_RARITY, TEAM_MAX, WYRM_STAGE, stageInfo, stageStart, type IslandView, type IsleList, type IsleNews } from '../../../../server/src/sim/oneblock.ts'
 import { ONEBLOCK_PHASES } from '../../../../server/src/sim/content/data/oneblock.ts'
 import { BLOCK_DEFS } from '../../../../server/src/sim/blocks.ts'
+import { MOB_DEFS } from '../../../../server/src/sim/mobs.ts'
 import { getItem } from '../../items'
+import IsleHolo from './holo'
 
 const STORE = 'mc-oneblock-panel'
 const pretty = (name: string) => name.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase())
@@ -14,13 +16,34 @@ const blockLook = (id: number) => {
 const stageTitle = (s: number) => (s === 0 ? 'Tutorial' : s >= WYRM_STAGE ? 'Boss' : `Phase ${s}`)
 /** how long the banner shows (style.css's ob-banner animation runs as long) */
 const BANNER_MS = 5000
+/** how long an invite card stays (the room's invite runs out at 60 s) */
+const INVITE_MS = 55_000
+/** a chest's rarity colours (common, rare, epic) */
+const RARITY_COLOR = ['#ffd84a', '#5ab4ff', '#c86bff']
+/** each phase's most common blocks (the Phases page's icons), worked out once */
+const PHASE_TOP = ONEBLOCK_PHASES.map(p => [...p.blocks].sort((a, b) => b[1] - a[1]).slice(0, 7).map(([name]) => name))
+type Ask = 'isle_list' | 'isle_invite' | 'isle_join' | 'isle_decline' | 'isle_leave' | 'isle_kick' | 'isle_visit'
+
+/** an element with a class and (safe) text */
+const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text = '') => {
+  const e = document.createElement(tag)
+  if (cls) e.className = cls
+  if (text) e.textContent = text
+  return e
+}
 
 /**
  * One Block's panel (top left): the island's phase and how far into it, blocks broken, players
- * online, the next phase, the last block that came, fetches back from the void; Home and Repair.
- * A banner across the screen as a phase is finished (its reward chest, the next phase or the Wyrm)
- * and as the Wyrm falls (its reward chest, a new cycle). Folds to its title and bar
- * with a tap on the title (phones start folded); the DOM changes only when the island does.
+ * online, the next phase, the last block that came, fetches back from the void, a red warning while a
+ * monster waits in the next block; Home, Repair, Phases and (multiplayer) Islands. A banner across the
+ * screen as a phase is finished (its reward chest, the next phase or the Wyrm), as the Wyrm falls (its
+ * reward chest, a new cycle) and for an epic chest. Folds to its title and bar with a tap on the title
+ * (phones start folded); the DOM changes only when the island does.
+ *
+ * Its pages: Phases (every phase in order: where each begins, what it brings, done / here / locked;
+ * Go takes the island back to one reached this cycle) and Islands (multiplayer: the island's team,
+ * everyone here with Invite and Visit, the top islands). An invite to another island's team shows as a
+ * card (Join / No thanks). The words over the block (holo.ts) are said from here.
  */
 export default class OneBlockPanel {
   constructor(mobile: boolean) {
@@ -35,6 +58,7 @@ export default class OneBlockPanel {
       <div class="ob-sub">Personal Island</div>
       <div class="ob-phase"><i class="ob-dot"></i><span class="ob-phase-name"></span></div>
       <div class="ob-bar"><i class="ob-fill"></i><span class="ob-count"></span></div>
+      <div class="ob-warn hidden"></div>
       <dl class="ob-stats">
         <dt>Total breaks</dt><dd class="ob-breaks"></dd>
         <dt>Online</dt><dd class="ob-online"></dd>
@@ -45,11 +69,25 @@ export default class OneBlockPanel {
       <div class="ob-buttons">
         <button class="ob-btn ob-home" type="button" title="Back onto your island (H)">&#8962; Home</button>
         <button class="ob-btn ob-repair" type="button" title="Put your block back if it is gone">&#10227; Repair</button>
+        <button class="ob-btn ob-phases-btn" type="button" title="Every phase; go back to one you have reached (J)">&#9776; Phases</button>
+        <button class="ob-btn ob-isles-btn" type="button" title="Your island team, visits, the top islands (K)">&#9873; Islands</button>
       </div>
       <div class="ob-foot"></div>`
     this.banner.className = 'ob-banner'
     this.banner.innerHTML = '<small></small><b></b><em class="ob-reward"><i></i><span></span></em><span class="ob-line"></span>'
-    document.body.append(this.el, this.banner)
+    this.page.className = 'ob-page hidden'
+    this.page.innerHTML = `
+      <div class="ob-page-card" role="dialog" aria-modal="true">
+        <div class="ob-page-head"><b class="ob-page-title"></b><span class="ob-page-sub"></span><button class="ob-page-x" type="button" aria-label="Close">&#10005;</button></div>
+        <div class="ob-page-body"></div>
+        <div class="ob-page-foot"></div>
+      </div>`
+    this.inviteEl.className = 'ob-invite hidden'
+    this.inviteEl.innerHTML = `
+      <i class="ob-invite-cube"></i>
+      <div class="ob-invite-text"><b></b><span>invites you to their island team</span></div>
+      <div class="ob-invite-buttons"><button class="ob-btn ob-join" type="button">Join</button><button class="ob-btn ob-no" type="button">No thanks</button></div>`
+    document.body.append(this.el, this.banner, this.page, this.inviteEl)
     const bq = (s: string) => this.banner.querySelector(s) as HTMLElement
     this.bf = { kicker: bq('small'), title: bq('b'), rewardIcon: bq('.ob-reward i'), reward: bq('.ob-reward span'), line: bq('.ob-line') }
     const q = <T extends HTMLElement>(s: string) => this.el.querySelector(s) as T
@@ -59,6 +97,7 @@ export default class OneBlockPanel {
       phase: q('.ob-phase-name'),
       fill: q('.ob-fill'),
       count: q('.ob-count'),
+      warn: q('.ob-warn'),
       breaks: q('.ob-breaks'),
       online: q('.ob-online'),
       next: q('.ob-next'),
@@ -67,8 +106,12 @@ export default class OneBlockPanel {
       lastName: q('.ob-last-name'),
       rec: q('.ob-rec'),
       foot: q('.ob-foot'),
-      cube: q('.ob-cube')
+      cube: q('.ob-cube'),
+      sub: q('.ob-sub'),
+      isles: q('.ob-isles-btn')
     }
+    const pq = (s: string) => this.page.querySelector(s) as HTMLElement
+    this.pf = { title: pq('.ob-page-title'), sub: pq('.ob-page-sub'), body: pq('.ob-page-body'), foot: pq('.ob-page-foot') }
     let folded = mobile
     try {
       const s = localStorage.getItem(STORE)
@@ -87,25 +130,60 @@ export default class OneBlockPanel {
     })
     q('.ob-home').addEventListener('click', () => this.onHome?.())
     q('.ob-repair').addEventListener('click', () => this.onRepair?.())
+    q('.ob-phases-btn').addEventListener('click', () => this.openPhases())
+    this.f.isles.addEventListener('click', () => this.openIslands())
+    pq('.ob-page-x').addEventListener('click', () => this.closePages())
+    // a tap on the dark round the card closes it
+    this.page.addEventListener('click', e => e.target === this.page && this.closePages())
+    ;(this.inviteEl.querySelector('.ob-join') as HTMLElement).addEventListener('click', () => this.answerInvite(true))
+    ;(this.inviteEl.querySelector('.ob-no') as HTMLElement).addEventListener('click', () => this.answerInvite(false))
     // the panel's buttons are for the panel (not a swing or a look round)
-    for (const ev of ['pointerdown', 'touchstart', 'mousedown'] as const) this.el.addEventListener(ev, e => e.stopPropagation(), { passive: true })
+    for (const target of [this.el, this.page, this.inviteEl])
+      for (const ev of ['pointerdown', 'touchstart', 'mousedown'] as const) target.addEventListener(ev, e => e.stopPropagation(), { passive: true })
   }
 
   el = document.createElement('div')
   banner = document.createElement('div')
+  /** the Phases / Islands page (one card, its body rebuilt) */
+  page = document.createElement('div')
+  inviteEl = document.createElement('div')
+  /** the words over the block (main.ts moves them each frame) */
+  readonly holo = new IsleHolo()
   private bf: Record<'kicker' | 'title' | 'rewardIcon' | 'reward' | 'line', HTMLElement>
-  private f: Record<'head' | 'cycle' | 'phase' | 'fill' | 'count' | 'breaks' | 'online' | 'next' | 'last' | 'lastIcon' | 'lastName' | 'rec' | 'foot' | 'cube', HTMLElement>
+  private f: Record<
+    'head' | 'cycle' | 'phase' | 'fill' | 'count' | 'warn' | 'breaks' | 'online' | 'next' | 'last' | 'lastIcon' | 'lastName' | 'rec' | 'foot' | 'cube' | 'sub' | 'isles',
+    HTMLElement
+  >
+  private pf: Record<'title' | 'sub' | 'body' | 'foot', HTMLElement>
   onHome?: () => void
   onRepair?: () => void
+  /** the phases list's Go (false: not allowed now; multiplayer: the room answers) */
+  onTravel?: (stage: number) => boolean
+  /** multiplayer: ask the room (the Islands list, invites, the team, visits) */
+  onAsk?: (type: Ask, msg?: object) => void
+  /** a page opened / closed (the game lets go of / takes back the mouse) */
+  onPage?: (open: boolean) => void
+  /** what happened on the island (achievements) */
+  onNews?: (news: IsleNews, view: IslandView) => void
   /** a short line for the player (the game's toast) */
   say?: (text: string, ms?: number) => void
   /** players in the world now */
   online: () => number = () => 1
   private view: IslandView | null = null
+  /** which page shows ('' none) */
+  private pageKind: '' | 'phases' | 'islands' = ''
+  /** the invite showing: who sent it (their session) */
+  private inviteFrom = ''
+  private inviteTimer: ReturnType<typeof setTimeout> | null = null
   /** the Online line looked at again every 2 s while the panel shows (players come and go) */
   private onlineTimer: ReturnType<typeof setInterval> | null = null
   private bannerTimer: ReturnType<typeof setTimeout> | null = null
   private flashTimer: ReturnType<typeof setTimeout> | null = null
+
+  /** a page of the panel is open (the game's screens count it) */
+  get pageOpen() {
+    return this.pageKind !== ''
+  }
 
   private fold(on: boolean) {
     this.el.classList.toggle('folded', on)
@@ -114,13 +192,17 @@ export default class OneBlockPanel {
 
   /** the island now, and what just happened (null view: no island, the panel goes) */
   show(view: IslandView | null, news: IsleNews) {
+    const before = this.view
     this.view = view
     this.el.classList.toggle('hidden', !view)
+    this.holo.place(view)
     if (!view) {
       this.banner.classList.remove('show')
       this.el.classList.remove('dim')
       if (this.onlineTimer) clearInterval(this.onlineTimer)
       this.onlineTimer = null
+      this.closePages()
+      this.hideInvite()
       return
     }
     this.onlineTimer ??= setInterval(() => this.refreshOnline(), 2000)
@@ -137,6 +219,11 @@ export default class OneBlockPanel {
       this.f.count.textContent = 'Defeat the Void Wyrm'
       this.el.classList.add('boss')
     }
+    // a monster waits in the next block
+    const warnName = view.wm >= 0 ? (MOB_DEFS[view.wm as keyof typeof MOB_DEFS]?.name ?? 'monster') : ''
+    this.f.warn.classList.toggle('hidden', !warnName)
+    if (warnName) this.f.warn.textContent = `⚠ A ${warnName} comes with the next block!`
+    this.holo.warn(warnName)
     this.f.breaks.textContent = view.b.toLocaleString()
     this.refreshOnline()
     const next = view.s + 1
@@ -148,7 +235,13 @@ export default class OneBlockPanel {
     this.f.cube.style.backgroundImage = look.icon ? `url(${look.icon})` : ''
     this.f.rec.textContent = String(view.r)
     this.f.foot.textContent = `One Block · ${view.x}, ${view.y}, ${view.z}`
-    this.news(view, news, look.name)
+    // multiplayer: whose island, the Islands button
+    const mp = !!view.n
+    this.f.isles.classList.toggle('hidden', !mp)
+    const names = view.n ?? []
+    this.f.sub.textContent = !mp || names.length < 2 ? 'Personal Island' : view.me === 0 ? `Your island · team of ${names.length}` : `${names[0]}'s island · team of ${names.length}`
+    this.news(view, news, look.name, before)
+    if (this.pageKind === 'phases') this.renderPhases()
   }
 
   /** the Online line (the room's player count changes without the island changing) */
@@ -157,25 +250,55 @@ export default class OneBlockPanel {
     if (this.view && this.f.online.textContent !== n) this.f.online.textContent = n
   }
 
-  private news(view: IslandView, news: IsleNews, lastName: string) {
+  private news(view: IslandView, news: IsleNews, lastName: string, before: IslandView | null) {
+    const info = stageInfo(view.s)
+    // the words over the block: a new island waits for its first break; a few blocks before a phase ends, what comes
+    if (!news && view.b === 0) this.holo.say('Break the block!', 'Everything begins here', info.color, 600_000)
+    else if (!news && view.i === 0 && view.b > 0 && (!before || before.s !== view.s)) this.holo.say(info.name, info.tagline, info.color, 7000)
+    if (news === 'block' && info.length > 0 && info.length - view.i === 10) {
+      const next = view.s + 1 >= WYRM_STAGE ? 'The Wyrm Wakes' : ONEBLOCK_PHASES[view.s + 1].name
+      this.holo.say('10 blocks to go', `Next: ${next}`, stageInfo(view.s + 1).color, 3500)
+    } else if ((news === 'block' || news === 'mob') && before && before.b === 0) this.holo.say(info.name, 'Break it again: a new block every time!', info.color, 4000)
     if (!news) return
-    if (news !== 'recover' && news !== 'repair' && news !== 'fine') {
+    this.onNews?.(news, view)
+    if (news !== 'recover' && news !== 'repair' && news !== 'fine' && news !== 'team') {
       // the cube hops with each new block
       this.f.cube.classList.remove('hop')
       void this.f.cube.offsetWidth
       this.f.cube.classList.add('hop')
     }
-    if (news === 'lucky') this.flash('lucky', `Lucky! ${lastName}`)
-    else if (news === 'chest') this.flash('chest', 'A chest!')
-    else if (news === 'mob') this.say?.('Something came with the block!', 1800)
-    else if (news === 'phase' || news === 'wyrm') this.phaseBanner(view)
-    else if (news === 'wyrm_back') this.say?.('The Void Wyrm returns!', 2400)
-    else if (news === 'victory')
+    if (news === 'lucky') {
+      this.flash('lucky', `Lucky! ${lastName}`)
+      this.holo.say('Lucky!', lastName, '#7fffd4', 2500)
+    } else if (news === 'chest') this.flash('chest', 'A chest!')
+    else if (news === 'chest_rare') {
+      this.flash('chest', '')
+      this.holo.say('Rare chest!', 'Twice the loot, and a little extra', RARITY_COLOR[1], 3500)
+      this.say?.('A rare chest!', 2000)
+    } else if (news === 'chest_epic') {
+      this.flash('chest', '')
+      this.holo.say('EPIC CHEST!', 'Three times the loot, and treasure', RARITY_COLOR[2], 5000)
+      this.showBanner(RARITY_COLOR[2], `${CHEST_RARITY[2]} find`, 'An epic chest!', 'Open it: three rolls of loot and a treasure on top')
+    } else if (news === 'mob') this.say?.('Something came with the block!', 1800)
+    else if (news === 'phase' || news === 'wyrm') {
+      this.phaseBanner(view)
+      this.holo.say(info.name, info.tagline, info.color, 7000)
+    } else if (news === 'wyrm_back') this.say?.('The Void Wyrm returns!', 2400)
+    else if (news === 'victory') {
       this.showBanner('#ffd84a', 'Victory', 'The Void Wyrm has fallen', `Cycle ${view.c} begins — the phases come again, the waves bigger`, view.w)
-    else if (news === 'recover') this.say?.('Fetched back from the void', 2200)
+      this.holo.say('Victory!', `Cycle ${view.c} begins`, '#ffd84a', 6000)
+    } else if (news === 'recover') this.say?.('Fetched back from the void', 2200)
     else if (news === 'repair') this.say?.('Your block is back', 1600)
     else if (news === 'fine') this.say?.('Your block is fine — nothing to repair', 1800)
     else if (news === 'trader') this.showBanner('#6aa8e8', 'A visitor!', 'The Skyfarer has landed', 'Swap dirt, stone and logs for ice, lava, seeds and more — he flies on in 5 minutes')
+    else if (news === 'travel') {
+      this.say?.(`Your island is in ${stageTitle(view.s)}: ${info.name}`, 2600)
+      this.holo.say(info.name, info.tagline, info.color, 6000)
+    } else if (news === 'team') {
+      const names = view.n ?? []
+      this.say?.(names.length > 1 ? `Island team: ${names.join(', ')}` : 'Your island has no team now', 3000)
+      if (this.pageKind === 'islands') this.onAsk?.('isle_list')
+    }
   }
 
   /** the Last result line glows (a rare block, a chest) */
@@ -185,7 +308,7 @@ export default class OneBlockPanel {
     this.f.last.classList.add(kind)
     this.flashTimer && clearTimeout(this.flashTimer)
     this.flashTimer = setTimeout(() => this.f.last.classList.remove('lucky', 'chest'), 2400)
-    if (kind === 'lucky') this.say?.(text, 1800)
+    if (kind === 'lucky' && text) this.say?.(text, 1800)
   }
 
   /** a phase finished: which, the one beginning (or the Wyrm), its reward, and what is coming */
@@ -223,5 +346,215 @@ export default class OneBlockPanel {
       b.classList.remove('show')
       this.el.classList.remove('dim')
     }, BANNER_MS)
+  }
+
+  // ------------------------------------------------------------ pages
+
+  private openPage(kind: 'phases' | 'islands') {
+    const was = this.pageKind
+    this.pageKind = kind
+    this.page.classList.remove('hidden')
+    this.page.dataset.kind = kind
+    if (!was) this.onPage?.(true)
+  }
+
+  /** the open page closes (Esc, the cross, a tap outside, the island gone) */
+  closePages() {
+    if (!this.pageKind) return
+    this.pageKind = ''
+    this.page.classList.add('hidden')
+    this.onPage?.(false)
+  }
+
+  /** the Phases page (J): every phase in order */
+  openPhases() {
+    if (!this.view) return
+    if (this.pageKind === 'phases') return this.closePages()
+    this.openPage('phases')
+    this.renderPhases()
+  }
+
+  private renderPhases() {
+    const v = this.view
+    if (!v) return
+    this.pf.title.textContent = 'Phases'
+    this.pf.sub.textContent = `${v.c > 1 ? `Cycle ${v.c} · ` : ''}${stageTitle(v.s)} of ${WYRM_STAGE - 1}`
+    const body = this.pf.body
+    body.replaceChildren()
+    const boss = v.s >= WYRM_STAGE
+    for (let s = 0; s <= WYRM_STAGE; s++) {
+      const info = stageInfo(s)
+      const reached = s <= v.t
+      const here = s === v.s
+      const row = el('div', `ob-ph${here ? ' here' : reached ? ' done' : ' locked'}`)
+      row.style.setProperty('--ph-c', info.color)
+      const left = el('div', 'ob-ph-main')
+      const head = el('div', 'ob-ph-head')
+      head.append(el('i', 'ob-ph-dot'), el('small', '', stageTitle(s)), el('b', '', reached ? info.name : '???'))
+      left.append(head)
+      if (s < WYRM_STAGE) {
+        const start = stageStart(s)
+        left.append(el('span', 'ob-ph-line', reached ? `${info.tagline} · blocks ${start.toLocaleString()}–${(start + info.length).toLocaleString()}` : `Reached after ${start.toLocaleString()} blocks`))
+        if (reached) {
+          // what it brings: its most common blocks
+          const icons = el('div', 'ob-ph-icons')
+          for (const name of PHASE_TOP[s]) {
+            const it = getItem(name)
+            if (!it?.icon) continue
+            const i = el('i', '')
+            i.style.backgroundImage = `url(${it.icon})`
+            i.title = it.name
+            icons.append(i)
+          }
+          left.append(icons)
+        }
+      } else left.append(el('span', 'ob-ph-line', reached ? info.tagline : 'After the last phase: the Void Wyrm'))
+      row.append(left)
+      const side = el('div', 'ob-ph-side')
+      if (here) {
+        side.append(el('em', 'ob-ph-tag', 'You are here'))
+        if (info.length > 0) side.append(el('span', 'ob-ph-prog', `${v.i} / ${info.length}`))
+      } else if (reached && s < WYRM_STAGE && !boss) {
+        const go = el('button', 'ob-btn ob-ph-go', s < v.s ? 'Go back' : 'Go')
+        go.type = 'button'
+        go.addEventListener('click', () => this.travel(s))
+        side.append(go)
+        if (s === v.t) side.append(el('span', 'ob-ph-prog', 'your progress kept'))
+      } else if (reached) side.append(el('em', 'ob-ph-tag', s < v.s || boss ? 'Done' : ''))
+      else side.append(el('em', 'ob-ph-tag lock', '\u{1F512} Locked'))
+      row.append(side)
+      body.append(row)
+    }
+    this.pf.foot.textContent = boss
+      ? 'The Void Wyrm circles your island: bring it down before going back to an earlier phase.'
+      : 'Go back to any phase you have reached this cycle to gather its blocks again. Your furthest phase keeps its progress; each reward chest comes once a cycle.'
+    // the row of the phase now in view
+    const now = body.querySelector('.here') as HTMLElement | null
+    now?.scrollIntoView?.({ block: 'nearest' })
+  }
+
+  private travel(stage: number) {
+    if (this.onTravel && !this.onTravel(stage)) this.say?.('Your island cannot go to that phase now', 2200)
+    this.closePages()
+  }
+
+  /** the Islands page (K; multiplayer): the island's team, everyone here, the top islands (the room sends the list) */
+  openIslands() {
+    if (!this.view?.n) return
+    if (this.pageKind === 'islands') return this.closePages()
+    this.openPage('islands')
+    this.pf.title.textContent = 'Islands'
+    this.pf.sub.textContent = ''
+    this.pf.body.replaceChildren(el('div', 'ob-empty', 'Looking round the islands…'))
+    this.pf.foot.textContent = ''
+    this.onAsk?.('isle_list')
+  }
+
+  /** the room's Islands list (shown if its page is open) */
+  showList(list: IsleList) {
+    const v = this.view
+    if (this.pageKind !== 'islands' || !v) return
+    const names = v.n ?? []
+    const mine = v.me === 0
+    this.pf.sub.textContent = mine ? 'Your island' : `${names[0] ?? 'A friend'}'s island`
+    const body = this.pf.body
+    body.replaceChildren()
+    // the team
+    body.append(el('h4', '', `Island team (${names.length} / ${TEAM_MAX + 1})`))
+    names.forEach((n, i) => {
+      const row = el('div', 'ob-row')
+      row.append(el('span', 'ob-row-name', `${i === 0 ? '★ ' : ''}${n}${i === v.me ? ' (you)' : ''}`), el('small', '', i === 0 ? 'owner' : 'team'))
+      if (mine && i > 0) {
+        const kick = el('button', 'ob-btn ob-kick', 'Send home')
+        kick.type = 'button'
+        kick.addEventListener('click', () => this.onAsk?.('isle_kick', { i }))
+        row.append(kick)
+      }
+      body.append(row)
+    })
+    if (!mine) {
+      const leave = el('button', 'ob-btn ob-leave', 'Leave this team (back to your own island)')
+      leave.type = 'button'
+      leave.addEventListener('click', () => {
+        this.onAsk?.('isle_leave')
+        this.closePages()
+      })
+      body.append(leave)
+    }
+    // everyone here
+    body.append(el('h4', '', 'Players here'))
+    if (!list.here.length) body.append(el('div', 'ob-empty', 'Nobody else is here right now'))
+    for (const p of list.here) {
+      const row = el('div', 'ob-row')
+      row.append(el('span', 'ob-row-name', p.name), el('small', '', p.team ? 'on your island' : ''))
+      if (list.owner && !list.full && !p.team) {
+        const inv = el('button', 'ob-btn ob-invite-btn', 'Invite')
+        inv.type = 'button'
+        inv.addEventListener('click', () => {
+          this.onAsk?.('isle_invite', { to: p.sid })
+          inv.disabled = true
+          inv.textContent = 'Sent'
+        })
+        row.append(inv)
+      }
+      if (!p.team) {
+        const visit = el('button', 'ob-btn ob-visit', 'Visit')
+        visit.type = 'button'
+        visit.addEventListener('click', () => this.visit(p.slot, p.name))
+        row.append(visit)
+      }
+      body.append(row)
+    }
+    // the top islands
+    body.append(el('h4', '', 'Top islands'))
+    list.top.forEach((t, k) => {
+      const row = el('div', `ob-row ob-top${t.mine ? ' mine' : ''}`)
+      const who = t.names.length > 1 ? `${t.names[0]} +${t.names.length - 1}` : (t.names[0] ?? 'Player')
+      row.append(
+        el('span', 'ob-rank', `${k + 1}`),
+        el('span', 'ob-row-name', who),
+        el('small', '', `${t.c > 1 ? `Cycle ${t.c} · ` : ''}${stageTitle(t.s)} · ${t.b.toLocaleString()} block${t.b === 1 ? '' : 's'}`)
+      )
+      if (!t.mine) {
+        const visit = el('button', 'ob-btn ob-visit', 'Visit')
+        visit.type = 'button'
+        visit.addEventListener('click', () => this.visit(t.slot, who))
+        row.append(visit)
+      }
+      body.append(row)
+    })
+    this.pf.foot.textContent = list.owner
+      ? `Invite up to ${TEAM_MAX} friends to play your island together. Visitors can look round but not build, break or open anything.`
+      : 'On a team you build, break and open things on this island. Visitors only look.'
+  }
+
+  private visit(slot: number, name: string) {
+    this.onAsk?.('isle_visit', { slot })
+    this.say?.(`Visiting ${name}'s island — press H to come home`, 3200)
+    this.closePages()
+  }
+
+  /** an island's owner invites the player onto its team: the card (Join / No thanks) */
+  invite(from: string, name: string) {
+    this.inviteFrom = from
+    ;(this.inviteEl.querySelector('.ob-invite-text b') as HTMLElement).textContent = name
+    const icon = getItem('grass_block')?.icon
+    ;(this.inviteEl.querySelector('.ob-invite-cube') as HTMLElement).style.backgroundImage = icon ? `url(${icon})` : ''
+    this.inviteEl.classList.remove('hidden')
+    this.inviteTimer && clearTimeout(this.inviteTimer)
+    this.inviteTimer = setTimeout(() => this.hideInvite(), INVITE_MS)
+  }
+
+  private answerInvite(yes: boolean) {
+    if (!this.inviteFrom) return
+    this.onAsk?.(yes ? 'isle_join' : 'isle_decline', { from: this.inviteFrom })
+    this.hideInvite()
+  }
+
+  private hideInvite() {
+    this.inviteFrom = ''
+    this.inviteEl.classList.add('hidden')
+    this.inviteTimer && clearTimeout(this.inviteTimer)
+    this.inviteTimer = null
   }
 }

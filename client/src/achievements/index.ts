@@ -51,6 +51,9 @@ export const FEATS: Feat[] = [
   { id: 'drift', name: 'Adrift', text: 'Reach the Drift', icon: 'void_pearl' },
   { id: 'wyrm', name: 'Wyrmslayer', text: 'Slay the Void Wyrm', icon: 'diamond_block' },
   { id: 'star', name: 'Star Catcher', text: 'Reach a fallen star first', icon: 'star_beacon' },
+  { id: 'isle_phase', name: 'Island Pioneer', text: 'Finish a phase of your One Block island', icon: 'grass_block' },
+  { id: 'isle_epic', name: 'Treasure Island', text: 'Find an epic chest on your One Block island', icon: 'chest' },
+  { id: 'isle_cycle', name: 'Full Circle', text: 'Bring down the Void Wyrm over your island', icon: 'wyrm_egg' },
   { id: 'streak', name: 'Regular', text: 'Play 7 days in a row', icon: 'cooked_beef' }
 ]
 
@@ -217,6 +220,10 @@ export default class Achievements {
         break
       case 'streak':
         if (Number(what) >= 7) this.unlock('streak')
+        break
+      // One Block: a phase finished, an epic chest, the Wyrm fallen over the island
+      case 'isle':
+        if (what === 'phase' || what === 'epic' || what === 'cycle') this.unlock(`isle_${what}`)
         break
     }
     this.save()

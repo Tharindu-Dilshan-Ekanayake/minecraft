@@ -48,6 +48,8 @@ import { GameSession } from '../../server/src/sim/session.ts'
 import { PROFESSIONS } from '../../server/src/sim/content/data/townsfolk.ts'
 import { scopeOf } from './saves'
 import { supportBlock } from './control/physics'
+import { Color } from 'three'
+import { stageInfo } from '../../server/src/sim/oneblock.ts'
 
 // boot timeline (performance marks 'mb:*': read by the load-time test; a handful, once)
 performance.mark('mb:main')
@@ -193,6 +195,12 @@ featsUI.onToggle = open => boxity.screen(open ? 'panel' : 'menu')
 document.querySelector('#feats')?.addEventListener('click', () => featsUI.open())
 control.inventory.onChange(() => feats.items(control.inventory.seen))
 world.onFeat = (kind, what) => feats.note(kind, what)
+// One Block: a phase finished, an epic chest, the Wyrm fallen over the island
+ui.oneBlock.onNews = news => {
+  if (news === 'phase' || news === 'wyrm') feats.note('isle', 'phase')
+  else if (news === 'chest_epic') feats.note('isle', 'epic')
+  else if (news === 'victory') feats.note('isle', 'cycle')
+}
 {
   const setCreative = world.setCreative.bind(world)
   world.setCreative = on => {
@@ -354,7 +362,11 @@ const SPELLS: Record<string, [string, number, boolean, EffectName | null]> = {
   isle_chest: ['#ffd84a', 18, true, 'isle_chest'],
   isle_lucky: ['#7fffd4', 24, true, 'isle_lucky'],
   isle_phase: ['#ffffff', 30, true, 'isle_phase'],
-  isle_reward: ['#ffd84a', 26, true, 'isle_reward']
+  isle_reward: ['#ffd84a', 26, true, 'isle_reward'],
+  // a rare chest (a blue burst), an epic chest (a big purple one), a monster in the next block (red embers, a growl)
+  isle_rare: ['#5ab4ff', 28, true, 'isle_rare'],
+  isle_epic: ['#c86bff', 44, true, 'isle_epic'],
+  isle_warn: ['#ff3a2a', 16, false, 'isle_warn']
 }
 let poofAt = 0
 world.onSpell = (kind, x, y, z) => {
@@ -375,7 +387,43 @@ world.onSpell = (kind, x, y, z) => {
   if (s[3] && (x - p.x) ** 2 + (y - p.y) ** 2 + (z - p.z) ** 2 < 24 * 24) audio.playEffect(s[3])
 }
 /** what the realm and the player's eyes do to the sky (no allocation per frame) */
-const skyMood = { cinder: false, vision: false, dark: false, drift: false, cave: 0 }
+const skyMood = { cinder: false, vision: false, dark: false, drift: false, cave: 0, tint: new Color(1, 1, 1), tintK: 0 }
+/**
+ * One Block: the phase of the island the player plays gives it its own feel near it (within ISLE_MOOD
+ * blocks): the sky and fog drawn towards the phase's colour, its flakes drifting down (snow in the
+ * Frozen Peaks, petals in the Blossom Wilds, ash in the Cinderlands...), no rain in a dry phase. Eased
+ * over a few seconds; looked at 4x a second (no allocation: the colours are set, not made).
+ */
+const ISLE_MOOD = 150
+let isleTintAt = ''
+let isleFlakesAt = ''
+let isleTintK = 0
+let isleAmount = 0
+let isleTimer = 0
+const isleMood = (delta: number) => {
+  if ((isleTimer -= delta) <= 0) {
+    isleTimer = 0.25
+    const i = world.island
+    const p = camera.position
+    const look = i && ui.playing && Math.abs(p.x - i.x - 0.5) < ISLE_MOOD && Math.abs(p.z - i.z - 0.5) < ISLE_MOOD ? stageInfo(i.s).look : undefined
+    if (look && look.tint !== isleTintAt) {
+      isleTintAt = look.tint
+      skyMood.tint.set(look.tint)
+    }
+    // (the flakes: none on LOW, fewer on MEDIUM; their colour as soon as they are asked for)
+    const q = quality.get().name
+    isleTintK = look?.k ?? 0
+    isleAmount = look?.flakes && q !== 'LOW' ? (look.amount ?? 0.3) * (q === 'MEDIUM' ? 0.7 : 1) : 0
+    if (look?.flakes && look.flakes !== isleFlakesAt) {
+      isleFlakesAt = look.flakes
+      weather.isle.color.set(look.flakes)
+    }
+    weather.isle.dry = !!look?.dry
+  }
+  skyMood.tintK += (isleTintK - skyMood.tintK) * Math.min(1, delta * 0.6)
+  if (skyMood.tintK < 0.002) skyMood.tintK = 0
+  weather.isle.amount = isleAmount
+}
 // how deep under rock the eye is (sky/index.ts: cave fog, a nearer far plane, no sky): measured 4x a second
 // from the height map (the eye 3+ blocks under the land's top over it and round it), eased
 let caveTarget = 0
@@ -619,6 +667,7 @@ let lastTick = 0
   }
   skyMood.cave += (caveTarget - skyMood.cave) * Math.min(1, delta * 1.5)
   if (skyMood.cave < 0.001) skyMood.cave = 0
+  isleMood(delta)
   weather.light = 0.3 + 0.7 * sky.daylight
   weather.update(delta, now, world.time, terrain.world, ui.playing && terrain.active && !titleWorld?.active && !cinder && !drift, eye === 'air')
   sky.update(titleWorld?.active ? titleWorld.view.time : world.time, terrain.radius, eye, skyMood, weather.sky)
@@ -646,7 +695,10 @@ let lastTick = 0
   endHeldLights()
 
   const b = control.body
-  handState.visible = ui.playing && !control.survival.dead && !ui.sleeping && !ui.anyScreenOpen()
+  const screenOpen = ui.anyScreenOpen()
+  // One Block: the words over the island's block follow it on screen
+  ui.oneBlock.holo.update(camera, now, ui.playing && !screenOpen && !ui.menuOpen)
+  handState.visible = ui.playing && !control.survival.dead && !ui.sleeping && !screenOpen
   handState.heldId = control.inventory.held?.id ?? null
   handState.mining = control.mining
   handState.speed = Math.hypot(b.vx, b.vz)

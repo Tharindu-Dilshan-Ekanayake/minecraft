@@ -144,6 +144,23 @@ export default class UI {
     this.oneBlock.online = () => this.network.room?.state?.online || 1
     this.oneBlock.onHome = () => this.isleHome()
     this.oneBlock.onRepair = () => world.isleRepair()
+    this.oneBlock.onTravel = stage => world.isleTravel(stage)
+    this.oneBlock.onAsk = (type, msg) => world.isleAsk(type, msg)
+    // a page of the panel lets go of the mouse while it shows (a tap works on a phone)
+    this.oneBlock.onPage = open => {
+      if (isMobile) return
+      if (open) control.control.unlock()
+      else if (this.playing && !this.anyScreenOpen()) control.control.lock()
+    }
+    // multiplayer: off to an island (a visit, a team joined or left), the room's lines, an invite, the Islands list
+    network.onIsleGo = (x, y, z) => {
+      if (!this.playing) return
+      control.teleport(x, y, z)
+      control.audio.playEffect('blink')
+    }
+    network.onIsleNote = text => this.toast(text, 3000)
+    network.onIsleInvite = (from, name) => this.oneBlock.invite(from, name)
+    network.onIsleList = list => this.oneBlock.showList(list)
     world.onIsland = (view, news) => {
       this.oneBlock.show(view, news)
       control.onVoid = view
@@ -739,6 +756,12 @@ export default class UI {
       }
       if (acts.includes('minimap') && this.playing) options.set({ minimap: !options.get().minimap })
       if (acts.includes('isleHome') && inWorld && this.world.island && !this.anyScreenOpen()) this.isleHome()
+      // One Block's pages: J the phases, K the islands (the same key closes them)
+      for (const [act, kind] of [['islePhases', 'phases'], ['isleIslands', 'islands']] as const) {
+        if (!acts.includes(act) || !this.world.island || !this.playing) continue
+        if (this.oneBlock.pageOpen) this.oneBlock.closePages()
+        else if (inWorld && !this.anyScreenOpen()) kind === 'phases' ? this.oneBlock.openPhases() : this.oneBlock.openIslands()
+      }
       if (e.key === 'Escape') {
         if (this.sleeping) this.stopSleeping(false)
         this.closeScreens()
@@ -1506,6 +1529,7 @@ export default class UI {
   anyScreenOpen() {
     return (
       !!this.extraOpen?.() ||
+      this.oneBlock.pageOpen ||
       this.chat.isOpen ||
       this.signEditor.isOpen ||
       this.inventoryScreen.isOpen ||
@@ -1543,6 +1567,7 @@ export default class UI {
     this.machineScreen.close()
     this.funnelScreen.close()
     this.worldMap.close()
+    this.oneBlock.closePages()
   }
 
   /** a short message above the hotbar */

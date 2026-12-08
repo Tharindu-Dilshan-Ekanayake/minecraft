@@ -66,7 +66,10 @@ id the client connects to `ws://<page host>:2567` (the local server above).
   world sees the same shower and the same lightning at the same moment, a saved world comes back with
   its weather, and **nothing is sent over the network** for it.
   - Look: a grey sky (darker in a storm, the sunset glow, sun, moon and stars fade behind it), dimmer
-    cooler light, a little closer fog; lightning is a jagged bolt with a flash of the sky and open land.
+    cooler light, a little closer fog; lightning is a jagged bolt with one soft flash: the sky lights up,
+    the open land a little (the fog hardly, so the land never melts into a white sky), a far strike is
+    fainter and down a pit or under rock there is hardly any (2026-12-08: the old bright-dim-bright
+    flicker turned night into day for half a second and read as the world vanishing).
   - Drops: **one draw call** for all of them (LOW 900, MEDIUM 2200, HIGH 3600 quads; light showers draw
     fewer). They fall, drift with the wind, wrap round the player and stop at roofs, leaves and the
     ground in the vertex shader (a 64 x 64 height texture round the player, refreshed 8 rows a frame
@@ -860,7 +863,44 @@ island out of what comes.
 
   Each phase has weighted blocks, creatures that sometimes come with a block, a chest chance with its
   own loot table, and a wave of monsters as it begins. `oneBlockProblems()` checks every name.
-- **Chests.** A chest comes as the block now and then (never within 5 blocks of the last one).
+- **A phase's first block.** Every phase after the tutorial opens with a block of its own (`first`):
+  grass for Green Meadows, stone for Underground, snow for Frozen Peaks, sand for Sunken Shores, a
+  jacaranda log for Blossom Wilds, mud for Murky Marsh, mossy cobblestone for the Crypt, sandstone for
+  the Sands, cinderstone and driftstone for the last two. You see at once where you are.
+- **Chests.** A chest comes as the block now and then (never within 5 blocks of the last one). Each
+  has a rarity (`CHEST_ROLLS`, `ONEBLOCK_CHEST_ODDS`):
+  - common: the phase's loot table once;
+  - rare (18 %): it twice, plus `oneblock/rare` (jade, iron, gold, bone meal; now and then a gilded
+    apple or an enchanted book). A blue glitter and a chime, *Rare chest!* over the block;
+  - epic (5 %): it three times, plus `oneblock/epic` (diamonds and jade always, often an enchanted
+    book, sometimes a diamond pickaxe). A purple burst, a fanfare, *EPIC CHEST!* and a banner.
+- **A monster in the next block.** The next block's creature is rolled one break ahead
+  (`Island.next`, `IsleRoll.warn`). When a monster waits in it, red words over the block say so
+  (*⚠ Monster inside!*, *A Zombie comes with the next block*) with a low warning sound, until it comes.
+  Peaceful islands never roll one.
+- **Words over the block** (`client/src/ui/oneblock/holo.ts`): *Break the block!* at the start, a new
+  phase's name and what it brings (*Snow, ice and the howl of wolves*), *10 blocks to go*, the chests'
+  rarity and the monster warning. One DOM element moved over the block in the frames it shows (one
+  reused vector, nothing allocated), smaller and fainter further off, gone past 40 blocks or with the
+  block out of view.
+- **Phases page** (*Phases* on the panel, <kbd>J</kbd>): every phase in order with its first block's
+  icon, the one you are on, the ones done and the locked ones (*???* until reached). **Go back** to any
+  phase you reached and play it again, its blocks, creatures and chests; a chest standing as the
+  block spills its loot first. Phase rewards come only for phases past your furthest one (`top`), and
+  going back to your furthest phase picks up its progress where it was. No travel while the Wyrm is up.
+- **Phase skies** (`look` in the phase data, `isleMood` in `main.ts`): within 150 blocks of the island
+  the sky, fog and light lean toward the phase's colour (grey-blue Underground, icy Frozen Peaks, pink
+  Blossom Wilds, a dusty gold over the Sands, red Cinderlands, violet Drift), eased over seconds. Some
+  phases send their own flakes drifting down (snow, petals, spores, ash, sparks); dry ones have no rain.
+  Flakes are off on LOW and fewer on MEDIUM.
+- **Teams and visits** (multiplayer; *Islands* on the panel, <kbd>K</kbd>):
+  - invite a player who is online to your island (3 more at most, `TEAM_MAX`); they get a card to join
+    or say no (60 s). Team members play the owner's island: their breaks count for it, everyone sees
+    the same panel (*Your island · team of 3*, *alice's island · team of 2*), and the owner can send
+    someone home. **Leave** takes you back to your own island;
+  - anyone can **visit** another island, but only its team can break, place, open or use anything
+    within 96 blocks of it, or hurt its animals (`ISLE_ZONE`, `GameSession.isleLets`);
+  - the page lists the players online and the **top islands** (phase, cycle, blocks broken).
 - **Phase rewards.** Finishing a phase puts a **reward chest beside the block**, filled from the next
   phase's loot table (the Drift's, with a bow and arrows, for the Wyrm). The block itself is already a
   block of the new phase, so play goes on at once. Where the chest goes (`REWARD_CELLS` in
@@ -908,7 +948,8 @@ island out of what comes.
   - the phase and its progress bar;
   - total breaks, players online, the next phase;
   - the last block that came, and recoveries;
-  - **Home** (also the <kbd>H</kbd> key, in Key Binds) and **Repair**.
+  - **Home** (also the <kbd>H</kbd> key, in Key Binds), **Repair**, **Phases** (<kbd>J</kbd>) and, in
+    multiplayer, **Islands** (<kbd>K</kbd>).
 
   A banner crosses the screen for 5 seconds when a phase is finished: "Tutorial complete!" or
   "Phase 3 complete!", the new phase's name (or The Wyrm Wakes), a gold reward strip with the chest
@@ -920,7 +961,10 @@ island out of what comes.
   - coins and an arpeggio for a chest;
   - a run of bells for a rare block (under 2.5 % of the phase's weights);
   - a drum and a swelling chord for a new phase;
-  - a lid, coins and a bright run for a reward chest (it sits on the phase chord).
+  - a lid, coins and a bright run for a reward chest (it sits on the phase chord);
+  - a sparkle for a rare chest, a fanfare for an epic one, a low warning for a monster in the next block.
+- **Achievements:** *Island Pioneer* (finish a phase), *Treasure Island* (an epic chest), *Full Circle*
+  (bring the Wyrm down and start again).
 - **Saving.** Single player saves the island in `WorldSave.oneblock`. Multiplayer saves the islands in
   `WorldRecord.oneblock` (both stores).
 - **Making worlds.**
@@ -1549,6 +1593,13 @@ to 0-8 ms. It does four things:
   is merged again with about 25 % spare room per chunk slot and index list. A chunk whose shape
   changed (a lamp's light splitting merged faces, a block placed) usually still fits its slot:
   its vertices and the index lists are rewritten in place. A merge only happens when it does not.
+  A range still waiting for its upload is widened to take the next patch in, never replaced
+  (`markRange`): a region gets several patches before its next upload whenever it is not drawn
+  (behind the player, under rock: three uploads only what it draws) or a backlog is applied in one
+  frame. Replaced, the earlier patches never reached the GPU and their new index lists drew old
+  vertices: holes, and blocks beside a broken one showing its picture (2026-12-08; the first try read
+  `needsUpdate`, which three 0.137 only has as a setter). The scratchpad test reads every region's
+  buffers back from the GPU and compares them with the browser's copy.
 - **One remesh per burst.** A chunk remeshed less than 150 ms ago waits for the rest of the burst
   (`REMESH_GAP_MS`; circuits step every 0.1 s). A region updated less than 200 ms ago does the
   same (`REGION_GAP_MS`). The first change of a burst (a block placed) still shows at once.

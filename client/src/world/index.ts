@@ -508,6 +508,21 @@ export default class GameWorld {
     else this.session?.recoverIsland('')
   }
 
+  /** One Block: the phases list's Go: the island goes to phase `stage` (single player: false when it may not; multiplayer: the room answers) */
+  isleTravel(stage: number) {
+    const room = this.network.room
+    if (room) {
+      room.send('isle_travel', { s: stage })
+      return true
+    }
+    return !!this.session?.travelIsland('', stage)
+  }
+
+  /** One Block (multiplayer): the Islands list, invites, the team, visits: asked of the room */
+  isleAsk(type: 'isle_list' | 'isle_invite' | 'isle_join' | 'isle_decline' | 'isle_leave' | 'isle_kick' | 'isle_visit', msg: object = {}) {
+    this.network.room?.send(type, msg)
+  }
+
   /** where to stand on the island (feet; null: no island) */
   isleHome() {
     const i = this.island

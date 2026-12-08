@@ -32,7 +32,8 @@ const VISION_AMBIENT = new THREE.Color(0.6, 0.62, 0.7)
 const BLACK = new THREE.Color(0x050505)
 /** what the realm and the player's eyes change about the sky (content phase 9) */
 /** cave: how deep under rock the eye is (0 open air .. 1 deep; main.ts eases it) */
-export type SkyMood = { cinder: boolean; vision: boolean; dark: boolean; drift?: boolean; cave?: number }
+/** tint / tintK: One Block: the island's phase draws the sky, fog and light towards a colour (0..1; main.ts eases it) */
+export type SkyMood = { cinder: boolean; vision: boolean; dark: boolean; drift?: boolean; cave?: number; tint?: THREE.Color; tintK?: number }
 const PLAIN: SkyMood = { cinder: false, vision: false, dark: false }
 /**
  * Caves: deep under rock the fog turns to near black and closes in to CAVE_FOG_FAR, so tunnels sink into
@@ -285,6 +286,12 @@ export default class Sky {
       u.uHorizon.value.lerp(greyHorizon, oc * 0.9)
     }
     u.uGlowAmt.value = glow * (1 - oc)
+    // One Block: the island's phase colours the dome (fainter by night)
+    const tk = mood.tint && !mood.cinder && !mood.drift ? (mood.tintK ?? 0) * (0.3 + 0.7 * d) : 0
+    if (tk > 0) {
+      u.uZenith.value.lerp(mood.tint!, tk * 0.6)
+      u.uHorizon.value.lerp(mood.tint!, tk)
+    }
     this.background.copy(u.uHorizon.value)
     if (dusk > 0) this.background.lerp(DUSK_GLOW, dusk * 0.18 * (1 - oc))
 
@@ -299,6 +306,7 @@ export default class Sky {
       terrainUniforms.uSky.value *= dim
       lightCol.lerp(RAIN_LIGHT, oc * 0.6)
     }
+    if (tk > 0) lightCol.lerp(mood.tint!, tk * 0.2)
 
     // entity lights (mobs, players, items)
     this.ambient.intensity = 0.42 + 0.38 * d
@@ -331,16 +339,19 @@ export default class Sky {
         this.fog.near *= 1 - oc * 0.3
       }
     }
-    // lightning: the sky and the open land light up for a moment
-    const flash = mood.cinder || mood.drift || eye !== 'air' ? 0 : wx.flash
+    // lightning: the sky lights up for a moment, the open land a little; under rock and down a pit hardly
+    // at all. Kept soft: a flash that turned the night to day (land, fog and sky near white, a torch's warm
+    // light drowned in blue) read as the world vanishing and coming back, the far land melting into the fog
+    const flash = mood.cinder || mood.drift || eye !== 'air' ? 0 : wx.flash * (1 - Math.min(1, mood.cave ?? 0))
     if (flash > 0) {
-      u.uZenith.value.lerp(FLASH, flash * 0.55)
-      u.uHorizon.value.lerp(FLASH, flash * 0.6)
-      this.background.lerp(FLASH, flash * 0.6)
-      this.fog.color.lerp(FLASH, flash * 0.6)
-      terrainUniforms.uSky.value = Math.min(1.2, terrainUniforms.uSky.value + flash * 0.75)
-      lightCol.lerp(FLASH, flash * 0.7)
-      this.ambient.intensity += flash * 0.5
+      u.uZenith.value.lerp(FLASH, flash * 0.35)
+      u.uHorizon.value.lerp(FLASH, flash * 0.4)
+      this.background.lerp(FLASH, flash * 0.35)
+      // (the fog hardly: the land stays darker than the sky behind it)
+      this.fog.color.lerp(FLASH, flash * 0.1)
+      terrainUniforms.uSky.value = Math.min(1, terrainUniforms.uSky.value + flash * 0.22)
+      lightCol.lerp(FLASH, flash * 0.25)
+      this.ambient.intensity += flash * 0.18
     }
     // the least light: the Cinderlands glow red; Night Sight lifts it; Darkness closes the fog in
     const amb = terrainUniforms.uAmbient.value as THREE.Color

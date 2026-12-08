@@ -41,25 +41,32 @@ const regionArrays = (g: THREE.BufferGeometry): VertexArrays => ({
 const VERTEX_ATTRS = ['position', 'uvp', 'rep', 'kind', 'tint', 'light'] as const
 /**
  * Upload only vertices lo .. hi of a region geometry (bufferSubData of that range; positions only when
- * they changed). A range still waiting to be uploaded (a second patch of the region in the same frame:
- * a broken block's own chunk and the lit chunks beside it) is widened to take this one in, not
- * replaced: replacing it left the first patch's colours and tiles on the GPU as they were, so blocks
- * near a break showed another face's tint or texture until the region was next rebuilt.
+ * they changed). A range still waiting to be uploaded is widened to take this one in, never replaced:
+ * a region gets several patches before its next upload whenever it is not drawn (behind the player,
+ * under rock: three uploads only what it draws) or a backlog of patches is applied in one frame.
+ * Replaced, the earlier patches never reached the GPU: their chunks' new index lists then drew the old
+ * vertices - holes in the ground, faces with another block's picture (a plant's on dirt, black where it
+ * is see-through), wrong tints and light - until the region was next merged again.
+ * Waiting: three sets `updateRange.count` back to -1 once it has sent a range (`needsUpdate` cannot be
+ * read: it only has a setter, so it told nothing here before).
  */
 const markRange = (g: THREE.BufferGeometry, lo: number, hi: number, positions: boolean) => {
   for (const name of VERTEX_ATTRS) {
+    // (positions unchanged: a range of theirs still waiting stays as it is)
+    if (name === 'position' && !positions) continue
     const attr = g.attributes[name] as THREE.BufferAttribute
-    const pending = attr.needsUpdate && attr.updateRange.count > 0
-    if (name === 'position' && !positions && !pending) continue
+    const r = attr.updateRange
     let o = lo * attr.itemSize
     let n = (hi - lo) * attr.itemSize
-    if (pending) {
-      const end = Math.max(o + n, attr.updateRange.offset + attr.updateRange.count)
-      o = Math.min(o, attr.updateRange.offset)
+    if (r.count > 0) {
+      const end = Math.max(o + n, r.offset + r.count)
+      o = Math.min(o, r.offset)
       n = end - o
     }
-    attr.updateRange.offset = o
-    attr.updateRange.count = n
+    // (nothing to send: a count of 0 would make WebGL 2 send the whole rest of the array)
+    if (n <= 0) continue
+    r.offset = o
+    r.count = n
     attr.needsUpdate = true
   }
 }

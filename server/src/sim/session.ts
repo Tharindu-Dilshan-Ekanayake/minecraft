@@ -117,7 +117,7 @@ import { weatherAt, type Weather } from './weather.ts'
 import { chunkOf, editKey, parseEditKey } from './voxel.ts'
 import { WaterFlow, isWater, waterWants } from './water.ts'
 import { DRY_SECONDS, heatNear, isHeat, soakCells } from './soak.ts'
-import { ISLE_Y, OneBlock, PLATFORM_RADIUS, REWARD_CELLS, SKYFARER_FIRST, SKYFARER_GAP, SKYFARER_GAP_EXTRA, SKYFARER_STAYS, WYRM_STAGE, islandView, isleStand, skyfarerWares, type Island, type IslandView, type IsleNews } from './oneblock.ts'
+import { CHEST_ROLLS, ISLE_Y, OneBlock, PLATFORM_RADIUS, REWARD_CELLS, SKYFARER_FIRST, SKYFARER_GAP, SKYFARER_GAP_EXTRA, SKYFARER_STAYS, WYRM_STAGE, islandView, isleStand, skyfarerWares, type Island, type IslandView, type IsleNews } from './oneblock.ts'
 
 /** how far apart two players' eyes may be for a hit (the browser's reach, 3.5 to the body, and slack) */
 const PVP_REACH = 5.5
@@ -742,7 +742,8 @@ export class GameSession {
       this.decay.delete(key)
       const [x, y, z] = parseEditKey(key)
       const id = this.world.getBlock(x, y, z)
-      if (!LEAVES[id] || this.reachesLog(x, y, z)) continue
+      // (One Block: leaves that came as an island's block stay: it is the island's to change)
+      if (!LEAVES[id] || this.oneBlock?.atCell(x, y, z) || this.reachesLog(x, y, z)) continue
       this.setBlock(x, y, z, B.air)
       const drops = blockDrops(id, null, this.random)
       if (drops.length) this.sim.spawnItems(x + 0.5, y + 0.3, z + 0.5, drops, 0.5)
@@ -784,7 +785,18 @@ export class GameSession {
     const dx = p.x - (x + 0.5)
     const dy = p.y - (y + 0.5)
     const dz = p.z - (z + 0.5)
-    return !p.dead && dx * dx + dy * dy + dz * dz <= MAX_REACH * MAX_REACH
+    return !p.dead && dx * dx + dy * dy + dz * dz <= MAX_REACH * MAX_REACH && this.isleLets(p, x, z)
+  }
+
+  /**
+   * One Block: on an island's ground (ISLE_ZONE round its block) only its own players (its owner, its
+   * team) build, break, open or use anything; visitors look. The void between is anyone's.
+   */
+  isleLets(p: SimPlayer, x: number, z: number) {
+    const ob = this.oneBlock
+    if (!ob || ob.islands.size < 2) return true
+    const isle = ob.zoneAt(x, z)
+    return !isle || isle.owner === '' || ob.belongs(isle, p.key ?? `guest:${p.id}`)
   }
 
   private dropFurnace(x: number, y: number, z: number) {
@@ -1270,21 +1282,32 @@ export class GameSession {
     ;(this.oneBlock ??= new OneBlock(this.random)).load(data)
   }
 
-  /** what an owner's panel shows (null: they have no island) */
-  islandView(owner: string): IslandView | null {
-    const isle = this.oneBlock?.islands.get(owner)
+  /** what a player's panel shows: the island they play (their team's, else their own; null: none) */
+  islandView(key: string): IslandView | null {
+    const isle = this.oneBlock?.homeOf(key)
     return isle ? islandView(isle) : null
   }
 
-  /** where an owner stands on their island (feet; null: no island) */
-  isleSpot(owner: string) {
-    const isle = this.oneBlock?.islands.get(owner)
+  /** the island a player plays (their team's, else their own) */
+  isleHomeOf(key: string) {
+    return this.oneBlock?.homeOf(key) ?? null
+  }
+
+  /** where a player stands on the island they play (feet; null: none) */
+  isleSpot(key: string) {
+    const isle = this.oneBlock?.homeOf(key)
     return isle ? isleStand((x, y, z) => this.world.isSolid(x, y, z), isle) : null
   }
 
+  /** where a visitor lands on island slot `slot` (feet; null: no such island) */
+  isleVisitSpot(slot: number) {
+    for (const isle of this.oneBlock?.islands.values() ?? []) if (isle.slot === slot) return isleStand((x, y, z) => this.world.isSolid(x, y, z), isle)
+    return null
+  }
+
   /** One Block: the player was fetched back from the void (counted, the block put back if it is gone; their browser moves them) */
-  recoverIsland(owner: string) {
-    const isle = this.oneBlock?.islands.get(owner)
+  recoverIsland(key: string) {
+    const isle = this.oneBlock?.homeOf(key)
     if (!isle) return
     isle.recoveries++
     if (!this.isleSolid(isle)) this.setBlock(isle.x, isle.y, isle.z, this.oneBlock!.refill(isle))
@@ -1292,8 +1315,8 @@ export class GameSession {
   }
 
   /** One Block: the panel's Repair: a block for the island's empty cell (false: it has one, nothing to do) */
-  repairIsland(owner: string) {
-    const isle = this.oneBlock?.islands.get(owner)
+  repairIsland(key: string) {
+    const isle = this.oneBlock?.homeOf(key)
     if (!isle) return false
     if (this.isleSolid(isle)) {
       this.isleNews(isle, 'fine')
@@ -1310,6 +1333,61 @@ export class GameSession {
     return id !== B.air && !BLOCK_DEFS[id]?.liquid
   }
 
+  /**
+   * One Block: the phases list's Go: the island player `key` plays goes to phase `stage` (oneblock.ts
+   * travel), its block turned into that phase's first (a chest there spills what it holds). False: not allowed.
+   */
+  travelIsland(key: string, stage: number) {
+    const ob = this.oneBlock
+    const isle = ob?.homeOf(key)
+    if (!ob || !isle || !ob.travel(isle, stage)) return false
+    const { x, y, z } = isle
+    const here = this.world.getBlock(x, y, z)
+    if (isContainer(here)) {
+      this.lootFill(x, y, z)
+      this.dropChest(x, y, z, here)
+    }
+    this.setBlock(x, y, z, ob.travelBlock(isle))
+    this.events.onSpell?.('isle_phase', x + 0.5, y + 0.5, z + 0.5)
+    this.isleNews(isle, 'travel')
+    return true
+  }
+
+  /** One Block: player `key` (named `name`) joins the team of `owner`'s island (the room checked the invite). False: full, or theirs already */
+  joinIsland(owner: string, key: string, name: string) {
+    const ob = this.oneBlock
+    const isle = ob?.islands.get(owner)
+    if (!ob || !isle) return false
+    const was = ob.homeOf(key)
+    if (!ob.join(isle, key, name)) return false
+    if (was && was !== isle && was.owner !== key) this.isleNews(was, 'team')
+    this.isleNews(isle, 'team')
+    return true
+  }
+
+  /** One Block: player `key` leaves the team they are on (they play their own island again). False: on none */
+  leaveIsland(key: string) {
+    const left = this.oneBlock?.leave(key)
+    if (!left) return false
+    this.isleNews(left, 'team')
+    return true
+  }
+
+  /** One Block: the islands for the Islands list: each one's slot, players' names, phase, cycle and blocks broken */
+  islandList() {
+    const out: { slot: number; owner: string; names: string[]; s: number; c: number; b: number }[] = []
+    for (const i of this.oneBlock?.islands.values() ?? [])
+      out.push({ slot: i.slot, owner: i.owner, names: [i.names[i.owner] ?? 'Player', ...i.team.map(k => i.names[k] ?? 'Player')], s: i.stage, c: i.cycle, b: i.breaks })
+    return out
+  }
+
+  /** a chest from the block: its phase's loot rolled once, twice or three times by rarity, a rare / an epic one with its own table on top */
+  private isleChest(key: string, table: string, rarity: 0 | 1 | 2) {
+    const [rolls, extra] = CHEST_ROLLS[rarity]
+    for (let k = 0; k < rolls; k++) this.stock(key, table)
+    if (extra) this.stock(key, extra)
+  }
+
   /** reward: with a phase finished or the Wyrm fallen, where its chest went (IslandView.w) */
   private isleNews(isle: Island, news: IsleNews, reward?: 1 | 2) {
     this.events.onIsland?.(isle.owner, reward ? { ...islandView(isle), w: reward } : islandView(isle), news)
@@ -1318,12 +1396,13 @@ export class GameSession {
   /** the island's block was broken (it is air for now): the next one, its chest, creature, phase (its reward chest), wave or Wyrm */
   private nextIsleBlock(isle: Island) {
     const ob = this.oneBlock!
-    const r = ob.roll(isle)
+    const r = ob.roll(isle, this.peaceful)
     const { x, y, z } = isle
     this.setBlock(x, y, z, r.block)
-    if (r.chest) this.stock(editKey(x, y, z), r.chest)
-    let news: IsleNews = r.chest ? 'chest' : r.rare ? 'lucky' : 'block'
-    if (r.mob !== null && this.isleCreature(isle, r.mob)) news = 'mob'
+    if (r.chest) this.isleChest(editKey(x, y, z), r.chest, r.rarity)
+    let news: IsleNews = r.chest ? (r.rarity === 2 ? 'chest_epic' : r.rarity === 1 ? 'chest_rare' : 'chest') : r.rare ? 'lucky' : 'block'
+    // (a chest's news stays: its sparkle and banner matter more)
+    if (r.mob !== null && this.isleCreature(isle, r.mob) && !r.chest) news = 'mob'
     // a phase finished: its reward chest beside the block, and a little experience (more each phase)
     const reward = r.reward ? this.isleReward(isle, r.reward, 4 + 3 * isle.stage) : undefined
     if (r.stage !== null) {
@@ -1342,8 +1421,17 @@ export class GameSession {
       this.summonIsleWyrm(isle)
       if (!r.wyrm) news = 'wyrm_back'
     }
-    const kind = news === 'phase' || news === 'wyrm' ? 'isle_phase' : r.chest ? 'isle_chest' : r.rare ? 'isle_lucky' : 'isle_pop'
+    const kind =
+      news === 'phase' || news === 'wyrm'
+        ? 'isle_phase'
+        : r.chest
+          ? (['isle_chest', 'isle_rare', 'isle_epic'] as const)[r.rarity]
+          : r.rare
+            ? 'isle_lucky'
+            : 'isle_pop'
     this.events.onSpell?.(kind, x + 0.5, y + 0.5, z + 0.5)
+    // a monster comes with the next block: the block smoulders red now (its growl, the panel's warning)
+    if (r.warn !== null) this.events.onSpell?.('isle_warn', x + 0.5, y + 1.05, z + 0.5)
     this.isleNews(isle, news, reward)
     return r.block
   }
@@ -1723,6 +1811,8 @@ export class GameSession {
     const strength = strengthOf(charge)
     const held = inv.held
     const target = this.sim.mobs.get(mobId)
+    // One Block: an island's own animals are not a visitor's to hurt
+    if (target && (target.keep || target.owner) && !this.isleLets(p, Math.floor(target.x), Math.floor(target.z))) return false
     const def = target ? MOB_DEFS[target.type] : undefined
     const bonus = meleeBonus(held, !!def?.undead, def?.ai === 'spider' || def?.ai === 'gloop')
     const damage = Math.max(0, weaponDamage(id) + bonus + meleeEffectBonus(inv.effects, this.time)) * strength * (crit && charge >= CRIT_CHARGE ? CRIT : 1)

@@ -221,10 +221,19 @@ export default class Weather {
   /** what is shown here: rain and snow 0..1 (they ease in and out as the player walks into a desert or onto snow) */
   rain = 0
   snow = 0
+  /**
+   * One Block (main.ts sets it near the island): its phase's flakes drifting down whatever the weather
+   * (snow, petals, ash, spores: their colour, 0..1), and a dry phase (no rain)
+   */
+  readonly isle = { color: new THREE.Color(1, 1, 1), amount: 0, dry: false }
+  /** the island's flakes shown now (eased like the rest) */
+  flakes = 0
   /** for the sky */
   readonly sky: SkyWeather = { overcast: 0, storm: 0, flash: 0 }
   private lastTime = NaN
   private strikeAge = 99
+  /** the last strike's flash strength (a far one is fainter) */
+  private flashK = 1
   /** a strike: how far (blocks); main.ts plays the thunder */
   onStrike: ((distance: number) => void) | null = null
   /** tests and screenshots: a fixed weather instead of the world's (dev tooling) */
@@ -238,7 +247,7 @@ export default class Weather {
     const now = this.now
     if (!active) {
       now.rain = now.storm = 0
-      this.rain = this.snow = 0
+      this.rain = this.snow = this.flakes = 0
       this.sky.overcast = this.sky.storm = this.sky.flash = 0
       this.drops.visible = this.bolt.visible = false
       this.lastTime = NaN
@@ -255,12 +264,15 @@ export default class Weather {
     }
     // ease towards what falls here (about 3 s)
     const k = Math.min(1, dt * 0.7)
-    this.rain += ((this.precip === 'rain' ? now.rain : 0) - this.rain) * k
-    this.snow += ((this.precip === 'snow' ? now.rain : 0) - this.snow) * k
+    const dry = this.isle.dry
+    this.rain += ((this.precip === 'rain' && !dry ? now.rain : 0) - this.rain) * k
+    this.snow += ((this.precip === 'snow' && !dry ? now.rain : 0) - this.snow) * k
+    this.flakes += (this.isle.amount - this.flakes) * k
     if (this.rain < 0.002) this.rain = 0
     if (this.snow < 0.002) this.snow = 0
+    if (this.flakes < 0.002) this.flakes = 0
     // the sky: grey wherever it rains in the world (lighter over dry land)
-    this.sky.overcast = now.rain * (this.precip === 'none' ? 0.55 : 1)
+    this.sky.overcast = now.rain * (this.precip === 'none' || dry ? 0.55 : 1)
     this.sky.storm = now.storm
 
     // lightning
@@ -271,19 +283,21 @@ export default class Weather {
     this.lastTime = time
     this.strikeAge += dt
     const t = this.strikeAge
-    // flicker: bright, dim, bright again, fading
-    const f = t < 0.07 ? 1 : t < 0.14 ? 0.25 : t < 0.24 ? 0.85 : Math.max(0, 0.85 - (t - 0.24) * 2.6)
-    this.sky.flash = f
+    // the flash: one soft pulse (up in 50 ms, gone in about half a second), fainter for a far strike. It
+    // used to flicker bright, dim, bright: at night that read as the world vanishing and coming back
+    const pulse = t < 0.05 ? t / 0.05 : t < 0.7 ? Math.exp(-(t - 0.05) * 6.5) : 0
+    this.sky.flash = pulse * this.flashK
     this.bolt.visible = t < 0.34
-    if (this.bolt.visible) this.boltMat.opacity = Math.max(f, 0.15)
+    if (this.bolt.visible) this.boltMat.opacity = Math.max(pulse, 0.15)
 
     // the drops
-    const amount = Math.max(this.rain, this.snow)
+    const amount = Math.max(this.rain, this.snow, this.flakes)
     this.drops.visible = eyeInAir && amount > 0.01
     if (!this.drops.visible) return
     const look = LOOK[quality.get().name]
     const u = this.uniforms
-    const snowy = this.snow > this.rain
+    const flaky = this.flakes > this.snow && this.flakes > this.rain
+    const snowy = flaky || this.snow > this.rain
     u.uSnow.value = snowy ? 1 : 0
     u.uBox.value = look.box
     u.uHeight.value = look.height
@@ -294,7 +308,7 @@ export default class Weather {
     u.uWind.value.set(wind, wind * 0.35)
     u.uDrift.value.set((u.uDrift.value.x + wind * dt) % look.box, (u.uDrift.value.y + wind * 0.35 * dt) % look.box)
     // lit by the day (main.ts gives the sky's daylight through `light`)
-    u.uColor.value.copy(snowy ? SNOW_COLOR : RAIN_COLOR).multiplyScalar(this.light + this.sky.flash * 0.6)
+    u.uColor.value.copy(flaky ? this.isle.color : snowy ? SNOW_COLOR : RAIN_COLOR).multiplyScalar(this.light + this.sky.flash * 0.6)
     u.uAlpha.value = snowy ? 0.9 : 0.55
     ;(this.drops.geometry as THREE.BufferGeometry).setDrawRange(0, Math.round(look.drops * Math.min(1, amount * 1.1)) * 6)
     this.refreshTops(world)
@@ -372,6 +386,8 @@ export default class Weather {
     const g = this.bolt.geometry as THREE.BufferGeometry
     g.attributes.position.needsUpdate = true
     this.strikeAge = 0
+    // 30 blocks off: the full flash; 110: under half
+    this.flashK = 1 - 0.55 * Math.min(1, Math.max(0, (dist - 30) / 80))
     this.onStrike?.(dist)
   }
 }

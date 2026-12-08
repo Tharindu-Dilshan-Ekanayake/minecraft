@@ -90,6 +90,9 @@ const EFFECT_VOLUME: Record<EffectName, number> = {
   isle_lucky: 0.2,
   isle_phase: 0.24,
   isle_reward: 0.24,
+  isle_rare: 0.24,
+  isle_epic: 0.28,
+  isle_warn: 0.22,
   achieve: 0.22,
   reward: 0.24,
 }
