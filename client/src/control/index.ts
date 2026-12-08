@@ -79,6 +79,8 @@ const SPRINT = 7.0
 const SNEAK = 1.31
 /** the longest physics step (s): longer frames run several */
 const MAX_STEP = 0.05
+/** a teleport further than this (blocks, along x or z) may land where the land is not drawn yet (onFar) */
+const FAR_JUMP = 16
 /** how deep inside blocks the body must be to count as stuck (a brush against a wall is not) */
 const UNSTICK_INSET = 0.05
 /** small push-out distances tried first, shortest first, and their directions (up first) */
@@ -1030,7 +1032,7 @@ export default class Control {
     // the world uses up the held block (server-side in multiplayer)
     this.onPlace?.(x, y, z, id, null)
     this.onPlaced?.(x, y, z, id)
-    this.audio.playSound(BLOCK_DEFS[id].sound)
+    this.audio.playSound(BLOCK_DEFS[id].sound, stepKindOf(id))
     this.onSwing?.()
     // a sign just put up: write on it
     if (isSign(id)) this.onEditSign?.(x, y, z)
@@ -1166,7 +1168,7 @@ export default class Control {
       // the dig ticks while working at a block
       if ((this.digTimer -= dt) <= 0) {
         this.digTimer = 0.25
-        this.audio.playDig(def.sound)
+        this.audio.playDig(def.sound, stepKindOf(t.id))
         this.highlight.pulse()
       }
       // chips fly off the face being dug
@@ -1181,7 +1183,7 @@ export default class Control {
     this.onBreak?.(t.x, t.y, t.z, t.id, tool)
     this.onBroken?.(t.x, t.y, t.z, t.id)
     this.survival.exhaust(0.005)
-    this.audio.playBreak(def.sound)
+    this.audio.playBreak(def.sound, stepKindOf(t.id))
     this.miningProgress = 0
     this.miningKey = ''
     this.highlight.setProgress(0)
@@ -1194,6 +1196,17 @@ export default class Control {
   /** put the player at feet position (x, y, z) with full stats */
   /** waiting for the chunks around a (re)spawn (marks 'mb:playable' when they are in) */
   private spawnWait = false
+  /** a (re)spawn still waits for the chunks round it (it lands on its block once they are in) */
+  get landWait() {
+    return this.spawnWait
+  }
+  /**
+   * The world-entering screen is up (ui/enterScreen.ts): the land round the player is still being
+   * drawn, so the player waits where they are (looking round only), nothing moves or mines.
+   */
+  held = false
+  /** a jump far from where the player was (a respawn, a gate, another island): the land there may not be drawn yet */
+  onFar: ((x: number, z: number) => void) | null = null
 
   respawn = (x: number, y: number, z: number) => {
     this.spawnWait = true
@@ -1260,6 +1273,7 @@ export default class Control {
 
   teleport(x: number, y: number, z: number) {
     const b = this.body
+    const far = Math.abs(x - b.x) > FAR_JUMP || Math.abs(z - b.z) > FAR_JUMP
     this.sitting = null
     b.x = x
     b.y = y
@@ -1270,6 +1284,7 @@ export default class Control {
     this.wasAirborne = false
     this.stepOffset = 0
     this.syncCamera()
+    if (far) this.onFar?.(x, z)
   }
 
   private syncCamera() {
@@ -1575,6 +1590,8 @@ export default class Control {
       performance.mark('mb:playable')
       this.onPlayable?.()
     }
+    // the land round the player still being drawn behind the world-entering screen: wait on the block
+    if (this.held) return
 
     // sitting on a chair: the body rests on the seat (feet a quarter block below the chair's cell, the eye
     // 0.87 over the seat); jump or sneak gets up; the chair gone, the player is up too

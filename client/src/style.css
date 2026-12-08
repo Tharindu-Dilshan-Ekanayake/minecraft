@@ -3607,6 +3607,41 @@ body.mobile:not(.portrait) .ob-btn { padding: 5px 0; }
   .worlds-buttons.main { grid-template-columns: repeat(3, 1fr); }
   .worlds-buttons.main .button.wide { grid-column: span 3; }
 }
+/* My World lists one mode's worlds: the mode's name by the title (its card's colours), the other modes' a tap away */
+.worlds-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 8px;
+  font-size: 0.7em;
+  vertical-align: middle;
+  background: #3e8f2a;
+  border: 2px solid #9be87c;
+  text-shadow: 1px 1px 0 #1d4a14;
+}
+.worlds-tag.creative { background: #2a6f9b; border-color: #9fdcff; text-shadow: 1px 1px 0 #143a55; }
+.worlds-tag.oneblock { background: #a06a12; border-color: #ffe08a; text-shadow: 1px 1px 0 #4a2e04; }
+.worlds-elsewhere {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  margin: -4px 0 8px;
+  font-size: 0.75rem;
+  color: #cfcfcf;
+}
+.worlds-elsewhere.hidden { display: none; }
+.worlds-switch {
+  padding: 2px 8px;
+  font: inherit;
+  color: #fff;
+  cursor: pointer;
+  background: rgba(62, 143, 42, 0.6);
+  border: 1px solid #9be87c;
+}
+.worlds-switch.creative { background: rgba(42, 111, 155, 0.6); border-color: #9fdcff; }
+.worlds-switch.oneblock { background: rgba(160, 106, 18, 0.6); border-color: #ffe08a; }
+.worlds-switch:hover { filter: brightness(1.2); }
 /* One Block, built but not out yet: the card says Soon (a tap only shakes it) */
 .mode-card.oneblock.soon { filter: grayscale(0.6) brightness(0.82); cursor: default; }
 .mode-card.oneblock.soon:hover { transform: none; filter: grayscale(0.45) brightness(0.9); }
@@ -3984,3 +4019,121 @@ body.mobile .ob-ph-go, body.mobile .ob-row .ob-btn { padding: 7px 10px; }
 /* a landscape phone: the panel's buttons in one row of three (more room above the joystick) */
 body.mobile:not(.portrait) .ob-buttons { grid-template-columns: repeat(3, 1fr); gap: 4px; }
 body.mobile:not(.portrait) .ob-buttons .ob-btn { font-size: 0.68rem; white-space: nowrap; }
+/* ---- the world-entering screen (ui/enterScreen.ts): the boot screen's evening sky over the land being made */
+.enter-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  color: #f2f2f2;
+  font-family: 'Pixelify Sans', Avenir, Helvetica, Arial, sans-serif;
+  user-select: none;
+  -webkit-user-select: none;
+  overflow: hidden;
+  background: radial-gradient(ellipse at 50% 120%, #f0a15a 0%, #b45a6e 22%, #3b3a78 48%, #141c3a 75%, #0b1022 100%);
+  transition: opacity 0.35s ease;
+}
+.enter-screen.gone { opacity: 0; pointer-events: none; }
+.enter-screen .es-stars {
+  position: absolute;
+  inset: 0;
+  background-image:
+    radial-gradient(1px 1px at 12% 18%, #fff 50%, transparent), radial-gradient(1px 1px at 72% 12%, #fff 50%, transparent),
+    radial-gradient(2px 2px at 34% 30%, #fff8 50%, transparent), radial-gradient(1px 1px at 86% 34%, #fff 50%, transparent),
+    radial-gradient(1px 1px at 52% 8%, #fffc 50%, transparent), radial-gradient(2px 2px at 22% 44%, #fff6 50%, transparent),
+    radial-gradient(1px 1px at 64% 40%, #fff 50%, transparent), radial-gradient(1px 1px at 92% 20%, #fffa 50%, transparent),
+    radial-gradient(1px 1px at 6% 36%, #fffb 50%, transparent), radial-gradient(2px 2px at 44% 16%, #fff7 50%, transparent);
+  animation: es-twinkle 4s ease-in-out infinite alternate;
+}
+.enter-screen .es-hills {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 22vh;
+  background: linear-gradient(#0000, #0000 30%, #1b2a1e 30%), repeating-linear-gradient(90deg, #22361f 0 48px, #1d301b 48px 96px);
+  clip-path: polygon(0 60%, 8% 60%, 8% 45%, 18% 45%, 18% 55%, 30% 55%, 30% 35%, 40% 35%, 40% 50%, 55% 50%, 55% 40%, 66% 40%, 66% 58%, 78% 58%, 78% 42%, 90% 42%, 90% 52%, 100% 52%, 100% 100%, 0 100%);
+  opacity: 0.9;
+}
+.enter-screen .es-scene { perspective: 600px; height: 110px; display: flex; align-items: center; z-index: 1; }
+.enter-screen .es-cube { width: 64px; height: 64px; position: relative; transform-style: preserve-3d; animation: es-spin 6s linear infinite; }
+.enter-screen .es-cube i { position: absolute; inset: 0; image-rendering: pixelated; box-shadow: inset 0 0 0 2px #0002; }
+.enter-screen .es-cube .t {
+  transform: rotateX(90deg) translateZ(32px);
+  background: conic-gradient(from 90deg at 25% 25%, #6fbf3f 25%, #5aa833 0 50%, #7ccc48 0 75%, #63b23a 0) 0 0 / 16px 16px;
+}
+.enter-screen .es-cube .s {
+  background: linear-gradient(#5fae38 0 12px, #4a8a2c 12px 18px, #0000 18px),
+    conic-gradient(from 90deg at 25% 25%, #8a5a36 25%, #7a4e2e 0 50%, #95633c 0 75%, #6e4528 0) 0 0 / 16px 16px;
+}
+.enter-screen .es-cube .f { transform: translateZ(32px); }
+.enter-screen .es-cube .b { transform: rotateY(180deg) translateZ(32px); }
+.enter-screen .es-cube .l { transform: rotateY(-90deg) translateZ(32px); filter: brightness(0.8); }
+.enter-screen .es-cube .r { transform: rotateY(90deg) translateZ(32px); filter: brightness(0.9); }
+.enter-screen .es-title {
+  z-index: 1;
+  max-width: 88vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: clamp(24px, 5vw, 42px);
+  letter-spacing: 2px;
+  color: #ececec;
+  text-shadow: 3px 3px 0 #3c3c3c, 5px 5px 0 #1e1e1e, 0 0 22px #8ab4ff55;
+}
+.enter-screen .es-bar {
+  z-index: 1;
+  width: min(400px, 80vw);
+  height: 14px;
+  background: #1a1a1a;
+  border: 2px solid #000;
+  box-shadow: 0 0 0 2px #6b6b6b;
+  position: relative;
+  overflow: hidden;
+}
+.enter-screen .es-bar > div { height: 100%; width: 0; background: linear-gradient(#8be06b, #4fa83a 60%, #3d8a2c); transition: width 0.25s ease; }
+.enter-screen .es-bar::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, #0000, #fff3, #0000);
+  animation: es-shine 1.4s linear infinite;
+}
+.enter-screen .es-info {
+  z-index: 1;
+  width: min(404px, 81vw);
+  margin-top: -8px;
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 15px;
+  color: #d8d8e8;
+  text-shadow: 1px 1px 0 #000;
+}
+.enter-screen .es-tip {
+  position: absolute;
+  bottom: calc(4vh + env(safe-area-inset-bottom, 0px));
+  z-index: 1;
+  padding: 0 16px;
+  text-align: center;
+  font-size: 13px;
+  color: #cfd6c8;
+  text-shadow: 1px 1px 0 #000;
+}
+@keyframes es-spin { from { transform: rotateX(-24deg) rotateY(0deg); } to { transform: rotateX(-24deg) rotateY(360deg); } }
+@keyframes es-shine { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+@keyframes es-twinkle { from { opacity: 0.55; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .enter-screen .es-cube, .enter-screen .es-bar::after, .enter-screen .es-stars { animation: none; }
+}
+/* a phone held sideways: little room up and down */
+@media (max-height: 430px) {
+  .enter-screen { gap: 10px; }
+  .enter-screen .es-scene { height: 70px; transform: scale(0.7); }
+  .enter-screen .es-info { margin-top: -4px; font-size: 13px; }
+  .enter-screen .es-tip { bottom: calc(2.5vh + env(safe-area-inset-bottom, 0px)); font-size: 12px; }
+}

@@ -25,6 +25,8 @@ type Msg =
   | { type: 'want'; chunks: { cx: number; cz: number; mesh: boolean; edits: [number, number][] }[] }
   | { type: 'drop'; keys: number[] }
   | { type: 'edit'; x: number; y: number; z: number; id: number; urgent?: boolean }
+  /** the world-entering screen is up / gone: regions go out as soon as they change (no REGION_GAP_MS) */
+  | { type: 'loading'; on: boolean }
 
 const APRON = 8
 let seed = 0
@@ -151,6 +153,8 @@ self.onmessage = (e: MessageEvent<Msg>) => {
   } else if (m.type === 'lod') {
     lod = m.chunks
     recheckFar()
+  } else if (m.type === 'loading') {
+    regions.eager = m.on
   }
   schedule()
 }
@@ -230,7 +234,8 @@ const mesh = (key: number, w: Want) => {
   // cave culling: which faces of each section connect (from the chunk's blocks, edits included)
   const d = data.get(key)
   const vis = d ? sectionVisibility(d) : undefined
-  post({ type: 'mesh', gen, cx: w.cx, cz: w.cz, vis }, vis ? [vis.buffer] : [])
+  // empty: nothing to draw (the sky over the void, a chunk of air): it is in no region, and still done
+  post({ type: 'mesh', gen, cx: w.cx, cz: w.cz, vis, empty: !r.opaque && !r.water }, vis ? [vis.buffer] : [])
 }
 
 /** one unit of work, closest chunks first: remesh edits > generate > mesh */
@@ -269,28 +274,34 @@ const step = () => {
     mesh(best[0], best[1])
     return true
   }
+  // the closest chunk still to be made
+  let make: [number, Want] | null = null
+  let makeD = Infinity
   for (const [key, w] of wanted) {
     if (data.has(key)) continue
     const d = dist(w)
-    if (d < bestD) {
-      bestD = d
-      best = [key, w]
+    if (d < makeD) {
+      makeD = d
+      make = [key, w]
     }
   }
-  if (best) {
-    generate(best[0], best[1])
-    return true
-  }
+  // the closest chunk ready to mesh, when it is no further away than that: the land near the player is
+  // drawn as soon as the chunks it is made from are in, then the land further out (all the chunks out
+  // to the view distance and beyond used to be made first: a new world's first view came 0.7 s after the
+  // player's own ground on a fast computer, the player standing in an empty sky meanwhile)
   for (const [key, w] of wanted) {
-    if (!w.mesh || meshed.has(key) || !neighboursReady(w.cx, w.cz)) continue
+    if (!w.mesh || meshed.has(key)) continue
     const d = dist(w)
-    if (d < bestD) {
-      bestD = d
-      best = [key, w]
-    }
+    if (d >= bestD || d > makeD || !neighboursReady(w.cx, w.cz)) continue
+    bestD = d
+    best = [key, w]
   }
   if (best) {
     mesh(best[0], best[1])
+    return true
+  }
+  if (make) {
+    generate(make[0], make[1])
     return true
   }
   return false
