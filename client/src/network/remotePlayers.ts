@@ -7,7 +7,7 @@ import { STEP_EVERY, STEP_FIRST } from '../audio/underfoot'
 import NameTags from './nameTags'
 import { addHeldLight, heldGlow } from '../voxel/heldLight'
 import { Track, type Pose } from './interp'
-import { frameNow, isMobile } from '../utils'
+import { frameNow, isMobile, uploadFirst } from '../utils'
 
 // Rendering for other players.
 //  - Everybody: 2 instanced meshes (body + head) = 2 draw calls, always.
@@ -230,10 +230,10 @@ export default class RemotePlayers {
     this.body.count = this.index
     this.head.count = this.index
     this.body.visible = this.head.visible = this.index > 0
-    this.body.instanceMatrix.needsUpdate = true
-    this.head.instanceMatrix.needsUpdate = true
-    if (this.body.instanceColor) this.body.instanceColor.needsUpdate = true
-    if (this.head.instanceColor) this.head.instanceColor.needsUpdate = true
+    uploadFirst(this.body.instanceMatrix, this.index)
+    uploadFirst(this.head.instanceMatrix, this.index)
+    if (this.body.instanceColor) uploadFirst(this.body.instanceColor, this.index)
+    if (this.head.instanceColor) uploadFirst(this.head.instanceColor, this.index)
   }
 
   /**

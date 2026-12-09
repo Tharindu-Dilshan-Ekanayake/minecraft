@@ -30,7 +30,7 @@ export const getStore = () => {
   return storePromise
 }
 
-export type { Store, WorldRecord, PlayerRecord, ChunkEdits, ChestRecord, WorldSummary, PlayerWorldEntry, PlayerWorldPatch, QueueEntry } from './types.ts'
-export { WORLD_ID_RE, worldIdOf, newInviteCode, INVITE_ALPHABET, worldModeOf, worldDifficultyOf } from './types.ts'
+export type { Store, WorldRecord, PlayerRecord, ChunkEdits, ChestRecord, WorldSummary, PlayerWorldEntry, PlayerWorldPatch, QueueEntry, AccountSaveMeta, AccountSaveItem, AccountSave } from './types.ts'
+export { WORLD_ID_RE, worldIdOf, newInviteCode, INVITE_ALPHABET, worldModeOf, worldDifficultyOf, SAVE_ID_RE, SAVE_TOKEN_RE } from './types.ts'
 /** the default world (plain Multiplayer joins it; new worlds never get its id) */
 export const DEFAULT_WORLD = 'W01'

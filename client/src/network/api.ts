@@ -127,11 +127,20 @@ export const updateMyWorld = (worldId: string, patch: { nickname?: string; pinne
 export const roomWorlds = (roomIds: string[]) =>
   call<{ maxOnline: number; rooms: (WorldInfo & { roomId: string })[] }>(`/api/rooms/worlds?ids=${encodeURIComponent(roomIds.join(','))}`, { auth: true })
 
+/** Quick Play's answer: a world to join (home: the one with the player's One Block island), or create: a new one */
+export type QuickPick = { maxOnline: number; publicSeats: number; worldId?: string; publicName?: string; online?: number; create?: true; home?: true }
+
 /** the busiest active world with a free public seat (no queue), or create: a new one is needed */
 export const quickPlay = (exclude: string[] = [], mode: GameMode = 'survival') =>
-  call<{ maxOnline: number; publicSeats: number; worldId?: string; publicName?: string; online?: number; create?: true }>(
-    `/api/quickplay?mode=${mode}${exclude.length ? `&exclude=${encodeURIComponent(exclude.join(','))}` : ''}`
-  )
+  call<QuickPick>(`/api/quickplay?mode=${mode}${exclude.length ? `&exclude=${encodeURIComponent(exclude.join(','))}` : ''}`)
+
+/**
+ * One Block's Quick Join: the world with the player's island first (home: true): the account's (signed
+ * in), else this browser guest's (`guestKey`, in the body, never in an address), else `home` (the One
+ * Block world this browser remembers); then as Quick Play
+ */
+export const quickPlayOneBlock = (exclude: string[], home: string, guestKey: string) =>
+  call<QuickPick>('/api/quickplay/oneblock', { auth: 'optional', body: { exclude, ...(home ? { home } : {}), ...(guestKey ? { guestKey } : {}) } })
 
 /** wait for a seat in a full world (call every few seconds while waiting) */
 /** a new private server, saved now: its address can be shown before it starts (signed in: you are its creator) */

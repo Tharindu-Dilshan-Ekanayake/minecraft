@@ -80,6 +80,16 @@ export const slotCell = (n: number): [number, number, number] => {
   return [(gx * ISLE_GAP) | 0, ISLE_Y, (gz * ISLE_GAP) | 0]
 }
 
+/** the block (x, z) of the island slot whose ground (x, z) is on, whoever lives there (undefined: no island's ground; `out`: a pair to fill, for per-frame use) */
+export const zoneCenter = (x: number, z: number, out: [number, number] = [0, 0]): [number, number] | undefined => {
+  const cx = Math.round(x / ISLE_GAP) * ISLE_GAP
+  const cz = Math.round(z / ISLE_GAP) * ISLE_GAP
+  if (Math.abs(x - cx) > ISLE_ZONE || Math.abs(z - cz) > ISLE_ZONE) return undefined
+  out[0] = cx | 0
+  out[1] = cz | 0
+  return out
+}
+
 /** could (x, y, z) be an island's block (a browser's guess: it then waits for the world to say what comes) */
 export const isIsleCell = (x: number, y: number, z: number) => y === ISLE_Y && x % ISLE_GAP === 0 && z % ISLE_GAP === 0
 
@@ -187,8 +197,9 @@ export const isleStand = (solidAt: (x: number, y: number, z: number) => boolean,
 
 /**
  * what happened on an island, for its owner's panel (and sounds): a new block (a chest, a rare one,
- * a creature with it), a new phase (a reward chest for the last, its wave), the Wyrm (come, come back, fallen),
- * a fetch back from the void, the block put back (Repair; fine: there was nothing to put back)
+ * a creature with it; crowded: an animal came but the island had no room), a new phase (a reward chest for
+ * the last, its wave), the Wyrm (come, come back, fallen), a fetch back from the void, the block put back
+ * (Repair; fine: there was nothing to put back)
  */
 export type IsleNews =
   | 'block'
@@ -197,6 +208,8 @@ export type IsleNews =
   | 'chest_epic'
   | 'lucky'
   | 'mob'
+  | 'crowded'
+  | 'full'
   | 'phase'
   | 'wyrm'
   | 'wyrm_back'
@@ -208,6 +221,26 @@ export type IsleNews =
   | 'travel'
   | 'team'
   | null
+
+/**
+ * Creatures from the block (session.ts isleCreature): an island keeps at most ISLE_ANIMALS animals that
+ * came with it, one for each ISLE_ROOM_PER places to stand within ISLE_ROOM_RADIUS of its block (the
+ * first 5 x 5 platform: 6), so a small island is never packed; ISLE_MONSTERS of its own monsters at most.
+ * An animal with no room is told of ('crowded') at most every ISLE_CROWDED_EVERY seconds.
+ */
+export const ISLE_ANIMALS = 12
+export const ISLE_ROOM_PER = 4
+export const ISLE_ROOM_RADIUS = 8
+export const ISLE_MONSTERS = 8
+export const ISLE_CROWDED_EVERY = 180
+/**
+ * Animals an island may keep in all (session.ts isleKeepRoom): the block's, their young and its pets.
+ * Feeding, breeding and taming go by the island's own count, not the world's (keptAnimals: a sky of
+ * islands would fill that at once, and then nobody's animals could have young).
+ */
+export const ISLE_KEEP = 16
+/** feeding or taming found the island full (ISLE_KEEP): the panel says so ('full'), at most this often (s) */
+export const ISLE_FULL_EVERY = 30
 
 /**
  * The Skyfarer, a trader who lands on islands (session.ts isleTraders): his first visit this long after
@@ -240,9 +273,10 @@ export const skyfarerWares = (stage: number, cycle: number, random: () => number
  * what an island's browser is told (and its panel shows). w only comes with the news of a phase
  * finished or the Wyrm fallen: 1 the reward chest is beside the block, 2 no room, its loot dropped on it.
  * wm: the monster the next block brings (-1: none); t: the furthest stage this cycle; n (multiplayer):
- * its players' names, the owner's first; me: the one told's place in n (the room adds it).
+ * its players' names, the owner's first; me: the one told's place in n (the room adds it). m, mn only
+ * come with the news of a creature ('mob'): its kind (MobType) and how many came (2: a pair).
  */
-export type IslandView = { x: number; y: number; z: number; b: number; s: number; i: number; c: number; l: number; r: number; rr: boolean; wm: number; t: number; n?: string[]; me?: number; w?: 1 | 2 }
+export type IslandView = { x: number; y: number; z: number; b: number; s: number; i: number; c: number; l: number; r: number; rr: boolean; wm: number; t: number; n?: string[]; me?: number; w?: 1 | 2; m?: number; mn?: number }
 export const islandView = (i: Island): IslandView => ({
   x: i.x,
   y: i.y,
@@ -368,6 +402,8 @@ export class OneBlock {
   static readonly FIRST_BLOCK = B.grass_block
   /** what its platform is made of */
   static readonly PLATFORM_BLOCK = B.oak_planks
+  /** what a new island's player starts with, in hand: the first blocks (and the stone after) come up quicker */
+  static readonly STARTER_TOOL = 'wooden_pickaxe'
 
   /**
    * the island's block was broken: count it, move the phase on, and say what comes now. `peaceful`:
@@ -512,6 +548,34 @@ export class OneBlock {
     if (own) own.names[key] = clean
     const on = this.member.get(key)
     if (on) on.names[key] = clean
+  }
+
+  /**
+   * an island handed to another key, with its owner's place on a team (a guest's progress carried to
+   * the account they signed in with). False: the old key has no island, or the new one has one already.
+   */
+  rekey(from: string, to: string) {
+    const isle = this.islands.get(from)
+    if (!isle || from === to || this.islands.has(to)) return false
+    const moveName = (names: Record<string, string>) => {
+      if (!(from in names)) return
+      names[to] = names[from]
+      delete names[from]
+    }
+    this.islands.delete(from)
+    isle.owner = to
+    isle.team = isle.team.filter(k => k !== to)
+    moveName(isle.names)
+    this.islands.set(to, isle)
+    // (its cells are by place: they still point at it)
+    const on = this.member.get(from)
+    if (on && !this.member.has(to) && on !== isle) {
+      on.team = on.team.map(k => (k === from ? to : k))
+      moveName(on.names)
+      this.member.delete(from)
+      this.member.set(to, on)
+    } else if (on) this.leave(from)
+    return true
   }
 
   /**

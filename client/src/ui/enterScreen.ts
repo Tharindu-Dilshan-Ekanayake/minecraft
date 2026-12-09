@@ -117,6 +117,11 @@ export default class EnterScreen {
     this.terrain.loading = true
   }
 
+  /** a step of its own on the bar's line while the world is not started yet (its copy got from the account) */
+  step(text: string) {
+    if (this.open && !this.started && !this.fading) this.paint(this.shown, text)
+  }
+
   /** the world is in and the player placed: from now the land round them counts */
   start() {
     if (!this.open || this.fading) return

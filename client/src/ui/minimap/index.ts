@@ -112,10 +112,18 @@ export default class Minimap {
   /** the view's inner size in CSS pixels */
   private viewPx = SIZE
 
-  /** shown while playing (and enabled) */
+  /** shown while playing (and enabled; never in One Block) */
   setShown(on: boolean) {
     this.shown = on
-    this.root.classList.toggle('hidden', !(on && this.enabled))
+    this.root.classList.toggle('hidden', !(on && this.enabled && !this.barred))
+  }
+
+  /** One Block: the void has nothing to map (the island's panel takes the corner); not painted either */
+  private barred = false
+  setBarred(on: boolean) {
+    if (on === this.barred) return
+    this.barred = on
+    this.setShown(this.shown)
   }
 
   toggle() {
@@ -136,7 +144,7 @@ export default class Minimap {
 
   /** every frame while playing */
   update() {
-    if (!this.shown || !this.enabled) return
+    if (!this.shown || !this.enabled || this.barred) return
     this.tiles.flush()
     const b = this.control.body
     const bx = Math.floor(b.x)

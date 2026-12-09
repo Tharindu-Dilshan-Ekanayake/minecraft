@@ -1,9 +1,42 @@
-import { CHEST_RARITY, TEAM_MAX, WYRM_STAGE, stageInfo, stageStart, type IslandView, type IsleList, type IsleNews } from '../../../../server/src/sim/oneblock.ts'
+import { CHEST_RARITY, ISLE_KEEP, TEAM_MAX, WYRM_STAGE, stageInfo, stageStart, type IslandView, type IsleList, type IsleNews } from '../../../../server/src/sim/oneblock.ts'
 import { ONEBLOCK_PHASES } from '../../../../server/src/sim/content/data/oneblock.ts'
 import { BLOCK_DEFS } from '../../../../server/src/sim/blocks.ts'
 import { MOB_DEFS } from '../../../../server/src/sim/mobs.ts'
 import { getItem } from '../../items'
+import { isMobile } from '../../utils'
+import { keyName, keybinds } from '../../keybinds'
 import IsleHolo from './holo'
+
+/** how to trade, as the trader's banner says it: the Trade button (touch), the Trade key, else a right-click */
+const tradeHow = () => {
+  if (isMobile) return 'tap Trade'
+  const code = keybinds.get('trade')
+  return code ? `press ${keyName(code)}` : 'right-click him'
+}
+
+/** a creature as the news says it: "a cow", "an ember gloop"; two: "cows", "sheep", "wolves" */
+const creatureName = (name: string, two = false) => {
+  const n = name.toLowerCase()
+  if (!two) return `${/^[aeiou]/.test(n) ? 'an' : 'a'} ${n}`
+  return /(sheep|deer)$/.test(n) ? n : n.endsWith('wolf') ? `${n.slice(0, -1)}ves` : `${n}s`
+}
+/** what each farm animal is bred with, as the news says it */
+const BREED_WORDS: Record<string, string> = { Cow: 'wheat', Sheep: 'wheat', Horse: 'wheat', Pig: 'carrots', Chicken: 'seeds', Deer: 'apples' }
+
+/** the panel's words for a creature that came with the block (type: its MobType; n: 2 for a pair) */
+const creatureNews = (type: number | undefined, n: number): { text: string; ms: number; pair?: string; sub?: string } => {
+  const def = type === undefined ? undefined : MOB_DEFS[type as keyof typeof MOB_DEFS]
+  if (!def) return { text: 'Something came with the block!', ms: 1800 }
+  if (n >= 2) {
+    const two = creatureName(def.name, true)
+    const food = BREED_WORDS[def.name]
+    const sub = food ? `Feed them ${food} for young` : 'Yours to keep'
+    return { text: `A pair of ${two} came with the block! ${sub}`, ms: 3200, pair: `A pair of ${two}!`, sub }
+  }
+  const one = creatureName(def.name)
+  const said = `${one[0].toUpperCase()}${one.slice(1)} came with the block`
+  return { text: def.hostile ? `${said}: fight!` : `${said}!`, ms: 2000 }
+}
 
 const STORE = 'mc-oneblock-panel'
 const pretty = (name: string) => name.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase())
@@ -12,6 +45,42 @@ const blockLook = (id: number) => {
   const name = BLOCK_DEFS[id]?.name ?? ''
   const item = getItem(name)
   return { name: item?.name ?? pretty(name), icon: item?.icon ?? '' }
+}
+/**
+ * A block's icon on the panel as a class: its rule (a stylesheet of the panel's own) is added the first
+ * time that icon shows. Setting the icon's long data: URL as an inline background with every block made
+ * the browser parse it again each time (twice a block); swapping a class costs almost nothing.
+ */
+const iconClasses = new Map<string, string>()
+let iconSheet: CSSStyleSheet | null = null
+const iconClass = (url: string) => {
+  if (!url) return ''
+  let c = iconClasses.get(url)
+  if (c === undefined) {
+    c = `ob-ic${iconClasses.size}`
+    try {
+      if (!iconSheet) {
+        const s = document.createElement('style')
+        document.head.appendChild(s)
+        iconSheet = s.sheet
+      }
+      // (i.: over the cube's and the icon's own background shorthand, wherever this sheet sits)
+      iconSheet!.insertRule(`i.${c}{background-image:url("${url}")}`, iconSheet!.cssRules.length)
+    } catch {
+      // (a page that may not add styles: no icon, the panel still works)
+      c = ''
+    }
+    iconClasses.set(url, c)
+  }
+  return c
+}
+const iconOn = new WeakMap<HTMLElement, string>()
+const setIcon = (e: HTMLElement, c: string) => {
+  const was = iconOn.get(e) ?? ''
+  if (was === c) return
+  if (was) e.classList.remove(was)
+  if (c) e.classList.add(c)
+  iconOn.set(e, c)
 }
 const stageTitle = (s: number) => (s === 0 ? 'Tutorial' : s >= WYRM_STAGE ? 'Boss' : `Phase ${s}`)
 /** how long the banner shows (style.css's ob-banner animation runs as long) */
@@ -24,6 +93,23 @@ const RARITY_COLOR = ['#ffd84a', '#5ab4ff', '#c86bff']
 const PHASE_TOP = ONEBLOCK_PHASES.map(p => [...p.blocks].sort((a, b) => b[1] - a[1]).slice(0, 7).map(([name]) => name))
 type Ask = 'isle_list' | 'isle_invite' | 'isle_join' | 'isle_decline' | 'isle_leave' | 'isle_kick' | 'isle_visit'
 
+/**
+ * A text or a style written only when it changed: the panel is brought up to date with every block (a
+ * few a second while mining), and each write, the same text too, has the browser style and lay the panel
+ * out again (text measured anew) - on a slow phone that was most of a frame each block.
+ */
+const setText = (e: HTMLElement, text: string) => {
+  if (e.textContent !== text) e.textContent = text
+}
+const styled = new WeakMap<HTMLElement, Record<string, string>>()
+const setStyle = (e: HTMLElement, prop: string, value: string) => {
+  let s = styled.get(e)
+  if (!s) styled.set(e, (s = {}))
+  if (s[prop] === value) return
+  s[prop] = value
+  e.style.setProperty(prop, value)
+}
+
 /** an element with a class and (safe) text */
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text = '') => {
   const e = document.createElement(tag)
@@ -33,12 +119,13 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text = '
 }
 
 /**
- * One Block's panel (top left): the island's phase and how far into it, blocks broken, players
- * online, the next phase, the last block that came, fetches back from the void, a red warning while a
- * monster waits in the next block; Home, Repair, Phases and (multiplayer) Islands. A banner across the
- * screen as a phase is finished (its reward chest, the next phase or the Wyrm), as the Wyrm falls (its
- * reward chest, a new cycle) and for an epic chest. Folds to its title and bar with a tap on the title
- * (phones start folded); the DOM changes only when the island does.
+ * One Block's panel (top right, where the minimap is in other worlds: the void has nothing to map): the
+ * island's phase and how far into it, blocks broken, players online, the next phase, the last block that
+ * came, fetches back from the void, a red warning while a monster waits in the next block; Home,
+ * Repair, Phases and (multiplayer) Islands. A banner across the screen as a phase is finished (its reward
+ * chest, the next phase or the Wyrm), as the Wyrm falls (its reward chest, a new cycle) and for an epic
+ * chest. Folds to its title and bar with a tap on the title (phones start folded); the DOM changes only
+ * when the island does.
  *
  * Its pages: Phases (every phase in order: where each begins, what it brings, done / here / locked;
  * Go takes the island back to one reached this cycle) and Islands (multiplayer: the island's team,
@@ -178,7 +265,11 @@ export default class OneBlockPanel {
   /** the Online line looked at again every 2 s while the panel shows (players come and go) */
   private onlineTimer: ReturnType<typeof setInterval> | null = null
   private bannerTimer: ReturnType<typeof setTimeout> | null = null
+  /** the big banner is up: the words over the block wait until it goes (they would say the same, under it) */
+  bannerUp = false
   private flashTimer: ReturnType<typeof setTimeout> | null = null
+  /** the cube's hop: which of its two classes is next */
+  private hopB = false
 
   /** a page of the panel is open (the game's screens count it) */
   get pageOpen() {
@@ -198,6 +289,7 @@ export default class OneBlockPanel {
     this.holo.place(view)
     if (!view) {
       this.banner.classList.remove('show')
+      this.bannerUp = false
       this.el.classList.remove('dim')
       if (this.onlineTimer) clearInterval(this.onlineTimer)
       this.onlineTimer = null
@@ -207,39 +299,42 @@ export default class OneBlockPanel {
     }
     this.onlineTimer ??= setInterval(() => this.refreshOnline(), 2000)
     const info = stageInfo(view.s)
-    this.el.style.setProperty('--ob-c', info.color)
-    this.f.cycle.textContent = view.c > 1 ? `Cycle ${view.c}` : ''
-    this.f.phase.textContent = `${stageTitle(view.s)}: ${info.name}`
+    // (only what changed is written: see setText)
+    setStyle(this.el, '--ob-c', info.color)
+    setText(this.f.cycle, view.c > 1 ? `Cycle ${view.c}` : '')
+    setText(this.f.phase, `${stageTitle(view.s)}: ${info.name}`)
+    // the bar: its fill slides in from the left (a transform: the compositor moves it, no layout or paint
+    // a frame as a width did through its quarter second after each block)
     if (info.length > 0) {
-      this.f.fill.style.width = `${Math.min(100, (view.i / info.length) * 100).toFixed(1)}%`
-      this.f.count.textContent = `${view.i} / ${info.length}`
+      setStyle(this.f.fill, 'transform', `translateX(${(Math.min(100, (view.i / info.length) * 100) - 100).toFixed(1)}%)`)
+      setText(this.f.count, `${view.i} / ${info.length}`)
       this.el.classList.remove('boss')
     } else {
-      this.f.fill.style.width = '100%'
-      this.f.count.textContent = 'Defeat the Void Wyrm'
+      setStyle(this.f.fill, 'transform', 'none')
+      setText(this.f.count, 'Defeat the Void Wyrm')
       this.el.classList.add('boss')
     }
     // a monster waits in the next block
     const warnName = view.wm >= 0 ? (MOB_DEFS[view.wm as keyof typeof MOB_DEFS]?.name ?? 'monster') : ''
     this.f.warn.classList.toggle('hidden', !warnName)
-    if (warnName) this.f.warn.textContent = `⚠ A ${warnName} comes with the next block!`
+    if (warnName) setText(this.f.warn, `⚠ A ${warnName} comes with the next block!`)
     this.holo.warn(warnName)
-    this.f.breaks.textContent = view.b.toLocaleString()
+    setText(this.f.breaks, view.b.toLocaleString())
     this.refreshOnline()
     const next = view.s + 1
-    this.f.next.textContent =
-      view.s >= WYRM_STAGE ? 'A new cycle' : next >= WYRM_STAGE ? 'The Wyrm Wakes' : ONEBLOCK_PHASES[next].name
+    setText(this.f.next, view.s >= WYRM_STAGE ? 'A new cycle' : next >= WYRM_STAGE ? 'The Wyrm Wakes' : ONEBLOCK_PHASES[next].name)
     const look = blockLook(view.l)
-    this.f.lastName.textContent = look.name
-    this.f.lastIcon.style.backgroundImage = look.icon ? `url(${look.icon})` : ''
-    this.f.cube.style.backgroundImage = look.icon ? `url(${look.icon})` : ''
-    this.f.rec.textContent = String(view.r)
-    this.f.foot.textContent = `One Block · ${view.x}, ${view.y}, ${view.z}`
+    setText(this.f.lastName, look.name)
+    const icon = iconClass(look.icon)
+    setIcon(this.f.lastIcon, icon)
+    setIcon(this.f.cube, icon)
+    setText(this.f.rec, String(view.r))
+    setText(this.f.foot, `One Block · ${view.x}, ${view.y}, ${view.z}`)
     // multiplayer: whose island, the Islands button
     const mp = !!view.n
     this.f.isles.classList.toggle('hidden', !mp)
     const names = view.n ?? []
-    this.f.sub.textContent = !mp || names.length < 2 ? 'Personal Island' : view.me === 0 ? `Your island · team of ${names.length}` : `${names[0]}'s island · team of ${names.length}`
+    setText(this.f.sub, !mp || names.length < 2 ? 'Personal Island' : view.me === 0 ? `Your island · team of ${names.length}` : `${names[0]}'s island · team of ${names.length}`)
     this.news(view, news, look.name, before)
     if (this.pageKind === 'phases') this.renderPhases()
   }
@@ -262,10 +357,12 @@ export default class OneBlockPanel {
     if (!news) return
     this.onNews?.(news, view)
     if (news !== 'recover' && news !== 'repair' && news !== 'fine' && news !== 'team') {
-      // the cube hops with each new block
-      this.f.cube.classList.remove('hop')
-      void this.f.cube.offsetWidth
-      this.f.cube.classList.add('hop')
+      // the cube hops with each new block: two classes by turns (the same hop, two names), so each block
+      // starts it again without making the browser lay the page out at once (reading offsetWidth after
+      // the writes above cost a slow phone ~13 ms a block, a hitch with every block mined)
+      this.hopB = !this.hopB
+      this.f.cube.classList.toggle('hop', !this.hopB)
+      this.f.cube.classList.toggle('hop2', this.hopB)
     }
     if (news === 'lucky') {
       this.flash('lucky', `Lucky! ${lastName}`)
@@ -277,20 +374,26 @@ export default class OneBlockPanel {
       this.say?.('A rare chest!', 2000)
     } else if (news === 'chest_epic') {
       this.flash('chest', '')
-      this.holo.say('EPIC CHEST!', 'Three times the loot, and treasure', RARITY_COLOR[2], 5000)
+      this.holo.say('EPIC CHEST!', 'Three times the loot, and treasure', RARITY_COLOR[2], BANNER_MS + 3000)
       this.showBanner(RARITY_COLOR[2], `${CHEST_RARITY[2]} find`, 'An epic chest!', 'Open it: three rolls of loot and a treasure on top')
-    } else if (news === 'mob') this.say?.('Something came with the block!', 1800)
+    } else if (news === 'mob') {
+      const c = creatureNews(view.m, view.mn ?? 1)
+      this.say?.(c.text, c.ms)
+      if (c.pair) this.holo.say(c.pair, c.sub ?? '', '#9be37a', 3500)
+    } else if (news === 'crowded') this.say?.('An animal came, but your island has no room for it: build it bigger!', 3200)
+    else if (news === 'full') this.say?.(`Your island is full: ${ISLE_KEEP} animals is the most it keeps, so no young for now`, 3200)
     else if (news === 'phase' || news === 'wyrm') {
       this.phaseBanner(view)
-      this.holo.say(info.name, info.tagline, info.color, 7000)
+      // (over the block once the banner goes)
+      this.holo.say(info.name, info.tagline, info.color, BANNER_MS + 5000)
     } else if (news === 'wyrm_back') this.say?.('The Void Wyrm returns!', 2400)
     else if (news === 'victory') {
       this.showBanner('#ffd84a', 'Victory', 'The Void Wyrm has fallen', `Cycle ${view.c} begins — the phases come again, the waves bigger`, view.w)
-      this.holo.say('Victory!', `Cycle ${view.c} begins`, '#ffd84a', 6000)
+      this.holo.say('Victory!', `Cycle ${view.c} begins`, '#ffd84a', BANNER_MS + 4000)
     } else if (news === 'recover') this.say?.('Fetched back from the void', 2200)
     else if (news === 'repair') this.say?.('Your block is back', 1600)
     else if (news === 'fine') this.say?.('Your block is fine — nothing to repair', 1800)
-    else if (news === 'trader') this.showBanner('#6aa8e8', 'A visitor!', 'The Skyfarer has landed', 'Swap dirt, stone and logs for ice, lava, seeds and more — he flies on in 5 minutes')
+    else if (news === 'trader') this.showBanner('#6aa8e8', 'A visitor!', 'The Trader has landed', `Walk up to him and ${tradeHow()} to swap your blocks — he flies on in 5 minutes`)
     else if (news === 'travel') {
       this.say?.(`Your island is in ${stageTitle(view.s)}: ${info.name}`, 2600)
       this.holo.say(info.name, info.tagline, info.color, 6000)
@@ -303,8 +406,11 @@ export default class OneBlockPanel {
 
   /** the Last result line glows (a rare block, a chest) */
   private flash(kind: 'lucky' | 'chest', text: string) {
-    this.f.last.classList.remove('lucky', 'chest')
-    void this.f.last.offsetWidth
+    // (still glowing from one just before: started again, the page laid out at once only then)
+    if (this.f.last.classList.contains('lucky') || this.f.last.classList.contains('chest')) {
+      this.f.last.classList.remove('lucky', 'chest')
+      void this.f.last.offsetWidth
+    }
     this.f.last.classList.add(kind)
     this.flashTimer && clearTimeout(this.flashTimer)
     this.flashTimer = setTimeout(() => this.f.last.classList.remove('lucky', 'chest'), 2400)
@@ -336,14 +442,19 @@ export default class OneBlockPanel {
       this.bf.rewardIcon.style.backgroundImage = icon ? `url(${icon})` : ''
       this.bf.reward.textContent = reward === 1 ? 'Reward chest beside your block!' : 'Your reward dropped on the block'
     }
-    b.classList.remove('show')
-    void b.offsetWidth
+    // (one showing still: started again, the page laid out at once only then)
+    if (b.classList.contains('show')) {
+      b.classList.remove('show')
+      void b.offsetWidth
+    }
     b.classList.add('show')
+    this.bannerUp = true
     // (a phone: the panel fades under it while it shows)
     this.el.classList.add('dim')
     this.bannerTimer && clearTimeout(this.bannerTimer)
     this.bannerTimer = setTimeout(() => {
       b.classList.remove('show')
+      this.bannerUp = false
       this.el.classList.remove('dim')
     }, BANNER_MS)
   }

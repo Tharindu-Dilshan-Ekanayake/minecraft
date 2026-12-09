@@ -135,9 +135,21 @@ export default class Hotbar {
   /** keys and wheel only act while playing (pointer locked, or mobile) */
   active = () => isMobile || !!document.pointerLockElement
 
+  /** what each slot shows (its stack as JSON, its icon): only a slot whose item changed is drawn again */
+  private shown: { json: string; icon: string }[] = []
+
   render = () => {
     for (let i = 0; i < HOTBAR_SIZE; i++) {
-      renderSlot(this.items[i], this.inventory.slots[i])
+      // (every pickup changes the inventory: drawing all nine slots again each time set their styles and
+      // texts anew, a slow phone's style and layout work with every block mined)
+      const stack = this.inventory.slots[i]
+      const json = stack ? JSON.stringify(stack) : ''
+      const icon = (stack && getItem(stack.id)?.icon) || ''
+      const was = this.shown[i]
+      if (!was || was.json !== json || was.icon !== icon) {
+        renderSlot(this.items[i], stack)
+        this.shown[i] = { json, icon }
+      }
       this.items[i].classList.toggle('selected', i === this.inventory.selected)
     }
   }

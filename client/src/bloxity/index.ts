@@ -34,6 +34,126 @@ export const ADS_ENABLED = false
 export const HOSTING_ID = import.meta.env.DEV ? '' : 'minebuild'
 /** where a guest's made-up name is kept (this device) */
 const GUEST_NAME_KEY = 'minebuild.guestName'
+/** this browser's guest secrets (a guest's multiplayer progress): one for each tab open at once */
+const GUEST_KEYS = 'minebuild.guestKeys'
+const GUEST_KEY_RE = /^[A-Za-z0-9_-]{32,64}$/
+/** tabs open at once that each keep a guest of their own (more share the last) */
+const GUEST_TABS = 8
+
+/** a new guest secret: 24 random bytes as base64url (32 characters) */
+const newGuestSecret = () => {
+  const b = crypto.getRandomValues(new Uint8Array(24))
+  return btoa(String.fromCharCode(...b))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '')
+}
+/** the secrets kept (null: this browser keeps nothing) */
+const readGuestKeys = (): string[] | null => {
+  try {
+    const v = JSON.parse(localStorage.getItem(GUEST_KEYS) || '[]') as unknown
+    return Array.isArray(v) ? v.filter((k): k is string => typeof k === 'string' && GUEST_KEY_RE.test(k)).slice(0, GUEST_TABS) : []
+  } catch {
+    return null
+  }
+}
+const writeGuestKeys = (keys: string[]) => {
+  try {
+    localStorage.setItem(GUEST_KEYS, JSON.stringify(keys))
+    return localStorage.getItem(GUEST_KEYS) === JSON.stringify(keys)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The secrets are kept in IndexedDB too. Chrome writes localStorage to disk in batches, the next batch
+ * up to a minute after the last one, so a browser killed in between (a crash, a phone closing the tab,
+ * measured with a headless Chrome closed outright 25 s after the first visit) forgot its guest and with
+ * it the island kept on the server under that guest. An IndexedDB write is on disk once its
+ * transaction completes, so the secret is used only after that. IndexedDB missing: localStorage alone.
+ */
+const IDENTITY_DB = 'minebuild-identity'
+const idbOpen = () =>
+  new Promise<IDBDatabase | null>(resolve => {
+    try {
+      const r = indexedDB.open(IDENTITY_DB, 1)
+      r.onupgradeneeded = () => r.result.createObjectStore('kv')
+      r.onsuccess = () => resolve(r.result)
+      r.onerror = r.onblocked = () => resolve(null)
+    } catch {
+      resolve(null)
+    }
+  })
+/** the secrets IndexedDB keeps ([] none or no IndexedDB) */
+const idbGuestKeys = async (): Promise<string[]> => {
+  const db = await idbOpen()
+  if (!db) return []
+  return new Promise<string[]>(resolve => {
+    try {
+      const q = db.transaction('kv', 'readonly').objectStore('kv').get(GUEST_KEYS)
+      q.onsuccess = () => {
+        const v = q.result as unknown
+        resolve(Array.isArray(v) ? v.filter((k): k is string => typeof k === 'string' && GUEST_KEY_RE.test(k)).slice(0, GUEST_TABS) : [])
+      }
+      q.onerror = () => resolve([])
+    } catch {
+      resolve([])
+    }
+  }).finally(() => db.close())
+}
+/** keep the secrets in IndexedDB (true once on disk) */
+const idbWriteGuestKeys = async (keys: string[]) => {
+  const db = await idbOpen()
+  if (!db) return false
+  return new Promise<boolean>(resolve => {
+    try {
+      const t = db.transaction('kv', 'readwrite', { durability: 'strict' })
+      t.objectStore('kv').put(keys, GUEST_KEYS)
+      t.oncomplete = () => resolve(true)
+      t.onerror = t.onabort = () => resolve(false)
+      t.commit?.()
+    } catch {
+      resolve(false)
+    }
+  }).finally(() => db.close())
+}
+/** a lock held for as long as this tab lives; false: another tab holds it */
+const holdForTab = (locks: LockManager, name: string) =>
+  new Promise<boolean>(resolve => {
+    locks
+      .request(name, { ifAvailable: true }, lock => {
+        resolve(!!lock)
+        return lock ? new Promise<void>(() => undefined) : undefined
+      })
+      .catch(() => resolve(false))
+  })
+/** this tab's guest secret: the first that no other open tab holds (made when there is none); '' none */
+const takeGuestKey = async (): Promise<string> => {
+  const locks = typeof navigator !== 'undefined' && 'locks' in navigator ? navigator.locks : null
+  const pick = async () => {
+    const stored = readGuestKeys()
+    if (!stored) return ''
+    // the copy on disk wins when localStorage lost some (or all); each copy gets what the other has
+    const kept = await idbGuestKeys()
+    const keys = kept.length > stored.length ? kept : stored
+    if (keys !== stored) writeGuestKeys(keys)
+    if (keys.length > kept.length) await idbWriteGuestKeys(keys)
+    for (let i = 0; i < GUEST_TABS; i++) {
+      if (i >= keys.length) {
+        keys.push(newGuestSecret())
+        if (!writeGuestKeys(keys)) return ''
+        // used only once it is on disk
+        await idbWriteGuestKeys(keys)
+      }
+      // (a browser without locks: one guest for all its tabs)
+      if (!locks || (await holdForTab(locks, `minebuild-guest-${i}`))) return keys[i]
+    }
+    return keys[GUEST_TABS - 1]
+  }
+  // one tab picks at a time: two tabs opened together never make two secrets for one place
+  return locks ? locks.request('minebuild-guest-list', pick) : pick()
+}
 
 export const SETTING_KEYS = [
   'master_volume',
@@ -233,6 +353,18 @@ class Boxity {
     } catch {
       return 'Guest'
     }
+  }
+
+  private guestSecret: Promise<string> | null = null
+  /**
+   * The secret that brings a guest's multiplayer progress back on their next visit (inventory, island,
+   * where they were): made once, kept by this browser and sent only to the game server, which keeps a
+   * hash of it. Each tab open at the same time holds one of its own, so two tabs are still two players;
+   * the first tab gets the usual one. '' when this browser keeps nothing (that guest's progress lasts a
+   * visit). A player signed in sends it too: what they played here as a guest becomes their account's.
+   */
+  guestKey(): Promise<string> {
+    return (this.guestSecret ??= takeGuestKey().catch(() => ''))
   }
 
   getEquipped(): LegionEquipped {

@@ -19,6 +19,7 @@ import FirstPersonHand, { type HandState } from './hand'
 import BlockParticles from './particles'
 import Drips from './world/drips'
 import Beams from './beams'
+import GhostEdge from './ghostEdge'
 import type { EffectName } from './audio/effects'
 import { isCinder } from '../../server/src/sim/cinder.ts'
 import { isDrift } from '../../server/src/sim/drift.ts'
@@ -310,6 +311,8 @@ control.onPlaced = (x, y, z, id) => {
 control.onDig = (x, y, z, id, nx, ny, nz) => particles.chips(x, y, z, id, nx, ny, nz)
 // content phase 12: star beacon beams
 const beams = new Beams(scene, terrain)
+// One Block: the safe edge's glass tiles round the player's feet
+const ghostEdge = new GhostEdge(scene, terrain)
 // Soaked Moss drips now and then (looks only: off with the particles); a drop that lands near plinks
 const drips = new Drips(terrain, particles, (x, y, z) => audio.playEffectAt('drip', x, y, z, 7))
 world.onHitMob = (x, y, z, crit) => crit && particles.sparks(x, y, z)
@@ -679,6 +682,7 @@ let lastTick = 0
   particles.update(delta)
   drips.update(delta, camera.position.x, camera.position.y, camera.position.z, ui.playing && terrain.active && !titleWorld?.active)
   beams.update(delta, camera.position.x, camera.position.z)
+  ghostEdge.update(delta, ui.playing && control.ghostEdges, control.body.x, control.body.y, control.body.z)
   audio.setPlaying(ui.playing && !control.survival.dead)
   if ((placeTimer -= delta) <= 0) {
     placeTimer = 0.5
@@ -697,7 +701,7 @@ let lastTick = 0
   const b = control.body
   const screenOpen = ui.anyScreenOpen()
   // One Block: the words over the island's block follow it on screen
-  ui.oneBlock.holo.update(camera, now, ui.playing && !screenOpen && !ui.menuOpen)
+  ui.oneBlock.holo.update(camera, now, ui.playing && !screenOpen && !ui.menuOpen, ui.oneBlock.bannerUp)
   handState.visible = ui.playing && !control.survival.dead && !ui.sleeping && !screenOpen
   handState.heldId = control.inventory.held?.id ?? null
   handState.mining = control.mining

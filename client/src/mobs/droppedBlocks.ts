@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { uploadFirst } from '../utils'
 import { BLOCK_DEFS, FACE_TILES, RENDER, TINT, TINT_BIRCH, TINT_FOLIAGE, TINT_GRASS, TINT_PLANT, TINT_SPRUCE } from '../../../server/src/sim/blocks.ts'
 import { RENDER_CACTUS, RENDER_CUBE } from '../../../server/src/sim/content/ids.ts'
 import { atlasTexture } from '../voxel/atlas'
@@ -223,17 +224,15 @@ export default class DroppedBlocks {
     this.shadows.count = this.nShadows
     this.cubes.visible = this.nCubes > 0
     this.shadows.visible = this.nShadows > 0
-    if (this.nCubes) {
-      this.cubes.instanceMatrix.needsUpdate = true
-      this.tilesA.needsUpdate = true
-      this.tilesB.needsUpdate = true
-      this.tint.needsUpdate = true
-      this.light.needsUpdate = true
-    }
-    if (this.nShadows) {
-      this.shadows.instanceMatrix.needsUpdate = true
-      this.shade.needsUpdate = true
-    }
+    // (only the cubes and shadows drawn go to the GPU, not the whole pool: see uploadFirst)
+    const n = this.nCubes
+    uploadFirst(this.cubes.instanceMatrix, n)
+    uploadFirst(this.tilesA, n)
+    uploadFirst(this.tilesB, n)
+    uploadFirst(this.tint, n)
+    uploadFirst(this.light, n)
+    uploadFirst(this.shadows.instanceMatrix, this.nShadows)
+    uploadFirst(this.shade, this.nShadows)
   }
 
   get drawCalls() {

@@ -146,6 +146,35 @@ export type PlayerRecord = {
   lastVisited?: number
 }
 
+/** a single player world kept in its player's account, so My World shows it on every device signed in to it */
+export type AccountSaveMeta = {
+  name: string
+  mode: WorldMode
+  difficulty: Difficulty
+  seed: number
+  created: number
+  lastPlayed: number
+  /** seconds played */
+  playTime: number
+  /** small picture of the last view (a data URL; '' = none) */
+  thumb: string
+}
+/**
+ * what the list says about one (deleted: gone; kept so the other devices let their copy go too). dataAt:
+ * when the world itself last changed (a rename changes only updatedAt): a copy from then is not behind
+ */
+export type AccountSaveItem = { id: string; meta: AccountSaveMeta; updatedAt: number; dataAt: number; size: number; deleted?: boolean }
+/**
+ * Where its data is: the game's backup file (gzipped when gz; the server never reads it) in `parts`
+ * pieces of an upload (each under the hosting's 1 MB request limit), the one piece inline in `data`.
+ */
+export type AccountSaveBody = { gz: boolean; size: number; upload: string; parts: number; data?: Uint8Array }
+export type AccountSave = AccountSaveItem & AccountSaveBody & { device: string }
+/** single player world ids as the game makes them ("w" + base 36) */
+export const SAVE_ID_RE = /^w[0-9a-z]{6,24}$/
+/** an upload's id (random, from the client) and a device's id */
+export const SAVE_TOKEN_RE = /^[A-Za-z0-9_-]{6,40}$/
+
 export interface Store {
   readonly kind: 'mongo' | 'file'
   /** Take the lease on a world (only one room may write it). True when this owner holds it now. */
@@ -206,5 +235,30 @@ export interface Store {
   saveDaily(key: string, rec: DailyRecord): Promise<void>
   /** players connected to multiplayer worlds right now (each room's own count, while its lease holds) */
   playersInWorlds(now: number): Promise<number>
+  /** an account's single player worlds (no data; deleted ones too, marked), most recently played first */
+  accountSaves(key: string): Promise<AccountSaveItem[]>
+  /** one of them with where its data is (null: none, or deleted) */
+  loadAccountSave(key: string, id: string): Promise<AccountSave | null>
+  /** one piece of an upload (kept a day unless the upload is put in place) */
+  putSavePart(key: string, id: string, upload: string, n: number, data: Uint8Array, now: number): Promise<void>
+  /** a piece of a saved world (null: none) */
+  loadSavePart(key: string, id: string, upload: string, n: number): Promise<Uint8Array | null>
+  /**
+   * Put an upload in place (its pieces sent before, or the one piece inline), unless another device
+   * wrote the world since the copy this one comes from (`base`: the updatedAt of that copy, 0 for
+   * none): then 'conflict' and nothing changes; 'missing' when a piece never came. Its new updatedAt
+   * otherwise. A rename made since `base` keeps its name.
+   */
+  putAccountSave(
+    key: string,
+    id: string,
+    base: number,
+    save: { meta: AccountSaveMeta; device: string } & AccountSaveBody,
+    now: number
+  ): Promise<number | 'conflict' | 'missing'>
+  /** a new name for a live one: its new updatedAt (null: none) */
+  renameAccountSave(key: string, id: string, name: string, now: number): Promise<number | null>
+  /** delete one: its data goes, a marker stays (other devices let their copy go) */
+  deleteAccountSave(key: string, id: string, device: string, now: number): Promise<void>
   close(): Promise<void>
 }

@@ -9,6 +9,7 @@ import { WorldRoom } from './rooms/WorldRoom.ts'
 import { menuEndpoints } from './api/menu.ts'
 import { statsEndpoints } from './api/stats.ts'
 import { onlineEndpoints } from './api/online.ts'
+import { saveEndpoints } from './api/saves.ts'
 import { checkContent, contentSummary } from './sim/checkContent.ts'
 import {
   BLOXITY_API_URL,
@@ -80,7 +81,8 @@ const server = defineServer({
   // the multiplayer menu (My Worlds, Browse, rename, pin, Join Friend) reads the shared store over HTTP
   // GET /api/stats answers only when STATS_KEY is set (load tests)
   // GET /api/online (and POST /api/online/ping) is how many are playing now, for the title screen
-  routes: createRouter({ health, webhook, ...menuEndpoints, ...statsEndpoints, ...onlineEndpoints })
+  // /api/me/saves, /api/me/save...: single player worlds kept in the player's account (every device)
+  routes: createRouter({ health, webhook, ...menuEndpoints, ...statsEndpoints, ...onlineEndpoints, ...saveEndpoints })
 })
 
 listen(server, port).then(() => {
