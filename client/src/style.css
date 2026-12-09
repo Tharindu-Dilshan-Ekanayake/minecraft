@@ -3741,7 +3741,36 @@ body.mobile:not(.portrait) .ob-rec { display: none; }
 }
 .menu.start.oneblock-mode #quick-join .quick-sub { text-shadow: 1px 1px 0 #4a2e04; }
 .menu.start.oneblock-mode #quick-join:hover { filter: brightness(1.1); }
-/* One Block is played online only: Quick Join is its one play button (back to the player's island) */
+/* Survival and Creative have no Quick Join button: Multiplayer and Single Player only */
+.menu.start:not(.oneblock-mode) #quick-join { display: none; }
+/* the title's two play buttons: Multiplayer green and a little bigger, Single Player blue */
+.menu.start #multiplayer,
+.menu.start #multiplayer:hover {
+  width: min(336px, 84vw);
+  padding: 12px 10px;
+  font-size: 1.45rem;
+  background:
+    repeating-conic-gradient(rgba(255, 255, 255, 0.05) 0 25%, transparent 0 50%) 0 0 / 6px 6px,
+    linear-gradient(#5fc23f, #3e8f2a);
+  border-color: #9be87c #24581a #24581a #9be87c;
+  box-shadow: 0 0 0 2px #111, 0 4px 0 2px rgba(0, 0, 0, 0.35), 0 0 18px rgba(140, 255, 120, 0.3);
+  text-shadow: 2px 2px 0 #1d4a14;
+}
+.menu.start #play,
+.menu.start #play:hover {
+  background:
+    repeating-conic-gradient(rgba(255, 255, 255, 0.05) 0 25%, transparent 0 50%) 0 0 / 6px 6px,
+    linear-gradient(#3fa9d6, #2a6f9b);
+  border-color: #9fdcff #1b4766 #1b4766 #9fdcff;
+  box-shadow: 0 0 0 2px #111, 0 4px 0 2px rgba(0, 0, 0, 0.35), 0 0 18px rgba(120, 200, 255, 0.3);
+  text-shadow: 2px 2px 0 #143a55;
+}
+.menu.start #multiplayer:hover,
+.menu.start #play:hover { filter: brightness(1.12); }
+@media (max-height: 520px) {
+  .menu.start #multiplayer { padding: 7px 6px; font-size: 1.15rem; }
+}
+/* One Block is played online only: My World (the old Quick Join button) is its one play button (back to the player's island) */
 .menu.start.oneblock-mode #multiplayer,
 .menu.start.oneblock-mode #play,
 .menu.start.oneblock-mode #private-server { display: none; }
