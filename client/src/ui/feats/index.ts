@@ -14,6 +14,8 @@ export default class FeatsUI {
   private bannerName: HTMLElement
   private bannerText: HTMLElement
   private bannerTimer = 0
+  /** quarter seconds waited for the One Block banner (it shows in the same place) */
+  private waits = 0
   private page = document.createElement('div')
   private list: HTMLElement
   private countEl: HTMLElement
@@ -47,8 +49,22 @@ export default class FeatsUI {
     return !this.page.classList.contains('hidden')
   }
 
-  /** the banner: a feat just reached */
+  /**
+   * the banner: a feat just reached. A One Block banner (a phase done often reaches a feat too) goes
+   * first: the two share the top of the screen and covered each other. A tick later, as the island's
+   * news reaches the feat just before its own banner goes up.
+   */
   show(feat: Feat) {
+    window.setTimeout(() => this.showWhenFree(feat), 0)
+  }
+
+  private showWhenFree(feat: Feat) {
+    if (document.querySelector('.ob-banner.show') && this.waits < 28) {
+      this.waits++
+      window.setTimeout(() => this.showWhenFree(feat), 250)
+      return
+    }
+    this.waits = 0
     renderSlot(this.bannerIcon, { id: feat.icon, count: 1 })
     this.bannerName.textContent = feat.name
     this.bannerText.textContent = feat.text

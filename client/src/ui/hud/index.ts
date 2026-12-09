@@ -168,12 +168,28 @@ export default class Hud {
 
   /** the active effects: a coloured badge, the name and level, the time left (redrawn when a second ticks) */
   setEffects(list: { id: string; level: number; left: number }[], visible: boolean) {
-    const key = visible ? list.map(e => `${e.id}${e.level}${Math.ceil(e.left)}`).join('|') : ''
-    if (key === this.effectsKey) return
+    // (the known ones: a row each, in step with effectRows)
+    const shown = list.filter(e => EFFECT_REGISTRY.has(e.id)).slice(0, 8)
+    const key = visible ? shown.map(e => `${e.id}${e.level}`).join('|') : ''
+    if (key === this.effectsKey) {
+      // the same effects: only their times move on, written in place (the rows made again each second
+      // restyled and laid the HUD out every second an effect lasted)
+      if (!visible) return
+      for (let i = 0; i < shown.length && i < this.effectRows.length; i++) {
+        const e = shown[i]
+        const s = Math.max(0, Math.ceil(e.left))
+        const r = this.effectRows[i]
+        const text = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+        if (r.time.textContent !== text) r.time.textContent = text
+        if (r.ending !== e.left < 10) r.row.classList.toggle('ending', (r.ending = e.left < 10))
+      }
+      return
+    }
     this.effectsKey = key
     this.effectsEl.textContent = ''
+    this.effectRows.length = 0
     if (!visible) return
-    for (const e of list.slice(0, 8)) {
+    for (const e of shown) {
       const d = EFFECT_REGISTRY.get(e.id)
       if (!d) continue
       const row = document.createElement('div')
@@ -190,8 +206,11 @@ export default class Hud {
       time.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
       row.append(badge, name, time)
       this.effectsEl.appendChild(row)
+      this.effectRows.push({ row, time, ending: e.left < 10 })
     }
   }
+  /** the effect rows shown (in the list's order), for their times */
+  private effectRows: { row: HTMLElement; time: HTMLElement; ending: boolean }[] = []
 
   /** experience: level and how far into it (0..1) */
   setXp(level: number, progress: number) {

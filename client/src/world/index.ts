@@ -45,6 +45,8 @@ const lookDir = new THREE.Vector3()
 const tmpV = new THREE.Vector3()
 const SIM_STEP = 0.1
 const STATS_EVERY = 5
+/** how near (blocks, level) a trader must be for the Trade button; the server allows 5 from the eyes */
+const TRADE_REACH = 4
 
 export type FurnaceView = {
   input: Stack | null
@@ -187,13 +189,13 @@ export default class GameWorld {
     network.onMorning = () => this.onMorning?.()
 
     // attacks: mob under the crosshair within reach (multiplayer: or another player, whichever is nearer;
-    // Creative blows land but hurt nobody; a Peaceful world has none)
+    // Creative blows land but hurt nobody; a Peaceful world has none, nor One Block: islands, no fights)
     control.onAttack = (raycaster, maxDistance, crit, assist) => {
       // touch: a monster close to the crosshair counts as aimed at (aiming by dragging is hard)
       const id = this.renderer.pick(raycaster, maxDistance) ?? (assist ? this.assistTarget(raycaster.ray, maxDistance) : null)
       const rp = this.network.remotePlayers
       // (touch: another player close to the crosshair counts too, as monsters do)
-      const pvp = this.online && !this.peaceful
+      const pvp = this.online && !this.peaceful && this.terrain.genVersion !== GEN_VOID
       const player = pvp ? rp.pick(raycaster.ray, maxDistance) ?? (assist ? rp.pickNear(raycaster.ray, maxDistance, this.solidAt) : null) : null
       if (player) {
         const m = id ? this.renderer.smoothed.get(id) : undefined
@@ -946,6 +948,9 @@ export default class GameWorld {
     return isBedHead(this.terrain.getBlock(hx, y, hz)) ? [hx, y, hz] : null
   }
 
+  /** blocks this player broke or placed in single player (the saves notice progress by it) */
+  playerEdits = 0
+
   breakBlock(x: number, y: number, z: number, id: number) {
     this.own(() => this.breakNow(x, y, z, id))
   }
@@ -960,6 +965,7 @@ export default class GameWorld {
     }
     if (!this.session) return
     this.syncLocalPlayer()
+    this.playerEdits++
     this.session.breakBlock(this.localPlayer, x, y, z, this.inventory)
   }
 
@@ -979,6 +985,7 @@ export default class GameWorld {
     }
     if (!this.session) return
     this.syncLocalPlayer()
+    this.playerEdits++
     this.session.placeBlock(this.localPlayer, x, y, z, id, this.inventory)
   }
 
@@ -1141,6 +1148,47 @@ export default class GameWorld {
       this.session.furnace(this.localPlayer, key, op, slot, this.inventory, invIndex)
     }
     return Promise.resolve()
+  }
+
+  /**
+   * The Trade button (ui/trade/prompt.ts): the nearest trader the player could trade with now: the
+   * peddler (One Block's Skyfarer) or a townsperson with work, within TRADE_REACH blocks and about their
+   * level (the server takes 5 from the eyes); null: none
+   */
+  nearestTrader(): string | null {
+    const cam = this.camera.position
+    let best: string | null = null
+    let bestD = TRADE_REACH * TRADE_REACH
+    const near = (type: number, v: number, x: number, y: number, z: number) => {
+      if (type !== 26 && !(type === 19 && v & 15)) return Infinity
+      if (Math.abs(y + 1 - cam.y) > 2.5) return Infinity
+      return (x - cam.x) * (x - cam.x) + (z - cam.z) * (z - cam.z)
+    }
+    const room = this.network.room
+    if (this.online)
+      room?.state.mobs?.forEach((m: { type: number; v?: number; x: number; y: number; z: number }, id: string) => {
+        const d = near(m.type, m.v ?? 0, m.x, m.y, m.z)
+        if (d < bestD) {
+          bestD = d
+          best = id
+        }
+      })
+    else
+      this.session?.sim.mobs.forEach(m => {
+        if (m.type !== 26 && m.type !== 19) return
+        const d = near(m.type, mobVariant(m), m.x, m.y, m.z)
+        if (d < bestD) {
+          bestD = d
+          best = String(m.id)
+        }
+      })
+    return best
+  }
+
+  /** the Trade button pressed: trade with this one, as a right-click on them does */
+  tradeWith(id: string) {
+    const s = this.mobSnapshot(id)
+    return !!s && this.useMob(id, s.type, s.flags ?? 0, s.v ?? 0)
   }
 
   /** every mob around (single player: the local simulation; multiplayer: the server's), for the minimap */

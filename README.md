@@ -204,6 +204,23 @@ id the client connects to `ws://<page host>:2567` (the local server above).
   `.minebuild.json` file and **Import** adds one back as a new world (to keep worlds safe, or
   to move them to another device). The single save of earlier versions is imported once as
   "My World". Saves from before the world engine rewrite cannot be loaded.
+- **Account saves** (`client/src/saves/cloud.ts` and `cloud.worker.ts`, server `server/src/api/saves.ts`):
+  signed in, the account keeps every single player world too, so a new laptop, a phone or a browser
+  whose data was cleared shows the same worlds. Each device plays its own copy (it works offline);
+  the account's copy follows: a saved world goes up at most every 5 minutes while it is played, at
+  once when the player leaves it, and within a minute of the tab being hidden. My World lists the
+  account's worlds this device does not have ("In your account": Play gets it first, the entering
+  screen says "Getting it from your account") and marks the ones in step ("Saved to your account");
+  a world played on another device since is got again before it is played. Two devices that both
+  played a world apart (one offline): nothing is lost, the second play becomes "Name (2)" and the
+  player is told. Rename and delete are the account's too (every device; offline: once it is back),
+  and a sync never deletes or renames the world being played. Packing, gzip and the network run in a
+  worker (pieces of 512 KB for big worlds), never on a frame; saves and the account side's writes
+  to the device go one at a time (`UI.serial`), and a save keeps what the account side wrote to the
+  world's entry (its copy's time, a new id or name). The account keeps 50 worlds of 12 MB (gzipped)
+  at most; a world too big for it stays on the device (the player is told; Backup still works).
+  Guests keep their worlds on the device only (the list says "sign in to keep them in your account
+  too"); a guest world played signed in becomes the account's, and goes up.
 
 ## Content (data-driven)
 
@@ -463,7 +480,7 @@ Cost: one extra render pass with 2 draw calls and a few hundred triangles.
 - **Breeding**: feed two animals their food (wheat for cows and sheep, carrots / potatoes / beetroot for
   pigs, seeds for chickens, apples or blueberries for deer, meat for tamed wolves): hearts, they meet,
   a baby comes along that grows up in 10 minutes (feed it to grow faster). Animals follow a player
-  holding their food.
+  holding their food. Where no more animals may be kept, an adult does not eat (the food stays yours).
 - **Wolves**: hitting one turns its pack on you. Bones tame one (a third of the time): it sits, then
   follows you (it catches up when you are far), fights what you fight and what attacks you; right-click
   to sit / stand; feed it meat to heal. You cannot hurt your own wolf.
@@ -610,7 +627,8 @@ Cost: one extra render pass with 2 draw calls and a few hundred triangles.
   - They come from potions (drunk, or splashed within 4 blocks), foods (a gilded apple gives
     absorption and regeneration; rotten flesh hunger; spider eyes poison), creatures and smoulder
     blocks (burning). Milk clears them all; milk a cow with a bucket.
-  - Active effects show under the minimap with their time left, and burning flames the screen.
+  - Active effects show under the minimap with their time left (top left in One Block), and burning
+    flames the screen.
   - They live in the inventory, so they are saved and the server decides them in multiplayer. The
     browser runs the ones that touch the player's own body and health.
 - **Performance.** A Cinderlands chunk generates in about 1.3 ms. Caverns show more faces than open
@@ -847,9 +865,9 @@ recipes, 26 enchantments, 27 status effects, 33 kinds of creature (2 bosses).
 
 ## One Block mode
 
-**Not released yet** (held back as *Soon*, 2026-12-07): the title's card says *Soon* and nothing in
-the menus opens it (`ONEBLOCK_OPEN` in `client/src/features.ts`; a dev build opened with `?oneblock`
-shows it). Set it to `true` to release the mode.
+**Released** on 2026-12-08 (held back as *Soon* from 2026-12-07): the title's gold card says *New!*
+(`ONEBLOCK_OPEN` in `client/src/features.ts`; set it back to the dev-only `?oneblock` check there
+to hold the mode back again).
 
 The third game mode on the title (the gold card). You start on a single block on a small wooden
 platform in an empty void. Break it, and a new block comes in its place, every time. You build your
@@ -870,6 +888,8 @@ island out of what comes.
   - A new island starts with a 5 x 5 oak plank platform a level under the block, the block on its
     middle plank (`PLATFORM_RADIUS`; only where nothing is): room to stand beside the block, and the
     reward chests land on it. Islands made before it keep what they have.
+  - Its player starts with a wooden pickaxe in hand (`OneBlock.STARTER_TOOL`), given once, when the
+    island is made (a guest's island carried to their account brings no second one).
 - **Phases** (`server/src/sim/content/data/oneblock.ts`). By blocks broken, in order:
   - The Lone Block (a sure opening: logs, dirt, grass, leaves, cobblestone, then the first chest);
   - Green Meadows, Underground, Frozen Peaks, Sunken Shores, Blossom Wilds, Murky Marsh;
@@ -944,6 +964,13 @@ island out of what comes.
   two from the newest (dirt for ice, seeds or potatoes; cobblestone for a lava bucket or iron ingots;
   sand for glass; obsidian for diamonds in the Drift). After the first cycle any trade may come. He is
   not saved: a world loaded later waits for his next visit.
+  - In the game he is the **Trader**: "Trader" in gold over his head (`MobRenderer.tagTraders`: the
+    `NameTags` instanced quads, one draw call, for every peddler in view) and on his trade screen.
+  - **Trade button** (`client/src/ui/trade/prompt.ts`). While a trader (him, a peddler or a townsperson
+    with work) is within 4 blocks and about level (`GameWorld.nearestTrader`, looked for 5 times a
+    second), touch screens show a gold **Trade** pill over the action buttons (beside Use when held
+    sideways, under the panel) and a mouse gets a hint under the crosshair with the key (R; Key Binds >
+    Trade). A tap, a click or the key trades with the nearest one, as a right-click on him does.
 - **The Wyrm.** After the Drift, the Void Wyrm circles the island ("The Wyrm Wakes").
   - If nobody is near, it flies off and comes back with the next block broken.
   - When it falls you get a reward chest beside the block (placed the same way) and plenty of
@@ -958,7 +985,11 @@ island out of what comes.
   - **Repair** on the panel puts a missing block back at once.
 - **The void.** Below y = -12 you come back onto your island, 2 hearts down. This counts as a
   **Recovery** on the panel. Items that fall below y = -20 are gone.
-- **The panel** (`client/src/ui/oneblock`, top left; folded on phones until tapped) shows:
+- **No map.** The void has nothing to map, so One Block has no minimap, no world map (<kbd>M</kbd> and
+  <kbd>N</kbd> say so) and no map button on phones (`body.oneblock`). Effects show top left instead.
+- **The panel** (`client/src/ui/oneblock`) sits top right, in the minimap's corner; on a phone under the
+  chat / inventory / menu buttons, or held sideways in the corner with those buttons to its left, and
+  never down over Use / Attack. Folded on phones until tapped. It shows:
   - the phase and its progress bar;
   - total breaks, players online, the next phase;
   - the last block that came, and recoveries;
@@ -981,11 +1012,39 @@ island out of what comes.
   (bring the Wyrm down and start again).
 - **Saving.** Single player saves the island in `WorldSave.oneblock`. Multiplayer saves the islands in
   `WorldRecord.oneblock` (both stores).
-- **Making worlds.**
-  - Single Player: My World's Create screen has a One Block button.
-  - Multiplayer: Create, Quick Play, Quick Join and the lists use the world's mode (`'oneblock'`;
-    room state `mode` 2).
-  - Private Server: a reserved One Block server is made as a void world.
+- **Online only** (the user, 2026-12-08). In One Block mode the title shows Quick Join alone (Multiplayer,
+  Single Player and Private Server are hidden), and My World has no One Block (`ONEBLOCK_SP` in
+  `client/src/features.ts`; the single player code stays for the tests: `ui.chooseMode('oneblock')`, then
+  `ui.createWorld`).
+  - Quick Join (`POST /api/quickplay/oneblock`) goes first to the world with the player's island: the
+    account's One Block world played last (the token is optional), else this browser guest's (its guest
+    secret rides in the body, never in an address; the server looks up `guest_<hash>`), else `home`, the
+    One Block world this browser remembers (`localStorage['minebuild.oneblockHome']`: a browser killed
+    outright can lose its last few seconds of localStorage, so it is only the last resort). An island
+    there makes the player a member (a reserved seat, and in even when the world has been quiet).
+    Otherwise the busiest One Block world with a free seat, else a new one ("One Block Skies").
+  - Nobody fights: no PvP in One Block (`GameSession.pvpOpen`; pets do not bite players either). Only an
+    island's own team builds, breaks, opens or uses anything on its ground (`isleLets`), and only they
+    milk, shear, feed, tame or ride its animals (`useMob`); visitors look.
+- **The safe edge** (the user, 2026-12-08). Over a drop of 3 blocks or more, an open cell right beside a
+  block's open top holds the player up as if a block were there: a ring one block wide round every floor,
+  so a step past the edge never drops anyone into the void (`client/src/control/physics.ts` `ghostCell`,
+  `moveBody(..., ghost)`; on foot only, never for creatures). It is only ever a floor met from above
+  (never a wall or a ceiling), and never two blocks out, so no height is reachable that was not before.
+  Faint glass tiles show it round the feet while the player is on it or beside it
+  (`client/src/ghostEdge.ts`: one instanced mesh, at most 25 tiles; LOW: no shimmer).
+- **Animals from the block** (`GameSession.isleCreature`). One for each 4 places to stand within 8 of
+  the block (`ISLE_ROOM_PER`, `ISLE_ROOM_RADIUS`), 12 at most (`ISLE_ANIMALS`): the first 5 x 5 platform
+  holds 6, a bigger island more. A farm animal new to the island brings its mate (a pair to breed). They
+  come on a free spot (`isleSpotPick`: not in another creature, not on the block or on leaves, about the
+  block's level), and nobody walks up onto the block (`MobSim.noStand`), so it is always free to break.
+  The panel names what came ("A pair of cows came with the block! Feed them wheat for young"); an animal
+  with no room is told of now and then ('crowded', at most every 3 minutes).
+  - Kept animals (the block's, their young, pets) count per island, 16 at most (`ISLE_KEEP`;
+    `MobSim.keepRoomAt` -> `GameSession.isleKeepRoom`), not against the world's 64 (`keptAnimals`): a
+    sky of islands filled that, and then no island's animals could have young. Feeding or taming on a
+    full island keeps the food, and the panel says so ('full', at most every 30 s).
+  - The world's mode is `'oneblock'` (room state `mode` 2).
 
 ## Every screen: touch controls, held items, other players
 
@@ -1098,7 +1157,7 @@ applies at once; Done (or Esc) goes back a page. Kept on the device (`mc-options
   Saved options from before version 2 (`mc-options-v`) that still had Low at the old default 5 move
   to 4 once; Low can still be raised to 5.
 - **Key Binds** (`client/src/keybinds.ts`, kept as `mc-keys`). Movement (forward, back, strafe,
-  jump, sneak (C), sprint (Shift, held: letting go walks again)), inventory, world map, waypoint, minimap, full screen and the nine hotbar
+  jump, sneak (C), sprint (Shift, held: letting go walks again)), inventory, world map, waypoint, minimap, full screen, trade (R) and the nine hotbar
   slots. Click a bind and press a key; Esc keeps the old one. Keys are physical keys (`code`), so they
   stay put on any keyboard layout, and left / right Shift, Ctrl and Alt count as one. A key used
   twice shows red (both happen). The arrow keys also move unless bound to something. Esc, F3 and the
@@ -1460,7 +1519,8 @@ Four things that give a reason to come back, all original content, single player
   chosen mode with a free public seat and no queue, and joins it (a new world when every one is
   full, as Quick Play does). The button itself says what is happening ("Finding a world...",
   "Joining Oak Town...", then "World Full" or "Server Offline" for a moment on a failure); nothing
-  else opens. Without internet it opens My World instead. `UI.quickJoinFromTitle`.
+  else opens. Without internet it opens My World instead (One Block, online only, says "No internet").
+  `UI.quickJoinFromTitle`.
 - **Multiplayer menu.** **Multiplayer** (the plain button under Quick Join) opens it, always on the
   **Browse Worlds** tab (the first one):
   - **Continue**: the world you played last, with its online count (`?world=W02` picks one in

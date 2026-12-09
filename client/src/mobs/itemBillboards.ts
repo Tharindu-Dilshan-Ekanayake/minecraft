@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { uploadFirst } from '../utils'
 import { quality } from '../bloxity/quality'
 
 /**
@@ -168,11 +169,10 @@ export default class ItemBillboards {
     this.orbs.count = this.nOrbs
     this.items.visible = this.nItems > 0
     this.orbs.visible = this.nOrbs > 0
-    if (this.nItems) {
-      this.items.instanceMatrix.needsUpdate = true
-      this.itemCells.needsUpdate = true
-    }
-    if (this.nOrbs) this.orbs.instanceMatrix.needsUpdate = true
+    // (only those drawn go to the GPU: see uploadFirst)
+    uploadFirst(this.items.instanceMatrix, this.nItems)
+    uploadFirst(this.itemCells, this.nItems)
+    uploadFirst(this.orbs.instanceMatrix, this.nOrbs)
   }
 
   /** draw calls in use */

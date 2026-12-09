@@ -25,7 +25,7 @@ export type Feat = {
 export const FEATS: Feat[] = [
   { id: 'first_log', name: 'Timber', text: 'Take your first log', icon: 'oak_log' },
   { id: 'bench', name: 'Workshop', text: 'Make a crafting table', icon: 'crafting_table' },
-  { id: 'pickaxe', name: 'Digging In', text: 'Make a pickaxe', icon: 'wooden_pickaxe' },
+  { id: 'pickaxe', name: 'Digging In', text: 'Get your first pickaxe', icon: 'wooden_pickaxe' },
   { id: 'furnace', name: 'Hot Stuff', text: 'Build a furnace', icon: 'furnace' },
   { id: 'torch', name: 'Let There Be Light', text: 'Make a torch', icon: 'torch' },
   { id: 'bread', name: 'Baker', text: 'Bake bread', icon: 'bread' },

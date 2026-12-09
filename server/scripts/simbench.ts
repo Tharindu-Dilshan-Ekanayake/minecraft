@@ -137,16 +137,17 @@ const put = (s: GameSession, x: number, y: number, z: number, id: number) => (s 
   measure('200 torch clocks', s, [p], 20)
 }
 
-// 7. One Block: 25 players, each on their own island (a 7 x 7 platform), each breaking their block about
-// 3 times a second (the server's break messages, timed too); every island reaches Underground in the run
-// (25 waves at once), at night
+// 7. One Block: 25 players, each on their own lived-in island (a 7 x 7 platform, its 12 animals kept),
+// each breaking their block about 3 times a second (the server's break messages, timed too); every
+// island reaches Underground in the run (25 waves at once), at night
 {
   const { w, s } = world(0.42, GEN_VOID)
   const invs = new Map<string, Inventory>()
   const ps: SimPlayer[] = []
   for (let i = 0; i < 25; i++) {
-    const isle = s.ensureIsland(`k${i}`)!
+    const { isle } = s.ensureIsland(`k${i}`)!
     for (let dx = -3; dx <= 3; dx++) for (let dz = -3; dz <= 3; dz++) if (dx || dz) put(s, isle.x + dx, isle.y, isle.z + dz, B.stone)
+    for (let k = 0; k < 12; k++) s.sim.spawnMob([3, 4, 5, 6][k % 4] as never, isle.x - 2.5 + (k % 4) * 1.6, isle.y + 1, isle.z - 2.5 + Math.floor(k / 4) * 2.4).keep = true
     isle.stage = 1
     isle.inStage = 112
     ps.push({ id: `p${i}`, key: `k${i}`, x: isle.x + 0.5, y: isle.y + 2.62, z: isle.z + 0.5, dead: false })

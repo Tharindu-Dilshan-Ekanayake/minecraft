@@ -14,6 +14,7 @@ import WaypointLabels from './waypoints'
 import MapTiles from '../map/tiles'
 import Waypoints from '../waypoints'
 import WorldsScreen from './worlds'
+import CloudSaves, { type ListedWorld } from '../saves/cloud'
 import Saves, {
   backupBlob,
   backupFileName,
@@ -35,8 +36,10 @@ import { AnvilScreen, EnchantScreen, GrindstoneScreen, SmithingScreen } from './
 import AlembicScreen from './alembic'
 import { containerSize } from '../../../server/src/sim/blocks.ts'
 import { BLOCK_DEFS } from '../../../server/src/sim/blocks.ts'
+import { zoneCenter } from '../../../server/src/sim/oneblock.ts'
 import { getItem } from '../items'
 import TradeScreen from './trade'
+import TradePrompt from './trade/prompt'
 import type { RaidInfo } from '../../../server/src/sim/mobs.ts'
 import { isAlembic } from '../../../server/src/sim/brewing.ts'
 import { shownEffects } from '../../../server/src/sim/effects.ts'
@@ -48,20 +51,20 @@ import SignEditor from './sign'
 import ChatBox from './chat'
 import { fitLayout, fitLayoutNow, setGuiScale } from './layout'
 import OptionsScreen from './options'
-import { actionsOfEvent } from '../keybinds'
+import { actionsOfEvent, keyName, keybinds } from '../keybinds'
 import { DIST_KEY, options, type ChangeSource, type OptionKey, type Options } from './options/store'
 import { terrainUniforms } from '../voxel/material'
 import { isMobile, onTouchMode } from '../utils'
 import * as THREE from 'three'
 import Network, { CLOSE_AFK, CLOSE_REPLACED, WorldBusyError, isBadInvite, isWorldFull, isWorldInactive, isWorldMissing, isWorldPrivate, type WorldTarget } from '../network'
-import { ApiError, quickPlay } from '../network/api'
+import { ApiError, quickPlay, quickPlayOneBlock, type QuickPick } from '../network/api'
 import MultiplayerScreen from './multiplayer'
 import PrivateServerScreen from './privateserver'
 import QueueManager from './queue'
 import VoxelTerrain from '../voxel'
 import GameWorld from '../world'
 import { boxity, type SettingKey } from '../bloxity'
-import { ONEBLOCK_OPEN } from '../features'
+import { ONEBLOCK_OPEN, ONEBLOCK_SP } from '../features'
 import type { Difficulty } from '../../../server/src/sim/difficulty.ts'
 import { DEFAULT_GRAPHICS, presetOf, quality, qualityFromSetting } from '../bloxity/quality'
 import { GEN_LATEST, GEN_VOID, findWorldSpawn } from '../../../server/src/sim/worldgen.ts'
@@ -72,6 +75,33 @@ type Spawn = { x: number; y: number; z: number }
 
 /** send the waypoint list to the server at most this often (ms) */
 const WAYPOINT_SYNC_MS = 500
+/**
+ * single player: progress (items, blocks) is saved this long after (a quick write without a new picture).
+ * A big world's save costs the frame more (measured: 5 ms at 50k changed blocks, 23 ms at 500k on a
+ * desktop): it waits 1 s for each ms a save took, up to PROGRESS_SAVE_MAX_MS (about 1 ms a second at most)
+ */
+const PROGRESS_SAVE_MS = 8000
+const PROGRESS_SAVE_MAX_MS = 30_000
+/** One Block: the world this browser's island is in (Quick Join goes back there; the server checks it) */
+const OB_HOME_KEY = 'minebuild.oneblockHome'
+const oneBlockHome = () => {
+  try {
+    return localStorage.getItem(OB_HOME_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
+const setOneBlockHome = (worldId: string) => {
+  try {
+    localStorage.setItem(OB_HOME_KEY, worldId)
+  } catch {
+    // private mode: the account (signed in) still finds it
+  }
+}
+/** a new shared One Block world's name (Quick Join makes one when every other is full) */
+const ONE_BLOCK_WORLD = 'One Block Skies'
+/** this browser has been told how One Block islands work (once) */
+const OB_TOLD_KEY = 'minebuild.oneblockTold'
 /** this device's player has flown in creative (then the "how to fly" hint is not shown again) */
 const FLOWN_KEY = 'minebuild-flown'
 const hasFlown = () => {
@@ -136,6 +166,8 @@ export default class UI {
     }
     // content phase 10: trading with townsfolk; a raid's bar at the top of the screen
     this.tradeScreen = new TradeScreen(control.inventory, world, name => control.audio.playEffect(name))
+    // a trader near: the Trade button (phones) / the Trade key's hint (R)
+    this.tradePrompt = new TradePrompt(world)
     this.raidEl.className = 'raid-bar hidden'
     this.raidEl.innerHTML = '<div class="raid-title"></div><div class="raid-track"><div></div></div>'
     document.body.appendChild(this.raidEl)
@@ -166,10 +198,25 @@ export default class UI {
       control.audio.playEffect('blink')
     }
     network.onIsleNote = text => this.toast(text, 3000)
+    // visiting another island: a look-only flight, unseen by its players
+    control.onGhost = on => {
+      if (on) this.toast(isMobile ? 'Visiting: look only, nobody sees you. Jump goes up, Sneak down. Home brings you back' : 'Visiting: look only, nobody sees you. Space goes up, Shift down, H brings you home', 5000)
+    }
     network.onIsleInvite = (from, name) => this.oneBlock.invite(from, name)
     network.onIsleList = list => this.oneBlock.showList(list)
     world.onIsland = (view, news) => {
       this.oneBlock.show(view, news)
+      // One Block: the void has nothing to map: no minimap, map button or world map; the island's panel
+      // takes the minimap's corner (style.css body.oneblock)
+      document.body.classList.toggle('oneblock', !!view)
+      this.minimap.setBarred(!!view)
+      // visiting: on another island's ground (not this one's) the player is a ghost (control.checkGhost)
+      control.ghostProbe = view
+        ? (x, z) => {
+            const c = zoneCenter(x, z, this.zoneOut)
+            return c && (c[0] !== view.x || c[1] !== view.z) ? c : null
+          }
+        : null
       control.onVoid = view
         ? () => {
             world.isleRecovered()
@@ -238,8 +285,18 @@ export default class UI {
     this.minimap = new Minimap(this.mapTiles, control, world, network, this.waypoints)
     this.worldMap = new WorldMap(this.mapTiles, control, network, this.waypoints)
     this.labels = new WaypointLabels(control.camera, this.waypoints)
-    // single player worlds saved on this device
+    // single player worlds saved on this device...
     this.saves = new Saves()
+    // ...and kept in the player's account too (signed in): the same worlds on every device (a new laptop)
+    this.cloud = new CloudSaves(this.saves, fn => this.serial(fn))
+    this.cloud.inPlay = () => this.current?.id ?? null
+    this.cloud.onCopy = (oldId, copy) => {
+      // the world being played was played on another device too: the play here goes on as the copy
+      this.movedIds.set(oldId, copy.id)
+      if (this.current?.id === oldId) Object.assign(this.current, { id: copy.id, name: copy.name, cloudAt: undefined, syncedPlay: undefined })
+    }
+    this.cloud.onNote = text => (this.worldsScreen.isOpen ? this.worldsScreen.note(text, 9000) : this.toast(text, 9000))
+    this.cloud.onChange = () => void this.worldsScreen.refresh(true)
     // single player worlds are personal: per Bloxity account, guests have their own
     this.worldsScreen = new WorldsScreen(
       this.saves,
@@ -250,12 +307,18 @@ export default class UI {
       },
       () => this.gameMode
     )
+    this.worldsScreen.cloud = this.cloud
     this.worldsScreen.onPlay = meta => {
       // the title follows the world's mode (the menus after it list that mode's worlds)
       this.chooseMode(modeOf(meta))
       void this.loadWorld(meta).then(ok => {
         if (ok) !isMobile && control.control.lock()
-        else this.openWorlds()
+        else {
+          this.openWorlds()
+          // why it did not open (an account world with no internet)
+          if (this.loadNote) this.worldsScreen.note(this.loadNote, 8000)
+        }
+        this.loadNote = ''
       })
     }
     this.worldsScreen.onCreate = (name, seed, mode, difficulty) => {
@@ -572,6 +635,9 @@ export default class UI {
       // signed in / out on the title screen: the world lists show that account's worlds
       void this.worldsScreen.refresh()
       void this.mpScreen.refresh()
+      // signed in: this device's worlds and the account's side by side (worlds made on other devices show
+      // in My World, worlds played here go up)
+      if (user) void this.cloud.sync().then(() => this.worldsScreen.refresh(true))
     })
     // no Boxity at all (no SDK): no user event ever comes; the tag shows the guest name now
     this.renderPlayer(boxity.getUser())
@@ -763,8 +829,12 @@ export default class UI {
         const b = control.body
         this.waypoints.add('', b.x, b.y, b.z)
       }
-      if (acts.includes('minimap') && this.playing) options.set({ minimap: !options.get().minimap })
+      if (acts.includes('minimap') && this.playing) {
+        if (this.world.island) this.noIsleMap()
+        else options.set({ minimap: !options.get().minimap })
+      }
       if (acts.includes('isleHome') && inWorld && this.world.island && !this.anyScreenOpen()) this.isleHome()
+      if (acts.includes('trade') && inWorld && !this.anyScreenOpen()) this.tradePrompt.press()
       // One Block's pages: J the phases, K the islands (the same key closes them)
       for (const [act, kind] of [['islePhases', 'phases'], ['isleIslands', 'islands']] as const) {
         if (!acts.includes(act) || !this.world.island || !this.playing) continue
@@ -788,12 +858,29 @@ export default class UI {
 
     document.addEventListener('contextmenu', e => e.preventDefault())
 
-    // single player autosave (Java saves every few minutes; the browser can close any time)
+    // single player saves (the browser can close any time): a few seconds after progress (an item picked
+    // up or used, a block broken or placed), so closing at once still keeps it; and once a minute with a
+    // fresh picture for the world list
+    let editsSeen = 0
+    control.inventory.onChange(() => {
+      if (!this.progressAt) this.progressAt = Date.now()
+    })
     setInterval(() => {
-      if (this.playing && !network.connected && this.world.session) void this.saveGame()
-    }, 60_000)
+      if (!this.playing || network.connected || !this.world.session) return
+      const now = Date.now()
+      if (this.world.playerEdits !== editsSeen) {
+        editsSeen = this.world.playerEdits
+        if (!this.progressAt) this.progressAt = now
+      }
+      if (now - this.pictureAt >= 60_000) void this.saveGame()
+      else if (this.progressAt && now - this.savedAt >= Math.min(PROGRESS_SAVE_MAX_MS, Math.max(PROGRESS_SAVE_MS, this.saveCost * 1000))) void this.saveGame(false)
+    }, 2000)
+    // hidden or closing: at once, no picture (the write starts before the page may go); and up to the
+    // account soon after (a phone may never come back to this page), at most once a minute
     const saveNow = () => {
-      if (this.playing && !network.connected && this.world.session) void this.saveGame()
+      if (!this.playing || network.connected || !this.world.session) return
+      void this.saveGame(false)
+      void this.saving.then(() => this.cloud.flush(60_000))
     }
     window.addEventListener('pagehide', saveNow)
     document.addEventListener('visibilitychange', () => {
@@ -832,6 +919,7 @@ export default class UI {
   smithingScreen: SmithingScreen
   bossEl = document.createElement('div')
   tradeScreen: TradeScreen
+  private tradePrompt: TradePrompt
   raidEl = document.createElement('div')
   private raidTitle = ''
 
@@ -879,6 +967,12 @@ export default class UI {
   private toastTimer: ReturnType<typeof setTimeout> | null = null
   private sleepEl = document.createElement('div')
   saves: Saves
+  /** the account's side of the single player worlds (signed in) */
+  cloud: CloudSaves
+  /** worlds that became a copy of their own (played on another device too): old id -> the copy's */
+  private movedIds = new Map<string, string>()
+  /** why the last world chosen did not open (My World says it) */
+  private loadNote = ''
   worldsScreen: WorldsScreen
   mpScreen: MultiplayerScreen
   privateScreen: PrivateServerScreen
@@ -896,6 +990,12 @@ export default class UI {
   warmShaders: (() => void) | null = null
   /** seconds played since the last save */
   private unsavedPlay = 0
+  /** single player: when progress not saved yet began (0: none), the last save, the last with a picture */
+  private progressAt = 0
+  private savedAt = 0
+  private pictureAt = 0
+  /** what gathering the world for the last save cost this thread (ms) */
+  private saveCost = 0
   private lastUpdate = performance.now()
   private saving: Promise<boolean> = Promise.resolve(true)
   /** Save and Exit is waiting for its save */
@@ -940,7 +1040,10 @@ export default class UI {
     this.menu?.classList.toggle('pick-mode', step === 'mode')
   }
 
-  /** a mode card on the title: its play buttons (Multiplayer, Single Player, Private Server of that mode) */
+  /**
+   * a mode card on the title: its play buttons (Quick Join, Multiplayer, Single Player, Private Server of
+   * that mode; One Block is online only: Quick Join alone, back to the player's island)
+   */
   chooseMode(mode: GameMode) {
     this.gameMode = mode
     this.menu?.classList.toggle('creative-mode', mode === 'creative')
@@ -952,7 +1055,23 @@ export default class UI {
     if (icon && url) icon.style.backgroundImage = `url(${url})`
     this.modeBack.classList.toggle('creative', mode === 'creative')
     this.modeBack.classList.toggle('oneblock', mode === 'oneblock')
+    const sub = this.quickJoinBtn?.querySelector('.quick-sub')
+    if (sub) sub.textContent = mode === 'oneblock' ? 'Your own island in a shared sky' : 'Jump into the busiest world'
+    this.quickJoinBtn?.setAttribute('title', mode === 'oneblock' ? 'Play One Block online: your own island, other players all round' : 'Jump into the busiest world of this mode')
     this.setMenuStep('play')
+  }
+
+  /** One Block online, the first time on this browser: whose island is whose, and no fighting */
+  private oneBlockHint() {
+    try {
+      if (localStorage.getItem(OB_TOLD_KEY)) return
+      localStorage.setItem(OB_TOLD_KEY, '1')
+    } catch {
+      return
+    }
+    setTimeout(() => {
+      if (this.playing) this.toast('Your own island! Others may visit and look round, but only your team builds here, and nobody fights in One Block. Islands: K', 7000)
+    }, 2500)
   }
 
   /** a Peaceful world says so as it starts (the difficulty never changes, so once per entry) */
@@ -962,6 +1081,8 @@ export default class UI {
 
   /** One Block: the island's panel */
   oneBlock: OneBlockPanel
+  /** (the ghost probe runs every frame: one pair filled, none made) */
+  private zoneOut: [number, number] = [0, 0]
 
   /** One Block: back onto the island (the panel's Home, H) */
   isleHome() {
@@ -1125,6 +1246,11 @@ export default class UI {
       this.world.setPeaceful(snap.difficulty === 'peaceful' && snap.mode === 'survival')
       this.peacefulHint()
       this.world.isleUpdate(snap.mode === 'oneblock' ? w?.isle ?? null : null, null)
+      if (snap.mode === 'oneblock') {
+        // this browser's island is in this world: Quick Join comes back here
+        if (this.network.worldId && !target.visit) setOneBlockHome(this.network.worldId)
+        this.oneBlockHint()
+      }
       this.dueFlyHint()
       if (w && !w.persistent) console.log('[multiplayer] playing as a guest: progress on this server is not saved')
       // the creator is sent the address; whoever came in with it (a guest host too) has it already
@@ -1189,9 +1315,11 @@ export default class UI {
    */
   async quickPlay(): Promise<'joined' | 'full' | 'failed'> {
     for (let attempt = 0; attempt < 3; attempt++) {
-      let pick: Awaited<ReturnType<typeof quickPlay>>
+      let pick: QuickPick
+      const exclude = this.queue.active ? [this.queue.worldId] : []
       try {
-        pick = await quickPlay(this.queue.active ? [this.queue.worldId] : [], this.gameMode)
+        // One Block: back to the island (the account's, this browser's guest's, the world remembered here)
+        pick = this.gameMode === 'oneblock' ? await quickPlayOneBlock(exclude, oneBlockHome(), await boxity.guestKey()) : await quickPlay(exclude, this.gameMode)
       } catch (e) {
         this.quickStatus(e instanceof ApiError && e.kind === 'offline' ? 'Could not reach the server' : 'Quick Play is not available right now', true)
         return 'failed'
@@ -1199,9 +1327,20 @@ export default class UI {
       const user = boxity.getUser()
       const target: WorldTarget = pick.worldId
         ? { worldId: pick.worldId }
-        : { create: true, mode: this.gameMode, publicName: user ? `${user.displayName || user.username}'s World`.slice(0, 32) : 'New World' }
-      this.quickStatus(pick.worldId ? `Joining ${pick.publicName || pick.worldId}...` : 'Every world is full: making a new one...')
+        : {
+            create: true,
+            mode: this.gameMode,
+            publicName: this.gameMode === 'oneblock' ? ONE_BLOCK_WORLD : user ? `${user.displayName || user.username}'s World`.slice(0, 32) : 'New World'
+          }
+      this.quickStatus(
+        pick.home ? 'Back to your island...' : pick.worldId ? `Joining ${pick.publicName || pick.worldId}...` : this.gameMode === 'oneblock' ? 'Opening a new sky...' : 'Every world is full: making a new one...'
+      )
       const r = await this.joinWorld(target, { quick: true, label: pick.publicName || pick.worldId || '' })
+      // One Block: the island is in that world, never in another (every seat taken there: rare)
+      if (r === 'full' && pick.home) {
+        this.quickStatus('Your sky is full: try again soon', true)
+        return 'failed'
+      }
       if (r !== 'full') return r
     }
     this.quickStatus('Every world filled up just now. Try again in a moment.', true)
@@ -1226,12 +1365,17 @@ export default class UI {
 
   /**
    * The title's Quick Join: the busiest world of the chosen mode with a free seat, with one tap (no
-   * list). Without internet My World opens instead (its note says so). The button says what is
-   * happening; a failure stays on it for a moment, then it is itself again.
+   * list). Without internet My World opens instead (its note says so; One Block, online only, says "No
+   * internet"). The button says what is happening; a failure stays on it for a moment, then it is itself again.
    */
   async quickJoinFromTitle() {
     if (this.playing || this.joining || this.quickFromTitle) return
     if (!navigator.onLine) {
+      if (this.gameMode === 'oneblock') {
+        this.quickSay('No internet', true)
+        setTimeout(() => this.quickSay('Quick Join'), 1800)
+        return
+      }
       this.openWorlds()
       return
     }
@@ -1354,6 +1498,8 @@ export default class UI {
   /** the My World screen (Single Player: the worlds on this device) */
   openWorlds() {
     if (this.playing) return
+    // One Block has no single player (it is played online: Quick Join), so My World lists another mode
+    if (!ONEBLOCK_SP && this.gameMode === 'oneblock') this.chooseMode('survival')
     void this.worldsScreen.open()
     boxity.screen('panel')
   }
@@ -1398,6 +1544,17 @@ export default class UI {
   async loadWorld(meta: WorldMeta) {
     // the entering screen at the tap, while the save is read; on screen before the world is started
     this.enterScreen.show(meta.name)
+    // in the account only, or played on another device since: this device gets the account's copy first
+    const remote = !!(meta as ListedWorld).remote
+    if (remote || this.cloud.behind(meta)) {
+      this.enterScreen.step('Getting it from your account')
+      if (await this.cloud.pull(meta.id)) meta = (await this.saves.entry(meta.id)) ?? meta
+      else if (remote) {
+        this.loadNote = navigator.onLine ? `'${meta.name}' could not be got from your account: try again soon` : `'${meta.name}' is in your account: connect to the internet to get it`
+        this.enterScreen.hide()
+        return false
+      } else this.toast(`The newer copy of '${meta.name}' could not be got from your account: this device's copy is played`, 7000)
+    }
     const d = await this.saves.load(meta.id, meta.owner)
     if (!d || typeof d.seed !== 'number') {
       console.warn('[saves] world could not be read:', meta.name)
@@ -1428,18 +1585,28 @@ export default class UI {
     this.world.setCreative(modeOf(meta) === 'creative')
     this.dueFlyHint()
     this.flash(this.loadModal)
+    // just read: nothing to save yet (its picture is taken a minute in, once the land is in view)
+    this.progressAt = 0
+    this.savedAt = this.pictureAt = Date.now()
     return true
   }
 
-  /** save the current single player world; resolves false when it could not be written (the player is told) */
-  saveGame(): Promise<boolean> {
+  /**
+   * save the current single player world; resolves false when it could not be written (the player is
+   * told). picture: a new picture of the view for the world list (false: the last one is kept)
+   */
+  saveGame(picture = true): Promise<boolean> {
     const meta = this.current
     if (!meta || !this.world.session || this.network.connected) return Promise.resolve(false)
+    this.savedAt = Date.now()
+    this.progressAt = 0
+    if (picture) this.pictureAt = this.savedAt
     // a guest world played signed in becomes the account's (made before signing in, or in the moment
     // before the portal said who is playing): it stays in this player's list from now on
     const scope = scopeOf(boxity.getUser()?._id)
     if (meta.owner === GUEST_SCOPE && scope !== GUEST_SCOPE) meta.owner = scope
     const b = this.control.body
+    const gatherFrom = performance.now()
     let save: WorldSave
     try {
       // a consistent copy now; the write itself is asynchronous
@@ -1474,11 +1641,13 @@ export default class UI {
       this.saveFailed()
       return Promise.resolve(false)
     }
-    meta.lastPlayed = Date.now()
+    this.saveCost = performance.now() - gatherFrom
+    // always later than the last save (the account side tells new play by it, whatever the clock does)
+    meta.lastPlayed = Math.max(Date.now(), meta.lastPlayed + 1)
     meta.playTime += this.unsavedPlay
     this.unsavedPlay = 0
     try {
-      const thumb = this.snapshot?.()
+      const thumb = picture ? this.snapshot?.() : null
       if (thumb) meta.thumb = thumb
     } catch {
       /* no picture this time */
@@ -1486,12 +1655,25 @@ export default class UI {
     const snapshot = { ...meta }
     // one write at a time, in order
     this.saving = this.saving
-      .then(() => this.saves.put(snapshot, save))
+      .then(async () => {
+        // what the account side wrote to this world's entry since stays (the copy it matches, its name;
+        // a copy of its own: its id)
+        for (let i = 0, to = this.movedIds.get(snapshot.id); to && i < 8; i++, to = this.movedIds.get(snapshot.id)) snapshot.id = to
+        const was = await this.saves.entry(snapshot.id)
+        if (was) {
+          snapshot.name = was.name
+          snapshot.cloudAt = was.cloudAt
+          snapshot.syncedPlay = was.syncedPlay
+        }
+        return this.saves.put(snapshot, save)
+      })
       .then(ok => {
         if (ok) {
           this.failedSave = null
           // the browser is asked to keep the worlds even when the device runs short of space
           this.saves.keep()
+          // signed in: into the account too, a while later (leaving the world: at once)
+          this.cloud.saved(snapshot)
         } else {
           this.failedSave = { meta: snapshot, save }
           this.saveFailed()
@@ -1499,6 +1681,16 @@ export default class UI {
         return ok
       })
     return this.saving
+  }
+
+  /** fn after the saves under way; the saves after it wait for it (the account side of the worlds: saves/cloud.ts) */
+  private serial<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.saving.then(() => fn())
+    this.saving = run.then(
+      () => true,
+      () => true
+    )
+    return run
   }
 
   /** a save that did not go through: the player is told (at most once a minute), never left to find out later */
@@ -1538,8 +1730,19 @@ export default class UI {
     !isMobile && this.control.control.unlock()
   }
 
+  /** One Block: M / N say why there is no map */
+  private noIsleMap() {
+    const code = isMobile ? '' : keybinds.get('isleHome')
+    const key = code ? keyName(code) : ''
+    this.toast(`No map in the void: Home${key ? ` (${key})` : ''} takes you back to your island`, 2600)
+  }
+
   openWorldMap() {
     if (!this.playing) return
+    if (this.world.island) {
+      this.noIsleMap()
+      return
+    }
     this.worldMap.open()
     boxity.screen('panel')
     !isMobile && this.control.control.unlock()
@@ -1795,6 +1998,8 @@ export default class UI {
     // the title starts again from the game modes
     this.setMenuStep('mode')
     this.play && (this.play.innerHTML = 'Single Player')
+    // a single player world left: what waits goes up to the account now (after its last save)
+    if (this.current) void this.saving.then(() => this.cloud.flush())
     this.current = null
     this.feature?.classList.remove('hidden')
     this.multiplayer?.classList.remove('hidden')
@@ -1840,11 +2045,16 @@ export default class UI {
     const now = performance.now()
     if (this.playing && this.current && !this.menuOpen) this.unsavedPlay += Math.min(1, (now - this.lastUpdate) / 1000)
     this.lastUpdate = now
-    if (!this.playing) return
+    if (!this.playing) {
+      this.tradePrompt.update(false)
+      return
+    }
     this.minimap.update()
     this.worldMap.update()
     const b = this.control.body
-    this.labels.setShown(!this.menuOpen && !this.anyScreenOpen() && !this.hud.deathOpen)
+    const free = !this.menuOpen && !this.anyScreenOpen() && !this.hud.deathOpen
+    this.labels.setShown(free)
     this.labels.update(b.x, b.y, b.z)
+    this.tradePrompt.update(free && !this.control.survival.dead)
   }
 }

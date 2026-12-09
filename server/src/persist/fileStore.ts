@@ -4,10 +4,12 @@
  *   worlds/<id>/r.<rx>.<rz>.bin      edits of 16x16 chunks (packChunkSet format)
  *   worlds/<id>/chests.json          chest contents by "x,y,z"
  *   players/<id>/<key>.json          one player's progress
+ *   saves/<key>/<id>.json            a single player world kept in an account (meta, where its data is)
+ *   saves/<key>/<id>.<upload>.<n>.part  its data, piece by piece
  * Writes are atomic (temp file + rename) and serialised, so a crash never
  * leaves half a file. Meant for one server process; production uses MongoDB.
  */
-import { mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { packChunkSet, readChunkSet } from '../sim/voxel.ts'
@@ -15,6 +17,10 @@ import {
   QUEUE_STALE_MS,
   roomOfOwner,
   worldIdOf,
+  type AccountSave,
+  type AccountSaveBody,
+  type AccountSaveItem,
+  type AccountSaveMeta,
   type ChestRecord,
   type ChunkEdits,
   type PlayerRecord,
@@ -27,6 +33,13 @@ import {
 } from './types.ts'
 import { worldDifficultyOf, worldModeOf } from './types.ts'
 import { cleanDaily, type DailyRecord } from '../sim/daily.ts'
+
+/** saves/<key>/<id>.json */
+type SaveFile = { meta: AccountSaveMeta; updatedAt: number; size: number; gz: boolean; device: string; upload: string; parts: number; deleted?: boolean; renamedAt?: number; dataAt?: number }
+/** when a kept world itself last changed (not its name; a deleted one: when it went) */
+const dataAtOf = (f: SaveFile) => (f.deleted ? f.updatedAt : (f.dataAt ?? f.updatedAt))
+const SAVE_FILE_RE = /^(w[0-9a-z]{6,24})\.json$/
+const saveItemOf = (id: string, f: SaveFile): AccountSaveItem => ({ id, meta: f.meta, updatedAt: f.updatedAt, dataAt: dataAtOf(f), size: f.size, ...(f.deleted ? { deleted: true } : {}) })
 
 /** online: players online, valid while the lease is; leaves: when players last left */
 type WorldFile = WorldRecord & { leaseOwner?: string; leaseUntil?: number; online?: number; leaves?: number[] }
@@ -435,6 +448,109 @@ export class FileStore implements Store {
     return this.serial(async () => {
       const old = (await this.read<Record<string, unknown>>(this.accountPath(key))) ?? {}
       await this.write(this.accountPath(key), { ...old, daily: rec })
+    })
+  }
+
+  /** saves/<key>/: an account's single player worlds */
+  private savesDir(key: string) {
+    return join(this.dir, 'saves', safe(key))
+  }
+
+  private partPath(key: string, id: string, upload: string, n: number) {
+    return join(this.savesDir(key), `${id}.${upload}.${n}.part`)
+  }
+
+  /** the pieces of a world's other uploads (the copy before, any left half done) go */
+  private async dropParts(key: string, id: string, keep: string) {
+    let names: string[] = []
+    try {
+      names = await readdir(this.savesDir(key))
+    } catch {
+      return
+    }
+    for (const name of names) {
+      if (!name.startsWith(`${id}.`) || !name.endsWith('.part') || name.startsWith(`${id}.${keep}.`)) continue
+      await unlink(join(this.savesDir(key), name)).catch(() => undefined)
+    }
+  }
+
+  accountSaves(key: string) {
+    return this.serial(async () => {
+      let names: string[] = []
+      try {
+        names = await readdir(this.savesDir(key))
+      } catch {
+        return []
+      }
+      const out: AccountSaveItem[] = []
+      for (const name of names) {
+        const m = SAVE_FILE_RE.exec(name)
+        const f = m && (await this.read<SaveFile>(join(this.savesDir(key), name)))
+        if (m && f) out.push(saveItemOf(m[1], f))
+      }
+      return out.sort((a, b) => b.meta.lastPlayed - a.meta.lastPlayed)
+    })
+  }
+
+  loadAccountSave(key: string, id: string) {
+    return this.serial(async (): Promise<AccountSave | null> => {
+      const f = await this.read<SaveFile>(join(this.savesDir(key), `${id}.json`))
+      if (!f || f.deleted) return null
+      return { ...saveItemOf(id, f), gz: f.gz, device: f.device, upload: f.upload, parts: f.parts }
+    })
+  }
+
+  putSavePart(key: string, id: string, upload: string, n: number, data: Uint8Array) {
+    return this.serial(() => this.writeRaw(this.partPath(key, id, upload, n), data))
+  }
+
+  loadSavePart(key: string, id: string, upload: string, n: number) {
+    return this.serial(async () => {
+      try {
+        return new Uint8Array(await readFile(this.partPath(key, id, upload, n)))
+      } catch {
+        return null
+      }
+    })
+  }
+
+  putAccountSave(key: string, id: string, base: number, save: { meta: AccountSaveMeta; device: string } & AccountSaveBody, now: number) {
+    return this.serial(async (): Promise<number | 'conflict' | 'missing'> => {
+      const path = join(this.savesDir(key), `${id}.json`)
+      const f = await this.read<SaveFile>(path)
+      // written by another device since this device's copy (a rename alone is not): nothing is overwritten
+      if (f && f.updatedAt !== base && dataAtOf(f) !== base && f.device !== save.device) return 'conflict'
+      if (save.data) await this.writeRaw(this.partPath(key, id, save.upload, 0), save.data)
+      for (let n = 0; n < save.parts; n++) if (!(await stat(this.partPath(key, id, save.upload, n)).then(() => true, () => false))) return 'missing'
+      const updatedAt = Math.max(now, (f?.updatedAt ?? 0) + 1)
+      // renamed (on any device) since that copy: the new name stays
+      const meta = f && (f.renamedAt ?? 0) > base ? { ...save.meta, name: f.meta.name } : save.meta
+      const rec: SaveFile = { meta, updatedAt, dataAt: updatedAt, size: save.size, gz: save.gz, device: save.device, upload: save.upload, parts: save.parts, ...(f?.renamedAt ? { renamedAt: f.renamedAt } : {}) }
+      await this.write(path, rec)
+      await this.dropParts(key, id, save.upload)
+      return updatedAt
+    })
+  }
+
+  renameAccountSave(key: string, id: string, name: string, now: number) {
+    return this.serial(async () => {
+      const path = join(this.savesDir(key), `${id}.json`)
+      const f = await this.read<SaveFile>(path)
+      if (!f || f.deleted) return null
+      const updatedAt = Math.max(now, f.updatedAt + 1)
+      await this.write(path, { ...f, meta: { ...f.meta, name }, updatedAt, renamedAt: updatedAt, dataAt: dataAtOf(f) })
+      return updatedAt
+    })
+  }
+
+  deleteAccountSave(key: string, id: string, device: string, now: number) {
+    return this.serial(async () => {
+      const path = join(this.savesDir(key), `${id}.json`)
+      const f = await this.read<SaveFile>(path)
+      if (!f) return
+      await this.dropParts(key, id, '')
+      const rec: SaveFile = { meta: f.meta, updatedAt: Math.max(now, f.updatedAt + 1), size: 0, gz: false, device, upload: '', parts: 0, deleted: true }
+      await this.write(path, rec)
     })
   }
 

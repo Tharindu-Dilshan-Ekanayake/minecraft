@@ -8,6 +8,7 @@
  * per break): one draw call while anything is in the air, two triangles a piece.
  */
 import * as THREE from 'three'
+import { uploadFirst } from '../utils'
 import { FACE_TILES, SOLID, TINT, TINT_BIRCH, TINT_FOLIAGE, TINT_GRASS, TINT_PLANT, TINT_SPRUCE } from '../../../server/src/sim/blocks.ts'
 import { atlasCanvas, atlasTexture, paintAtlas } from '../voxel/atlas'
 import { ATLAS_TILES } from '../voxel/mesher'
@@ -461,7 +462,8 @@ if (vTex.z > 0.5) {
     this.mesh.count = count
     // nothing in the air: skip the mesh entirely
     this.mesh.visible = count > 0
-    this.mesh.instanceMatrix.needsUpdate = true
+    // (up to the last piece in the air, not the whole pool: see uploadFirst)
+    uploadFirst(this.mesh.instanceMatrix, count)
     if (!live) this.alive = 0
   }
 }

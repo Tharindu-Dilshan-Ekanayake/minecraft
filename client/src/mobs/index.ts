@@ -14,8 +14,9 @@ import { getItem } from '../items'
 import { FLAG_BABY, FLAG_CURING, FLAG_LOVE, FLAG_SITTING, MOB_DEFS, VARIANT_GRAZE, mobFlags, mobVariant, type Mob } from '../../../server/src/sim/mobs.ts'
 import { XP_ORB } from '../../../server/src/sim/xp.ts'
 import { Track, type Pose } from '../network/interp'
-import { frameNow } from '../utils'
+import { frameNow, uploadFirst } from '../utils'
 import { quality } from '../bloxity/quality'
+import NameTags from '../network/nameTags'
 
 /** a glowing ball picture (fireballs, flying potions): white hot in the middle */
 const makeGlowTexture = (inner: string, mid: string, outer: string) => {
@@ -205,6 +206,9 @@ const arrowGeometry = (() => {
   return geo
 })()
 const arrowMaterial = new THREE.MeshLambertMaterial({ vertexColors: true })
+/** the trader (the peddler; One Block's Skyfarer): "Trader" over his head; at most this many tagged */
+const TRADER = 26
+const TRADER_TAGS = 4
 const ARROWS = 12
 /** gravity a player's arrow arcs with (combat.ts ARROW_GRAVITY) */
 const ARROW_ARC_G = 20
@@ -334,6 +338,12 @@ export default class MobRenderer {
   private turnA = 0
   /** a mob died at (x, y, z): a puff */
   onPoof: ((x: number, y: number, z: number) => void) | null = null
+  /** "Trader" in gold over the traders in view (nameTags.ts: one draw call), made when the first is seen */
+  private traderTags: NameTags | null = null
+  private traderCell = -1
+  /** this frame's traders: where their tags go (x, y, z) */
+  private traderAt = new Float32Array(TRADER_TAGS * 3)
+  private traders = 0
   frame = 0
   now = 0
   /** squared distance (blocks) past which mobs are not drawn this frame: the view's fog hides them */
@@ -375,6 +385,18 @@ export default class MobRenderer {
     s.position.set(fx, fy, fz)
     s.visible = s.matrixAutoUpdate = true
     this.flights.push({ s, fx, fy, fz, tx, ty, tz, t: 0, dur: Math.max(0.05, t), arc, color, big, potion })
+  }
+
+  /** "Trader" over each trader in view this frame (the tags' mesh made the first time one is seen) */
+  private tagTraders() {
+    if (!this.traderTags) {
+      this.traderTags = new NameTags(this.scene, 1)
+      this.traderCell = this.traderTags.take('Trader', '#ffd84a')
+    }
+    const tags = this.traderTags
+    tags.begin()
+    for (let i = 0; i < this.traders; i++) tags.add(this.traderCell, this.traderAt[i * 3], this.traderAt[i * 3 + 1], this.traderAt[i * 3 + 2])
+    tags.end()
   }
 
   /** a fireball flies (a cinderwisp's; big: a wailer's) */
@@ -419,7 +441,9 @@ export default class MobRenderer {
     const keys = this.modelKeys
     for (let k = 0; k < keys.length; k++) this.counts[keys[k]] = 0
 
+    this.traders = 0
     mobs?.forEach(this.updateMob)
+    if (this.traders || this.traderTags) this.tagTraders()
 
     // (forEach, not for...of: that makes a little [id, value] array per mob, every frame)
     if (this.smoothed.size > 0) this.smoothed.forEach(this.sweepMob)
@@ -430,9 +454,10 @@ export default class MobRenderer {
       // models with no mob this frame are skipped entirely (three still sets up an empty mesh per frame)
       mesh.visible = mesh.count > 0
       if (!mesh.visible) continue
-      mesh.instanceMatrix.needsUpdate = true
-      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
-      this.walks[t].needsUpdate = true
+      // (only the creatures drawn go to the GPU: see uploadFirst)
+      uploadFirst(mesh.instanceMatrix, mesh.count)
+      if (mesh.instanceColor) uploadFirst(mesh.instanceColor, mesh.count)
+      uploadFirst(this.walks[t], mesh.count)
     }
 
     this.itemDraw.begin(this.camera, this.now)
@@ -563,6 +588,13 @@ export default class MobRenderer {
     } else dummy.scale.set(k, k, k)
     dummy.updateMatrix()
     mesh.setMatrixAt(i, dummy.matrix)
+    if (type === TRADER && this.traders < TRADER_TAGS) {
+      const t = this.traders++ * 3
+      this.traderAt[t] = s.x
+      // (over his hat)
+      this.traderAt[t + 1] = s.y + (MOB_DEFS[TRADER]?.height ?? 1.95) * k + 0.55
+      this.traderAt[t + 2] = s.z
+    }
     const walk = this.walks[mk].array as Float32Array
     walk[i * 4] = s.phase
     walk[i * 4 + 1] = flags & FLAG_SITTING ? 0 : Math.min(1, s.speed / 2.5)
@@ -776,12 +808,15 @@ export default class MobRenderer {
       a.t = 1
       a.mesh.visible = a.mesh.matrixAutoUpdate = false
     }
+    this.traders = 0
+    this.traderTags?.begin()
+    this.traderTags?.end()
   }
 
   /** draw calls currently used by mobs (for the perf overlay) */
   get drawCalls() {
     let n = 0
     for (const t in this.meshes) if (this.counts[t] > 0) n += Array.isArray(this.meshes[t].material) ? 2 : 1
-    return n + this.itemDraw.drawCalls + this.blockDraw.drawCalls
+    return n + this.itemDraw.drawCalls + this.blockDraw.drawCalls + (this.traderTags?.mesh.visible ? 1 : 0)
   }
 }

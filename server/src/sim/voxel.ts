@@ -343,10 +343,15 @@ export class VoxelWorld {
 
   /** y of the highest solid block in the column (-1 when there is none or it is not loaded). */
   topY(x: number, z: number) {
+    return Math.max(-1, this.columnTop(x, z))
+  }
+
+  /** y of the highest solid block in the column: -1 none, -2 its chunk is not loaded (from the heightmap) */
+  private columnTop(x: number, z: number) {
     const cx = Math.floor(x / CHUNK)
     const cz = Math.floor(z / CHUNK)
     const data = this.getChunk(cx, cz)
-    if (!data) return -1
+    if (!data) return -2
     const key = chunkKey(cx, cz)
     let hm = this.heightmaps.get(key)
     if (!hm) {
@@ -363,6 +368,10 @@ export class VoxelWorld {
    */
   groundY(x: number, z: number, fromY: number) {
     let y = Math.min(Math.floor(fromY), HEIGHT - 1)
+    // nothing solid over the column's top: from there or above, the ground is that top (or none at all:
+    // the void, open water); only under a roof or an overhang is the column walked down
+    const top = this.columnTop(x, z)
+    if (top !== -2 && top <= y) return top >= 0 ? top : this.voidWorld ? -100 : -1
     for (; y >= 0; y--) if (this.isSolid(x, y, z)) return y
     return this.voidWorld ? -100 : -1
   }

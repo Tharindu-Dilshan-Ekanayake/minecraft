@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { BLOXITY_API_URL, BLOXITY_GAME_SLUG } from './env.ts'
 
 /** What the server knows about a connected player after verification. */
@@ -81,6 +82,20 @@ export const guestPlayer = (sessionId: string, guestName: unknown): VerifiedPlay
     carriedFrom: []
   }
 }
+
+/** a guest secret: made once by the player's browser and kept there (client bloxity/index.ts guestKey) */
+const GUEST_SECRET_RE = /^[A-Za-z0-9_-]{32,64}$/
+
+/**
+ * The progress key of a guest whose browser keeps a guest secret: their inventory, island and place come
+ * back on their next visit from that browser, as an account's do. Only a hash of the secret is used (the
+ * key is kept in saves and shown to others as an island's owner), so it never lets anyone else play as
+ * them. null: no secret (that guest's progress lasts one visit).
+ */
+export const deviceGuestKey = (secret: unknown): string | null =>
+  typeof secret === 'string' && GUEST_SECRET_RE.test(secret)
+    ? `guest_${createHash('sha256').update(`minebuild-guest:${secret}`).digest('hex').slice(0, 32)}`
+    : null
 
 /**
  * verifyGameToken for menu requests (My Worlds, rename, pin): a verified token is remembered for

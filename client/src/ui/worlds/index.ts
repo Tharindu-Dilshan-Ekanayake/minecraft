@@ -1,10 +1,13 @@
 import type Saves from '../../saves'
-import { backupFileName, cleanWorldName, difficultyOfWorld, downloadFile, modeName, modeOf, type GameMode, type WorldMeta } from '../../saves'
-import { ONEBLOCK_OPEN } from '../../features'
+import { backupFileName, cleanWorldName, difficultyOfWorld, downloadFile, modeName, modeOf, type GameMode } from '../../saves'
+import type CloudSaves from '../../saves/cloud'
+import type { ListedWorld } from '../../saves/cloud'
+import { ONEBLOCK_OPEN, ONEBLOCK_SP } from '../../features'
 import { difficultyName, type Difficulty } from '../../../../server/src/sim/difficulty.ts'
 
 /** the modes a player can choose on the title (each has its own list here) */
-const OPEN_MODES: GameMode[] = ONEBLOCK_OPEN ? ['survival', 'creative', 'oneblock'] : ['survival', 'creative']
+// (One Block is played online only: no list here; ONEBLOCK_SP)
+const OPEN_MODES: GameMode[] = ONEBLOCK_OPEN && ONEBLOCK_SP ? ['survival', 'creative', 'oneblock'] : ['survival', 'creative']
 
 /** what a difficulty means, under its buttons (Create New World; the multiplayer create panel too) */
 export const DIFFICULTY_TEXT: Record<Difficulty, string> = {
@@ -34,6 +37,9 @@ const playTime = (s: number) => {
  * up to a file and import one. Everything is on the device (IndexedDB): it all works with no internet.
  * The other modes' worlds are a tap away (a line says how many, a button opens that mode's list); worlds
  * of another account are kept but not shown (a line says how many).
+ * Signed in, the account keeps the worlds too (saves/cloud.ts): the list also shows the account's worlds
+ * this device does not have yet ("In your account": Play gets it first), and a delete or rename is the
+ * account's too (every device).
  */
 export default class WorldsScreen {
   /** scope: whose worlds ("user:<id>" / "guest"); who: a name for the subtitle (null = guest) */
@@ -57,10 +63,10 @@ export default class WorldsScreen {
           <label>World Name<input class="worlds-name" maxlength="${MAX_NAME}" /></label>
           <label>Seed (optional)<input class="worlds-seed" maxlength="40" placeholder="Leave empty for a random world" /></label>
           <div class="worlds-mode-label">Game Mode</div>
-          <div class="worlds-mode-pick">
+          <div class="worlds-mode-pick${ONEBLOCK_SP ? ' three' : ''}">
             <button class="button w-mode survival" type="button">Survival</button>
             <button class="button w-mode creative" type="button">Creative</button>
-            <button class="button w-mode oneblock" type="button"${ONEBLOCK_OPEN ? '' : ' disabled title="Coming soon"'}>${ONEBLOCK_OPEN ? 'One Block' : 'One Block <small>Soon</small>'}</button>
+            ${ONEBLOCK_SP ? `<button class="button w-mode oneblock" type="button"${ONEBLOCK_OPEN ? '' : ' disabled title="Coming soon"'}>${ONEBLOCK_OPEN ? 'One Block' : 'One Block <small>Soon</small>'}</button>` : ''}
           </div>
           <div class="worlds-mode"></div>
           <div class="worlds-diff">
@@ -146,7 +152,7 @@ export default class WorldsScreen {
     q('.w-rename-back').addEventListener('click', () => this.showList())
     q('.w-mode.survival').addEventListener('click', () => this.pickMode('survival'))
     q('.w-mode.creative').addEventListener('click', () => this.pickMode('creative'))
-    q('.w-mode.oneblock').addEventListener('click', () => this.pickMode('oneblock'))
+    this.root.querySelector('.w-mode.oneblock')?.addEventListener('click', () => this.pickMode('oneblock'))
     q('.w-diff.normal').addEventListener('click', () => this.pickDifficulty('normal'))
     q('.w-diff.peaceful').addEventListener('click', () => this.pickDifficulty('peaceful'))
     // online or not: a note that the worlds here never need the internet
@@ -182,9 +188,11 @@ export default class WorldsScreen {
   hintEl: HTMLElement
   private hintTimer: ReturnType<typeof setTimeout> | null = null
   isOpen = false
-  worlds: WorldMeta[] = []
+  worlds: ListedWorld[] = []
   selected = ''
-  onPlay: ((meta: WorldMeta) => void) | null = null
+  /** the account's side (set by the ui): signed in, its worlds show here too */
+  cloud: CloudSaves | null = null
+  onPlay: ((meta: ListedWorld) => void) | null = null
   onCreate: ((name: string, seed: string, mode: GameMode, difficulty: Difficulty) => void) | null = null
   /** the mode a new world is made in (Create New World: the title's, or the one picked) */
   newMode: GameMode = 'survival'
@@ -202,22 +210,34 @@ export default class WorldsScreen {
     this.plainHint()
     this.showList()
     await this.refresh()
+    // signed in: the account's list side by side with this device's (worlds from other devices show)
+    if (this.cloud?.on) {
+      await this.cloud.sync(true)
+      await this.refresh(true)
+    }
   }
 
-  /** load this account's worlds again (opened, or the player signed in / out meanwhile) */
-  async refresh() {
+  /** load this account's worlds again (opened, the player signed in / out meanwhile, the account's list came); quiet: no "Loading..." */
+  async refresh(quiet = false) {
     if (!this.isOpen) return
     const scope = this.scope()
     const who = this.who()
     const mode = this.gameMode()
-    this.subEl.textContent = who ? `Your worlds are saved on this device (${who})` : 'Your worlds are saved on this device'
+    const cloud = this.cloud?.on ? this.cloud : null
+    this.subEl.textContent = cloud
+      ? `Your worlds are kept in your account${who ? ` (${who})` : ''} and on this device`
+      : who
+        ? `Your worlds are saved on this device (${who})`
+        : 'Your worlds are saved on this device: sign in to keep them in your account too'
     this.tagEl.textContent = modeName(mode)
     this.tagEl.className = `worlds-tag ${mode}`
-    this.list.textContent = 'Loading...'
-    const all = await this.saves.list(scope)
+    if (!quiet) this.list.textContent = 'Loading...'
+    const local = await this.saves.list(scope)
     const others = await this.saves.othersCount(scope)
     // the account (or the mode) may have changed while loading: only the latest answer counts
     if (scope !== this.scope() || mode !== this.gameMode()) return
+    // and the account's worlds this device does not have yet (Play gets one first)
+    const all: ListedWorld[] = [...local, ...(cloud?.accountOnly(local) ?? [])].sort((a, b) => b.lastPlayed - a.lastPlayed)
     // each mode its own list
     this.worlds = all.filter(w => modeOf(w) === mode)
     this.renderElsewhere(all, mode)
@@ -230,7 +250,7 @@ export default class WorldsScreen {
   }
 
   /** the other modes' worlds on this device (One Block's only once it is out): how many, a button to each list */
-  private renderElsewhere(all: WorldMeta[], mode: GameMode) {
+  private renderElsewhere(all: ListedWorld[], mode: GameMode) {
     this.elsewhereEl.textContent = ''
     for (const m of OPEN_MODES) {
       if (m === mode) continue
@@ -264,6 +284,11 @@ export default class WorldsScreen {
     this.hintEl.textContent = 'Select a world and click Play Selected World'
   }
 
+  /** a note in the line under the list (from the account's side too), then the usual hint again */
+  note(text: string, ms = 5000) {
+    this.say(text, ms)
+  }
+
   /** a short note in the line under the list (Backup / Import), then the usual hint again */
   private say(text: string, ms = 5000) {
     this.hintEl.textContent = text
@@ -275,6 +300,12 @@ export default class WorldsScreen {
   private async backupSelected() {
     const w = this.worlds.find(x => x.id === this.selected)
     if (!w) return
+    // in the account only: this device gets it first
+    if (w.remote) {
+      this.say(`Getting '${w.name}' from your account...`, 60_000)
+      if (!(await this.cloud?.pull(w.id))) return this.say(`'${w.name}' could not be got from your account: try again when you are online`, 7000)
+      await this.refresh(true)
+    }
     const blob = await this.saves.exportWorld(w.id, this.scope())
     if (!blob) return this.say(`'${w.name}' could not be read for a backup`)
     downloadFile(blob, backupFileName(w.name))
@@ -290,7 +321,7 @@ export default class WorldsScreen {
     if (mode !== this.gameMode() && OPEN_MODES.includes(mode)) this.onMode?.(mode)
     await this.refresh()
     if (!this.worlds.some(w => w.id === meta.id))
-      return this.say(`'${meta.name}' imported: it is a ${modeName(mode)} world${mode === 'oneblock' ? ', and One Block is coming soon' : ''}`, 7000)
+      return this.say(`'${meta.name}' imported: it is a ${modeName(mode)} world${mode === 'oneblock' ? ': One Block is played online (Quick Join)' : ''}`, 7000)
     this.selected = meta.id
     this.renderList()
     this.say(`'${meta.name}' imported (${modeName(mode)}): select it and click Play Selected World`, 7000)
@@ -355,7 +386,9 @@ export default class WorldsScreen {
     const w = this.worlds.find(x => x.id === this.selected)
     if (!w) return
     this.mode('confirm')
-    this.root.querySelector('.worlds-confirm-text')!.textContent = `'${w.name}' will be lost forever (a long time!)`
+    this.root.querySelector('.worlds-confirm-text')!.textContent = this.inAccount(w)
+      ? `'${w.name}' will be lost forever, from this device and from your account on every device (a long time!)`
+      : `'${w.name}' will be lost forever (a long time!)`
   }
 
   private showRename() {
@@ -370,9 +403,25 @@ export default class WorldsScreen {
   private async renameSelected() {
     const w = this.worlds.find(x => x.id === this.selected)
     if (!w) return
-    const updated = await this.saves.rename(w.id, this.renameInput.value, this.scope())
-    if (updated) w.name = updated.name
+    if (w.remote) {
+      // in the account only: renamed there (every device)
+      const name = cleanWorldName(this.renameInput.value, w.name)
+      if (await this.cloud?.rename(w.id, name)) w.name = name
+      else this.say(`'${w.name}' could not be renamed in your account: try again when you are online`, 7000)
+    } else {
+      const updated = await this.saves.rename(w.id, this.renameInput.value, this.scope())
+      if (updated) {
+        w.name = updated.name
+        // and in the account (offline: it goes up with the world)
+        if (this.inAccount(w)) void this.cloud?.rename(w.id, updated.name)
+      }
+    }
     this.showList()
+  }
+
+  /** a world the account keeps (or may: one of this account's) */
+  private inAccount(w: ListedWorld) {
+    return !!this.cloud?.on && (!!w.remote || w.owner === this.scope())
   }
 
   private create() {
@@ -390,7 +439,10 @@ export default class WorldsScreen {
 
   private async deleteSelected() {
     const id = this.selected
-    await this.saves.remove(id, this.scope())
+    const w = this.worlds.find(x => x.id === id)
+    if (!w?.remote) await this.saves.remove(id, this.scope())
+    // from the account too (every device; offline: once it is back)
+    if (w && this.inAccount(w)) void this.cloud?.remove(id)
     this.worlds = this.worlds.filter(w => w.id !== id)
     this.selected = this.worlds[0]?.id ?? ''
     this.showList()
@@ -411,7 +463,7 @@ export default class WorldsScreen {
     }
     for (const w of this.worlds) {
       const row = document.createElement('div')
-      row.className = `worlds-row${w.id === this.selected ? ' selected' : ''}`
+      row.className = `worlds-row${w.id === this.selected ? ' selected' : ''}${w.remote ? ' remote' : ''}`
       const img = document.createElement('div')
       img.className = 'worlds-thumb'
       if (w.thumb) img.style.backgroundImage = `url("${w.thumb}")`
@@ -422,6 +474,15 @@ export default class WorldsScreen {
       name.textContent = w.name
       const played = document.createElement('div')
       played.textContent = `Last played: ${new Date(w.lastPlayed).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}`
+      // where it is kept: in the account only (Play gets it), or in the account too
+      const kept = w.remote ? 'In your account' : this.cloud?.on && w.cloudAt && !this.cloud.unsynced(w) ? 'Saved to your account' : ''
+      if (kept) {
+        const tag = document.createElement('span')
+        tag.className = `worlds-cloud${w.remote ? ' remote' : ''}`
+        tag.textContent = kept
+        tag.title = w.remote ? 'Made or played on another device: Play gets it onto this one' : 'Every device signed in to your account has this world'
+        played.append(' ', tag)
+      }
       const mode = document.createElement('div')
       mode.textContent = `${modeLine(w)} · Total time: ${playTime(w.playTime)}`
       text.append(name, played, mode)

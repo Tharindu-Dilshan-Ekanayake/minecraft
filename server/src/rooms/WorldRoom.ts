@@ -1,6 +1,7 @@
 import { Room, matchMaker, type Client, type AuthContext } from 'colyseus'
 import { FurnaceState, ItemState, MobState, PlayerState, WorldState } from './schema/WorldState.ts'
 import {
+  deviceGuestKey,
   guestPlayer,
   verifyGameToken,
   type VerifiedPlayer
@@ -99,6 +100,8 @@ export type JoinOptions = {
   token?: string
   /** display name for Boxity guests (display only) */
   guestName?: string
+  /** a guest's secret kept by their browser: their progress comes back next visit (bloxity/auth.ts deviceGuestKey) */
+  guestKey?: string
   equipped?: unknown
   proportions?: unknown
   /** the world to play (W01...); a missing one means the default world */
@@ -121,7 +124,7 @@ export type JoinOptions = {
 
 /** server-side state of one connected player */
 type PlayerData = {
-  /** persistence key ('legion_<account id>'), null for guests without a Boxity token */
+  /** persistence key: 'legion_<account id>', or 'guest_<hash>' for a guest whose browser keeps a guest secret; null: a guest for one visit */
   key: string | null
   inv: Inventory
   survival: PlayerRecord['survival']
@@ -267,9 +270,25 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
   private get oneBlockWorld() {
     return this.state.gen === GEN_VOID
   }
-  /** whose island a player plays: their account key (a guest's is let go when they leave) */
+  /** whose island a player plays: their progress key (a guest without one: theirs is let go when they leave) */
   private isleOwner(sessionId: string) {
     return this.players.get(sessionId)?.key ?? `guest:${sessionId}`
+  }
+  /** One Block: visitors on another island's ground (by session): ghosts, kept out of everyone else's view */
+  private ghosts = new Set<string>()
+  /** a player's ghost state follows where they stand (called as they move): hidden from the others at once, shown again when they are home */
+  private updateGhost(id: string, p: { x: number; z: number }) {
+    if (!this.oneBlockWorld) return
+    const now = this.session.isleVisiting(p.x, p.z, this.isleOwner(id))
+    if (now === this.ghosts.has(id)) return
+    if (!now) {
+      this.ghosts.delete(id)
+      this.reveal(this.state.players.get(id)!, p.x, p.z, PLAYER_VIEW)
+      return
+    }
+    this.ghosts.add(id)
+    const me = this.state.players.get(id)
+    if (me) for (const c of this.clients) if (c.sessionId !== id) c.view?.remove(me as never)
   }
   /** One Block: when each player last asked for Repair / a fetch back (a few a second at most) */
   private isleAt = new Map<string, number>()
@@ -290,11 +309,12 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
   /** One Block: a player is back on their own island (left a team, or sent off one): their panel, the way there, a line */
   private isleBackHome(client: Client, text: string) {
     const key = this.isleOwner(client.sessionId)
-    this.session.ensureIsland(key)
+    const pd = this.players.get(client.sessionId)
+    // (one made now comes with its wooden pickaxe)
+    if (this.session.ensureIsland(key, pd?.inv)?.made && pd) pd.invDirty = pd.saveDirty = true
     client.send('isle', { v: this.isleViewFor(client.sessionId), n: 'team' })
     const spot = this.session.isleSpot(key)
     if (spot) client.send('isle_go', spot)
-    const pd = this.players.get(client.sessionId)
     if (pd) pd.spawn = this.pickSpawn(client.sessionId)
     client.send('isle_note', { text })
     this.worldDirty = true
@@ -606,6 +626,7 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
       p.y = msg.y
       p.z = msg.z
       p.ry = msg.ry
+      this.updateGhost(client.sessionId, p)
       if (isNum(msg.rx)) p.rx = Math.max(-1.6, Math.min(1.6, msg.rx))
       if (isNum(msg.f)) p.act = msg.f & ACT_MASK
       if (isNum(msg.sw)) p.swing = msg.sw & 255
@@ -1489,7 +1510,9 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
       // key: owners of tamed wolves (guests: their session); held: animals follow their food
       // hidden: invisible players go unnoticed by monsters
       const hidden = !!pd && (pd.inv.effects.invisibility?.t ?? 0) > this.session.time
-      this.simPlayers.push({ id, x: p.x, y: p.y, z: p.z, dead: p.dead, ry: p.ry, key: pd?.key ?? undefined, held: pd?.inv.held?.id, hidden, push: pd?.push, creative: this.creative })
+      // (a visiting ghost counts as dead to the sim: no pickups, no blows, no block under it, monsters ignore it)
+      const ghost = this.ghosts.has(id)
+      this.simPlayers.push({ id, x: p.x, y: p.y, z: p.z, dead: p.dead || ghost, ry: p.ry, key: pd?.key ?? undefined, held: pd?.inv.held?.id, hidden, push: pd?.push, creative: this.creative })
     })
     this.session.tick(dt, this.simPlayers)
     this.tickSleep(dt)
@@ -1645,7 +1668,10 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
       const me = this.state.players.get(c.sessionId)
       if (!view || !me) continue
       this.state.players.forEach((p, id) => {
-        if (id !== c.sessionId) this.fit(view, p, p.x - me.x, p.z - me.z, PLAYER_VIEW)
+        if (id === c.sessionId) return
+        // (a visiting ghost is in no one's view)
+        if (this.ghosts.has(id)) view.has(p as never) && view.remove(p as never)
+        else this.fit(view, p, p.x - me.x, p.z - me.z, PLAYER_VIEW)
       })
       this.state.mobs.forEach(m => this.fit(view, m, m.x - me.x, m.z - me.z, MOB_VIEW))
       this.state.items.forEach(it => this.fit(view, it, it.x - me.x, it.z - me.z, ITEM_VIEW))
@@ -1684,35 +1710,44 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
     // identity from onAuth; guests get the real session id now
     const auth: VerifiedPlayer = client.auth?.playerId ? client.auth : guestPlayer(client.sessionId, options?.guestName)
     if (auth.guest) auth.playerId = `guest_${client.sessionId}`
-    const key = auth.accountId ? `legion_${auth.accountId}` : null
+    // the guest progress this browser keeps: a guest plays under it (an account may take it over below)
+    const device = deviceGuestKey(options?.guestKey)
+    const key = auth.accountId ? `legion_${auth.accountId}` : device
 
-    // the same account joined again (second tab, reconnect): take over its live state
+    // a player's live state taken over by a new session (the old one is closed and saves nothing more)
+    const takeOver = (other: Client, od: PlayerData, as: string) => {
+      const op = this.state.players.get(other.sessionId)
+      od.key = null // the old session must not save over the new one
+      const taken: PlayerData = {
+        ...od,
+        key: as,
+        seq: 0,
+        invDirty: true,
+        saveDirty: true,
+        chunkTokens: CHUNK_BURST,
+        chunkAt: Date.now(),
+        openChest: null,
+        sleeping: false,
+        invited: od.invited || invited,
+        visit: !!options?.visit && od.visit,
+        lastInput: Date.now(),
+        afkWarned: false,
+        seenSent: -1
+      }
+      other.leave(CLOSE_REPLACED)
+      return { pd: taken, pos: op ? { x: op.x, y: op.y, z: op.z } : null }
+    }
+
+    // the same player joined again (second tab, reconnect): take over its live state
     let pd: PlayerData | null = null
     let livePos: { x: number; y: number; z: number } | null = null
     if (key) {
       for (const other of this.clients) {
         const od = this.players.get(other.sessionId)
         if (other.sessionId === client.sessionId || !od || od.key !== key) continue
-        const op = this.state.players.get(other.sessionId)
-        if (op) livePos = { x: op.x, y: op.y, z: op.z }
-        od.key = null // the old session must not save over the new one
-        pd = {
-          ...od,
-          key,
-          seq: 0,
-          invDirty: true,
-          saveDirty: true,
-          chunkTokens: CHUNK_BURST,
-          chunkAt: Date.now(),
-          openChest: null,
-          sleeping: false,
-          invited: od.invited || invited,
-          visit: !!options?.visit && od.visit,
-          lastInput: Date.now(),
-          afkWarned: false,
-          seenSent: -1
-        }
-        other.leave(CLOSE_REPLACED)
+        const t = takeOver(other, od, key)
+        pd = t.pd
+        if (t.pos) livePos = t.pos
       }
     }
 
@@ -1721,6 +1756,8 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
     if (!pd && key && this.persistent && this.store) {
       try {
         rec = await this.store.loadPlayer(this.worldId, key)
+        // a guest's progress already handed to an account starts again (it is the account's now)
+        if (rec?.usedBy) rec = null
       } catch (e) {
         console.warn('[world] could not load player:', (e as Error).message)
       }
@@ -1730,7 +1767,8 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
     // (checked before a guest's progress is handed over, so a refused join loses nothing)
     let seatHeld = false
     if (!pd) {
-      const member = invited || isMember(rec, key, this.meta.creator)
+      // One Block: an island here is a home (a reserved seat, and in even when the world has been quiet)
+      const member = invited || isMember(rec, key, this.meta.creator) || (this.oneBlockWorld && [key, device].some(k => !!k && !!this.session.oneBlock?.homeOf(k)))
       // a private server: its maker (the join that created it), members and people with the address
       const maker = this.creating && !this.creatorSession && this.players.size === 0 && this.seatsPending === 0
       if (this.meta.private && !member && !maker) throw new Error(`world ${this.worldId} is private: join with its server address`)
@@ -1762,15 +1800,35 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
         this.worldDirty = true
       }
     }
+    // a guest's progress that became this account's: the key it was kept under (its island goes with it)
+    let carried: string | null = null
     try {
       if (!pd && !rec && key && this.persistent && this.store) {
         // a guest's progress handed to this account
         for (const guestId of auth.carriedFrom) {
           rec = await this.store.claimGuest(this.worldId, `legion_${guestId}`, key)
           if (rec) {
+            carried = `legion_${guestId}`
             console.log(`[world] guest progress of ${guestId} carried to ${key}`)
             break
           }
+        }
+        // what this browser played here as a guest before signing in: that guest's live state when they
+        // are still in (signed in mid-game; the saved copy is marked as taken too), else the saved copy
+        if (!rec && auth.accountId && device) {
+          const live = this.clients.find(c => c.sessionId !== client.sessionId && this.players.get(c.sessionId)?.key === device)
+          const od = live ? this.players.get(live.sessionId) : undefined
+          if (live && od) {
+            const t = takeOver(live, od, key)
+            pd = t.pd
+            if (t.pos) livePos = t.pos
+          }
+          const saved = await this.store.claimGuest(this.worldId, device, key)
+          if (pd || saved) {
+            carried = device
+            console.log(`[world] ${this.worldId}: this browser's guest progress carried to ${key}`)
+          }
+          if (!pd) rec = saved
         }
       }
     } catch (e) {
@@ -1815,12 +1873,17 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
       void this.saveWorld()
     }
 
-    // One Block: the player's own island (its first block put down the first time), where they start
+    // One Block: the player's own island (its first block put down the first time, a wooden pickaxe in
+    // their hand), where they start
     if (this.oneBlockWorld) {
-      if (!this.session.ensureIsland(this.isleOwner(client.sessionId))) {
+      // a guest's island goes with their progress (unless this account has one here already)
+      if (carried && key) this.session.rekeyIsland(carried, key)
+      const got = this.session.ensureIsland(this.isleOwner(client.sessionId), pd.inv)
+      if (!got) {
         this.players.delete(client.sessionId)
         throw new Error(`world ${this.worldId} is full`)
       }
+      if (got.made) pd.invDirty = pd.saveDirty = true
       // (their name on their islands' team lists)
       this.session.oneBlock?.rename(this.isleOwner(client.sessionId), (auth.displayName || auth.username || '').trim() || 'Player')
       pd.spawn = this.pickSpawn(client.sessionId)
@@ -1855,8 +1918,9 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
     client.view.add(p)
     this.updateViews()
     this.updateOnline()
-    // first time in this world: saved at once, so it shows in the player's My Worlds right away
-    if (key && !rec && !livePos) void this.savePlayer(client.sessionId, pd)
+    // first time in this world: saved at once, so it shows in the player's My Worlds right away (an
+    // account's: a guest has no My Worlds); a guest's progress carried over: kept under the account at once
+    if (key && (carried || (auth.accountId && !rec && !livePos))) void this.savePlayer(client.sessionId, pd)
     // friend-join toasts: everyone else hears who came in (players far away are not in their view)
     if (auth.username) this.broadcast('joined', { username: auth.username }, { except: client })
     console.log(`[world] ${this.worldId}: ${client.sessionId} joined as ${auth.playerId}${rec ? ' (saved progress)' : ''} (${this.clients.length}/${MAX_ONLINE})`)
@@ -1871,7 +1935,7 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
       this.session.spill(sp, pd.inv.closeScreens())
       await this.savePlayer(client.sessionId, pd)
     }
-    // One Block: a guest's island is let go (nothing of a guest's is kept)
+    // One Block: the island of a guest without a progress key is let go (nothing of theirs is kept)
     if (this.oneBlockWorld && pd && !pd.key) {
       // off a team they were on (its panels told); their own island's team go back to their own islands
       this.session.leaveIsland(`guest:${client.sessionId}`)
@@ -1881,6 +1945,7 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
       for (const c of this.clients) if (c.sessionId !== client.sessionId && team.includes(this.isleOwner(c.sessionId))) this.isleBackHome(c, 'The island\'s owner left: back to your own island')
     }
     this.isleAt.delete(client.sessionId)
+    this.ghosts.delete(client.sessionId)
     this.isleInvites.delete(client.sessionId)
     for (const [sid, inv] of this.isleInvites) if (inv.from === client.sessionId) this.isleInvites.delete(sid)
     this.players.delete(client.sessionId)

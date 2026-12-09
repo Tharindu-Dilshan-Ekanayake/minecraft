@@ -15,6 +15,8 @@ import * as THREE from 'three'
 import PointerLockControls from './pointerLock'
 import Player, { Mode } from '../player'
 import VoxelTerrain from '../voxel'
+import { GEN_VOID } from '../../../server/src/sim/worldgen.ts'
+import { ISLE_ZONE, ISLE_Y } from '../../../server/src/sim/oneblock.ts'
 import BlockHighlight from '../voxel/highlight'
 import Audio from '../audio'
 import { isMobile } from '../utils'
@@ -150,6 +152,8 @@ export default class Control {
 
   // input state
   keys = { forward: false, back: false, left: false, right: false, jump: false, sneak: false, sprint: false, flyDown: false }
+  /** One Block's safe edge holds the body up this frame (physics.ts ghostCell): a One Block world, on foot */
+  ghostEdges = false
   /** touch thumbstick: x right, y forward, -1..1 (used while `active`) */
   stick = { x: 0, y: 0, active: false }
   private lastForwardTap = 0
@@ -374,6 +378,30 @@ export default class Control {
     this.onSit?.(false)
   }
 
+  /**
+   * One Block, visiting: on another island's ground the player is a ghost: flies (no landing), passes
+   * through everything, touches nothing, and stays within that island's ground. `ghostProbe` says where
+   * (the island's block x, z) or null (not on a visited island); the world sets it with the island.
+   */
+  ghost = false
+  ghostProbe: ((x: number, z: number) => [number, number] | null) | null = null
+  private ghostAt: [number, number] | null = null
+  /** the ghost state changed (the screen says so) */
+  onGhost: ((on: boolean) => void) | null = null
+  private checkGhost() {
+    const at = this.ghostProbe ? this.ghostProbe(this.body.x, this.body.z) : null
+    if (!at === !this.ghost) return
+    this.ghost = !!at
+    this.ghostAt = at
+    if (at) {
+      this.mining = false
+      if (this.using) this.endUse(false)
+      this.keys.sneak = false
+      this.setFlying(true)
+    } else this.setFlying(false)
+    this.onGhost?.(!!at)
+  }
+
   /** creative flight on or off (jump rises, sneak goes down; see update) */
   setFlying(on: boolean) {
     if ((this.player.mode === Mode.flying) === on) return
@@ -440,7 +468,7 @@ export default class Control {
 
   mousedownHandler = (e: { button: number; preventDefault: () => void }) => {
     e.preventDefault()
-    if (!this.active || this.survival.dead) return
+    if (!this.active || this.survival.dead || this.ghost) return
     if (e.button === 0) {
       // no swinging while drawing / blocking / eating (a touch hold stops it and goes on)
       if (this.using) {
@@ -1118,7 +1146,7 @@ export default class Control {
 
   /** the body can't be at (x, y, z): in a block, or (sneaking at an edge) over nothing */
   private cannotStand(x: number, y: number, z: number, edges: boolean) {
-    return boxBlocked(this.terrain, x, y, z) || (edges && !hasSupport(this.terrain, x, y, z))
+    return boxBlocked(this.terrain, x, y, z) || (edges && !hasSupport(this.terrain, x, y, z, this.ghostEdges))
   }
 
   private updateTarget() {
@@ -1295,6 +1323,7 @@ export default class Control {
   private updateBody(dt: number) {
     const b = this.body
     const k = this.keys
+    this.checkGhost()
     const flying = this.player.mode === Mode.flying
     const dead = this.survival.dead
 
@@ -1418,10 +1447,22 @@ export default class Control {
     // (off the top rung onto the floor)
     const grounded = b.onGround && b.vy <= 0
     const climbRise = ladder ? Math.max(0, b.vy) * dt : 0
-    moveBody(this.terrain, b, dt, sneaking && b.onGround, ladder && !dead)
-    if (!dead) this.bumpPlayers(b, x0, z0, dt, sneaking && b.onGround)
+    // One Block: the safe edge round every floor, one block out over the void (not flying, gliding or riding)
+    this.ghostEdges = this.terrain.genVersion === GEN_VOID && !flying && !this.gliding && !dead && !this.riding
+    if (this.ghost && this.ghostAt) {
+      // a visiting ghost: through everything, kept within the visited island's ground
+      const [cx, cz] = this.ghostAt
+      const lim = ISLE_ZONE - 1
+      b.x = Math.max(cx - lim, Math.min(cx + lim, b.x + b.vx * dt))
+      b.z = Math.max(cz - lim, Math.min(cz + lim, b.z + b.vz * dt))
+      b.y = Math.max(ISLE_Y - 20, Math.min(ISLE_Y + 100, b.y + b.vy * dt))
+      b.onGround = b.hitWall = b.hitCeiling = false
+    } else {
+      moveBody(this.terrain, b, dt, sneaking && b.onGround, ladder && !dead, this.ghostEdges)
+      if (!dead) this.bumpPlayers(b, x0, z0, dt, sneaking && b.onGround)
+    }
     // flying down onto the ground lands
-    if (flying && b.onGround && b.vy <= 0) this.setFlying(false)
+    if (flying && b.onGround && b.vy <= 0 && !this.ghost) this.setFlying(false)
     const stepped = b.y - y0 - climbRise
     if ((grounded || ladder) && stepped > 1e-4 && stepped <= 0.61) this.stepOffset = Math.max(-1, this.stepOffset - stepped)
     // footsteps, as in the classic games: one every STEP_EVERY blocks walked (more often sprinting), the

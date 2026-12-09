@@ -249,12 +249,16 @@ export default class Network {
   /** the world joined (from the server's welcome) */
   worldId = ''
 
+  /** this tab's guest secret (bloxity guestKey: a guest's progress comes back next visit); '' none */
+  private guestKey = ''
+
   private joinOptions() {
     const guest = boxity.getGuest()
     const t = this.target
     return {
       token: boxity.getToken() ?? undefined,
       guestName: guest?.username || boxity.guestName(),
+      ...(this.guestKey ? { guestKey: this.guestKey } : {}),
       equipped: boxity.getEquipped(),
       proportions: boxity.getProportions(),
       ...(t.create ? { createWorld: true, publicName: t.publicName, ...(t.private ? { privateWorld: true } : {}), ...(t.mode && t.mode !== 'survival' ? { mode: t.mode } : {}), ...((t.mode ?? 'survival') === 'survival' && t.difficulty === 'peaceful' ? { difficulty: 'peaceful' } : {}) } : { worldId: t.worldId || defaultWorld(), ...(t.invite ? { invite: t.invite } : {}) }),
@@ -322,6 +326,7 @@ export default class Network {
    */
   join = async (target: WorldTarget = {}, retryBusy = true): Promise<WorldSnapshot> => {
     this.target = target.create ? target : { worldId: target.worldId && WORLD_ID_RE.test(target.worldId) ? target.worldId : defaultWorld(), invite: target.invite, visit: target.visit }
+    this.guestKey = await boxity.guestKey()
     const options = this.joinOptions()
     let room: Room | null = null
 
@@ -460,7 +465,11 @@ export default class Network {
         waiter(m.slots)
       } else this.onChest?.(m.key, m.slots)
     })
-    room.onMessage('welcome', (w: Welcome) => this.welcomeWaiter?.(w))
+    room.onMessage('welcome', (w: Welcome) => {
+      if (this.welcomeWaiter) this.welcomeWaiter(w)
+      // a rejoin (dropped, or signed in mid-game): the island panel as the server has it now
+      else if (w && 'isle' in w) this.onIsland?.(w.isle ?? null, null)
+    })
     this.onAttach?.()
     // handlers are in place: now ask for our saved position / stats / inventory
     room.send('hello', {})

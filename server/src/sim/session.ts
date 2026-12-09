@@ -85,7 +85,7 @@ import {
   traceArrow,
   type ArrowPath
 } from './combat.ts'
-import { MobSim, MobType, weaponDamage, type MobTypeId, type SimPlayer, type SimWorld } from './mobs.ts'
+import { MobSim, MobType, weaponDamage, type Mob, type MobTypeId, type SimPlayer, type SimWorld } from './mobs.ts'
 import { CIRCUIT_KIND, Circuits, type Stack1 } from './circuits.ts'
 import { driftArrival, exitGate, isDrift } from './drift.ts'
 import { BEACON_BASE, BEACON_EFFECTS, BEACON_NEEDS } from './content/data/drift.ts'
@@ -117,7 +117,7 @@ import { weatherAt, type Weather } from './weather.ts'
 import { chunkOf, editKey, parseEditKey } from './voxel.ts'
 import { WaterFlow, isWater, waterWants } from './water.ts'
 import { DRY_SECONDS, heatNear, isHeat, soakCells } from './soak.ts'
-import { CHEST_ROLLS, ISLE_Y, OneBlock, PLATFORM_RADIUS, REWARD_CELLS, SKYFARER_FIRST, SKYFARER_GAP, SKYFARER_GAP_EXTRA, SKYFARER_STAYS, WYRM_STAGE, islandView, isleStand, skyfarerWares, type Island, type IslandView, type IsleNews } from './oneblock.ts'
+import { CHEST_ROLLS, ISLE_ANIMALS, ISLE_CROWDED_EVERY, ISLE_FULL_EVERY, ISLE_KEEP, ISLE_MONSTERS, ISLE_ZONE, ISLE_ROOM_PER, ISLE_ROOM_RADIUS, ISLE_Y, OneBlock, PLATFORM_RADIUS, REWARD_CELLS, SKYFARER_FIRST, SKYFARER_GAP, SKYFARER_GAP_EXTRA, SKYFARER_STAYS, WYRM_STAGE, isIsleCell, islandView, isleStand, skyfarerWares, type Island, type IslandView, type IsleNews } from './oneblock.ts'
 
 /** how far apart two players' eyes may be for a hit (the browser's reach, 3.5 to the body, and slack) */
 const PVP_REACH = 5.5
@@ -299,6 +299,7 @@ export class GameSession {
       },
       onSpell: (kind, x, y, z) => events.onSpell?.(kind, x, y, z),
       onRide: (pid, mobId) => events.onRide?.(pid, mobId),
+      onFull: (x, z) => this.isleFull(x, z),
       onGraze: (x, y, z, to) => this.setBlock(x, y, z, to),
       // the Wyrm fell: the exit gate and its egg rise in the middle of the main island; a great deal of experience
       onWyrmDead: (x, y, z) => {
@@ -365,9 +366,12 @@ export class GameSession {
   set peaceful(on: boolean) {
     this.sim.peaceful = on
   }
-  /** may this player be hurt by another player (or their pet) now? Never in a Peaceful world */
+  /**
+   * may this player be hurt by another player (or their pet) now? Never in a Peaceful world, nor in
+   * One Block (an island each: players visit and look round, nobody fights; the user, 2026-12-08)
+   */
   private pvpOpen(playerId: string) {
-    return !this.sim.peaceful && this.canBeHit(playerId)
+    return !this.sim.peaceful && !this.oneBlock && this.canBeHit(playerId)
   }
   /** planted things ("x,y,z") that may still grow: crops, stems, bushes, saplings, reeds, cacti */
   crops = new Set<string>()
@@ -392,6 +396,10 @@ export class GameSession {
   private isleWaves: { owner: string; type: MobTypeId; at: number }[] = []
   /** when the Skyfarer may next land on each island (owner -> world time) */
   private isleVisitAt = new Map<string, number>()
+  /** when an island may next be told an animal found no room on it (owner -> world time) */
+  private isleCrowdedAt = new Map<string, number>()
+  /** when an island may next be told it keeps all the animals it can (owner -> world time) */
+  private isleFullAt = new Map<string, number>()
   /** the players of the last tick (where a hit came from, relative to them) */
   private players: SimPlayer[] = []
   /** alembics that may be brewing (checked once a second) */
@@ -797,6 +805,17 @@ export class GameSession {
     if (!ob || ob.islands.size < 2) return true
     const isle = ob.zoneAt(x, z)
     return !isle || isle.owner === '' || ob.belongs(isle, p.key ?? `guest:${p.id}`)
+  }
+
+  /**
+   * One Block: a visitor stands on another island's ground (not its owner or team). Visitors are ghosts:
+   * they fly, look, and are no one's business (not seen, not hit, not noticed by monsters, no pickups).
+   */
+  isleVisiting(x: number, z: number, key: string) {
+    const ob = this.oneBlock
+    if (!ob || ob.islands.size < 2) return false
+    const isle = ob.zoneAt(x, z)
+    return !!isle && isle.owner !== '' && !ob.belongs(isle, key)
   }
 
   private dropFurnace(x: number, y: number, z: number) {
@@ -1251,11 +1270,14 @@ export class GameSession {
 
   /**
    * One Block: the island of `owner` ('' in single player), made in the next free slot (its wooden
-   * platform and first block put down) when they have none; a block missing from it comes back. Null
-   * when no slot is left.
+   * platform and first block put down, and a wooden pickaxe into its player's inventory `inv`) when they
+   * have none; a block missing from it comes back. Null when no slot is left; `made`: it is new.
    */
-  ensureIsland(owner: string): Island | null {
+  ensureIsland(owner: string, inv?: Inventory): { isle: Island; made: boolean } | null {
     this.oneBlock ??= new OneBlock(this.random)
+    // nobody walks up onto an island's block (mobs.ts moveTo); animals are kept by the island's own room
+    this.sim.noStand = isIsleCell
+    this.sim.keepRoomAt = (x, z) => this.isleKeepRoom(x, z)
     const got = this.oneBlock.ensure(owner)
     if (!got) return null
     const { isle } = got
@@ -1268,8 +1290,10 @@ export class GameSession {
           if (here === B.air || here === B.unloaded) this.setBlock(isle.x + dx, isle.y - 1, isle.z + dz, OneBlock.PLATFORM_BLOCK)
         }
       this.setBlock(isle.x, isle.y, isle.z, OneBlock.FIRST_BLOCK)
+      // its player starts with a wooden pickaxe (in hand: a new player's inventory is empty)
+      inv?.add(OneBlock.STARTER_TOOL, 1)
     } else if (!this.isleSolid(isle)) this.setBlock(isle.x, isle.y, isle.z, this.oneBlock.refill(isle))
-    return isle
+    return got
   }
 
   /** the islands, for a save (null: not a One Block world) */
@@ -1280,6 +1304,30 @@ export class GameSession {
   /** a save's islands (their blocks are edits, loaded with the world) */
   loadOneBlock(data: unknown) {
     ;(this.oneBlock ??= new OneBlock(this.random)).load(data)
+    this.sim.noStand = isIsleCell
+    this.sim.keepRoomAt = (x, z) => this.isleKeepRoom(x, z)
+  }
+
+  /**
+   * One Block: how many more animals the island at (x, z) may keep (ISLE_KEEP: the block's, their young,
+   * its pets), so every island's animals can have young however many islands the sky holds; null: no
+   * island there (the world's limit)
+   */
+  private isleKeepRoom(x: number, z: number) {
+    const isle = this.oneBlock?.zoneAt(x, z)
+    if (!isle) return null
+    let have = 0
+    for (const m of this.sim.mobs.values())
+      if (m.keep && !m.town && !m.cart && !MOB_DEFS[m.type].hostile && Math.abs(m.x - isle.x) <= ISLE_ZONE && Math.abs(m.z - isle.z) <= ISLE_ZONE) have++
+    return ISLE_KEEP - have
+  }
+
+  /** feeding or taming found the island at (x, z) full (ISLE_KEEP): its panel says so, now and then */
+  private isleFull(x: number, z: number) {
+    const isle = this.oneBlock?.zoneAt(x, z)
+    if (!isle || this.time < (this.isleFullAt.get(isle.owner) ?? 0)) return
+    this.isleFullAt.set(isle.owner, this.time + ISLE_FULL_EVERY)
+    this.isleNews(isle, 'full')
   }
 
   /** what a player's panel shows: the island they play (their team's, else their own; null: none) */
@@ -1365,6 +1413,23 @@ export class GameSession {
     return true
   }
 
+  /**
+   * One Block: an island handed to another key (a guest's progress carried to the account they signed in
+   * with): its monsters, Wyrm, waves and timers go with it. False: nothing moved (see OneBlock.rekey)
+   */
+  rekeyIsland(from: string, to: string) {
+    if (!this.oneBlock?.rekey(from, to)) return false
+    for (const m of [this.isleRegen, this.isleVisitAt, this.isleCrowdedAt, this.isleFullAt]) {
+      const v = m.get(from)
+      if (v === undefined) continue
+      m.delete(from)
+      m.set(to, v)
+    }
+    for (const w of this.isleWaves) if (w.owner === from) w.owner = to
+    for (const m of this.sim.mobs.values()) if (m.isle === from) m.isle = to
+    return true
+  }
+
   /** One Block: player `key` leaves the team they are on (they play their own island again). False: on none */
   leaveIsland(key: string) {
     const left = this.oneBlock?.leave(key)
@@ -1388,9 +1453,9 @@ export class GameSession {
     if (extra) this.stock(key, extra)
   }
 
-  /** reward: with a phase finished or the Wyrm fallen, where its chest went (IslandView.w) */
-  private isleNews(isle: Island, news: IsleNews, reward?: 1 | 2) {
-    this.events.onIsland?.(isle.owner, reward ? { ...islandView(isle), w: reward } : islandView(isle), news)
+  /** reward: with a phase finished or the Wyrm fallen, where its chest went (IslandView.w); creature: what came (m, mn) */
+  private isleNews(isle: Island, news: IsleNews, reward?: 1 | 2, creature?: Pick<IslandView, 'm' | 'mn'>) {
+    this.events.onIsland?.(isle.owner, { ...islandView(isle), ...(reward ? { w: reward } : {}), ...creature }, news)
   }
 
   /** the island's block was broken (it is air for now): the next one, its chest, creature, phase (its reward chest), wave or Wyrm */
@@ -1401,8 +1466,14 @@ export class GameSession {
     this.setBlock(x, y, z, r.block)
     if (r.chest) this.isleChest(editKey(x, y, z), r.chest, r.rarity)
     let news: IsleNews = r.chest ? (r.rarity === 2 ? 'chest_epic' : r.rarity === 1 ? 'chest_rare' : 'chest') : r.rare ? 'lucky' : 'block'
-    // (a chest's news stays: its sparkle and banner matter more)
-    if (r.mob !== null && this.isleCreature(isle, r.mob) && !r.chest) news = 'mob'
+    // a creature with it (a chest's news stays: its sparkle and banner matter more); an animal the island
+    // has no room for: now and then the panel says so (a bigger island has room for more)
+    const came = r.mob !== null ? this.isleCreature(isle, r.mob) : 0
+    if (came && !r.chest) news = 'mob'
+    else if (r.mob !== null && !came && !MOB_DEFS[r.mob].hostile && news === 'block' && this.time >= (this.isleCrowdedAt.get(isle.owner) ?? 0)) {
+      news = 'crowded'
+      this.isleCrowdedAt.set(isle.owner, this.time + ISLE_CROWDED_EVERY)
+    }
     // a phase finished: its reward chest beside the block, and a little experience (more each phase)
     const reward = r.reward ? this.isleReward(isle, r.reward, 4 + 3 * isle.stage) : undefined
     if (r.stage !== null) {
@@ -1432,7 +1503,7 @@ export class GameSession {
     this.events.onSpell?.(kind, x + 0.5, y + 0.5, z + 0.5)
     // a monster comes with the next block: the block smoulders red now (its growl, the panel's warning)
     if (r.warn !== null) this.events.onSpell?.('isle_warn', x + 0.5, y + 1.05, z + 0.5)
-    this.isleNews(isle, news, reward)
+    this.isleNews(isle, news, reward, news === 'mob' && r.mob !== null ? { m: r.mob, mn: came } : undefined)
     return r.block
   }
 
@@ -1483,14 +1554,17 @@ export class GameSession {
     return 2
   }
 
-  /** a living player or a creature in cell (x, y, z) (a player's y is their eyes) */
-  private cellTaken(x: number, y: number, z: number) {
+  /**
+   * a living player or a creature in cell (x, y, z) (a player's y is their eyes); mobs: the creatures to
+   * look at (every one; mobsBy: those near a few cells, as a sky of islands holds hundreds)
+   */
+  private cellTaken(x: number, y: number, z: number, mobs: Iterable<Mob> = this.sim.mobs.values()) {
     const w = PLAYER_HALF_WIDTH
     for (const p of this.players) {
       const feet = p.y - EYE_HEIGHT
       if (!p.dead && p.x + w > x && p.x - w < x + 1 && p.z + w > z && p.z - w < z + 1 && feet + PLAYER_HEIGHT > y && feet < y + 1) return true
     }
-    for (const m of this.sim.mobs.values()) {
+    for (const m of mobs) {
       const d = MOB_DEFS[m.type]
       const s = m.age < 0 ? 0.5 : 1
       const h = (d.width * s) / 2
@@ -1501,7 +1575,8 @@ export class GameSession {
 
   /**
    * open places to stand within `radius` of the island's block: the top of each column (a roof counts,
-   * the room under it does not: monsters come out of doors), feet cells as x, y, z
+   * the room under it does not: monsters come out of doors), feet cells as x, y, z. Never the top of the
+   * block itself (it stays free to break) nor of leaves (a creature up a tree is stuck there).
    */
   private isleSpots(isle: Island, radius: number) {
     const out: number[] = []
@@ -1511,8 +1586,10 @@ export class GameSession {
       for (let dz = -radius; dz <= radius; dz++) {
         const bx = isle.x + dx
         const bz = isle.z + dz
-        for (let by = top; by >= bottom; by--) {
+        // from the column's top (the heightmap: the void round an island is empty, nothing to walk down)
+        for (let by = Math.min(top, this.world.topY(bx, bz)); by >= bottom; by--) {
           if (!this.world.isSolid(bx, by, bz)) continue
+          if ((dx === 0 && dz === 0 && by === isle.y) || LEAVES[this.world.getBlock(bx, by, bz)]) break
           const b = this.world.getBlock(bx, by + 1, bz)
           if (!this.world.isSolid(bx, by + 1, bz) && !this.world.isSolid(bx, by + 2, bz) && !BLOCK_DEFS[b]?.liquid) out.push(bx, by + 1, bz)
           break
@@ -1521,42 +1598,85 @@ export class GameSession {
     return out
   }
 
-  /** a spot from isleSpots (k: its index / 3), away from the players when one is (null: none) */
-  private isleSpotPick(spots: number[]) {
+  /**
+   * a spot from isleSpots (k: its index / 3): one with nobody in it first, then away from the players,
+   * then (`level`, for an animal) about that level, not up on a roof; the best there is (null: none)
+   */
+  private isleSpotPick(spots: number[], level?: number) {
     const n = spots.length / 3
     if (!n) return null
-    const far: number[] = []
+    const near = this.mobsBy(spots)
+    let best: number[] = []
+    let bestScore = -1
     for (let k = 0; k < n; k++) {
-      const sx = spots[k * 3] + 0.5
-      const sz = spots[k * 3 + 2] + 0.5
-      if (!this.players.some(p => (p.x - sx) ** 2 + (p.z - sz) ** 2 < 9)) far.push(k)
+      const sx = spots[k * 3]
+      const sy = spots[k * 3 + 1]
+      const sz = spots[k * 3 + 2]
+      const score =
+        (this.cellTaken(sx, sy, sz, near) ? 0 : 4) +
+        (this.players.some(p => (p.x - sx - 0.5) ** 2 + (p.z - sz - 0.5) ** 2 < 9) ? 0 : 2) +
+        (level === undefined || Math.abs(sy - level) <= 3 ? 1 : 0)
+      if (score > bestScore) {
+        bestScore = score
+        best = [k]
+      } else if (score === bestScore) best.push(k)
     }
-    const k = far.length ? far[Math.floor(this.random() * far.length)] : Math.floor(this.random() * n)
+    const k = best[Math.floor(this.random() * best.length)]
     return [spots[k * 3], spots[k * 3 + 1], spots[k * 3 + 2]] as const
   }
 
+  /** the creatures that may reach into a cell of the spots (x, y, z each): within 4 blocks of them (the Wyrm is 6 across) */
+  private mobsBy(spots: number[]) {
+    let x0 = Infinity
+    let z0 = Infinity
+    let x1 = -Infinity
+    let z1 = -Infinity
+    for (let k = 0; k < spots.length; k += 3) {
+      x0 = Math.min(x0, spots[k])
+      x1 = Math.max(x1, spots[k])
+      z0 = Math.min(z0, spots[k + 2])
+      z1 = Math.max(z1, spots[k + 2])
+    }
+    const out: Mob[] = []
+    for (const m of this.sim.mobs.values()) if (m.x > x0 - 4 && m.x < x1 + 5 && m.z > z0 - 4 && m.z < z1 + 5) out.push(m)
+    return out
+  }
+
   /**
-   * a creature that came with a block (only on an island with some room: false when there is too little,
-   * or when the island has its fill: 12 kept animals about it, 8 of its own monsters)
+   * a creature that came with a block, on an open place of the island (isleSpotPick: not in another
+   * creature, not on the block or on leaves; an animal about the block's level). Animals: while the island
+   * has room for one more (one for each ISLE_ROOM_PER places to stand round the block, ISLE_ANIMALS at
+   * most: the first 5 x 5 platform holds 6), and a farm animal new to the island brings its mate, so there
+   * is a pair to breed. Monsters: ISLE_MONSTERS of the island's own at most. How many came (0: no room).
    */
   private isleCreature(isle: Island, type: MobTypeId) {
-    const hostile = MOB_DEFS[type].hostile
+    const def = MOB_DEFS[type]
+    const hostile = def.hostile
     let have = 0
+    let kin = 0
     for (const m of this.sim.mobs.values()) {
       if (Math.abs(m.x - isle.x) > 32 || Math.abs(m.z - isle.z) > 32) continue
-      if (hostile ? m.isle === isle.owner : m.keep) have++
+      if (hostile ? m.isle !== isle.owner : !m.keep || m.town || m.cart || MOB_DEFS[m.type].hostile) continue
+      have++
+      if (m.type === type) kin++
     }
-    if (have >= (hostile ? 8 : 12)) return false
-    const spots = this.isleSpots(isle, 6)
-    if (spots.length < 12) return false
-    const at = this.isleSpotPick(spots)
-    if (!at) return false
-    const m = this.sim.spawnMob(type, at[0] + 0.5, at[1], at[2] + 0.5)
-    // an animal from the block is the island's for good; a monster came for a fight
-    if (hostile) m.isle = isle.owner
-    else m.keep = true
-    this.events.onSpell?.('blink', m.x, m.y + 0.6, m.z)
-    return true
+    const spots = this.isleSpots(isle, ISLE_ROOM_RADIUS)
+    const places = spots.length / 3
+    const room = places < 4 ? 0 : hostile ? ISLE_MONSTERS : Math.min(ISLE_ANIMALS, Math.floor(places / ISLE_ROOM_PER))
+    if (have >= room) return 0
+    const n = !hostile && def.ai === 'passive' && !!def.breed?.size && kin === 0 && have + 2 <= room ? 2 : 1
+    let came = 0
+    for (let k = 0; k < n; k++) {
+      const at = this.isleSpotPick(spots, hostile ? undefined : isle.y)
+      if (!at) break
+      const m = this.sim.spawnMob(type, at[0] + 0.5, at[1], at[2] + 0.5)
+      // an animal from the block is the island's for good; a monster came for a fight
+      if (hostile) m.isle = isle.owner
+      else m.keep = true
+      this.events.onSpell?.('blink', m.x, m.y + 0.6, m.z)
+      came++
+    }
+    return came
   }
 
   private isleWyrm(owner: string) {
@@ -1661,6 +1781,7 @@ export class GameSession {
   /** where the Skyfarer lands: an open cell within 3 of the block, about its level, 2 out from it if it can be */
   private isleTraderSpot(isle: Island): [number, number, number] | null {
     const spots = this.isleSpots(isle, 3)
+    const near = this.mobsBy(spots)
     let best: [number, number, number] | null = null
     let bestScore = -Infinity
     for (let k = 0; k < spots.length; k += 3) {
@@ -1668,7 +1789,7 @@ export class GameSession {
       const y = spots[k + 1]
       const z = spots[k + 2]
       if ((x === isle.x && z === isle.z) || Math.abs(y - isle.y) > 2) continue
-      if (isChest(this.world.getBlock(x, y - 1, z)) || this.cellTaken(x, y, z)) continue
+      if (isChest(this.world.getBlock(x, y - 1, z)) || this.cellTaken(x, y, z, near)) continue
       const score = -Math.abs((x - isle.x) ** 2 + (z - isle.z) ** 2 - 4) + this.random()
       if (score > bestScore) {
         bestScore = score
@@ -1977,6 +2098,10 @@ export class GameSession {
    */
   useMob(p: SimPlayer, mobId: number, inv: Inventory) {
     if (p.dead) return false
+    // One Block: an island's own animals are its team's to milk, shear, feed, tame or ride (visitors look;
+    // a trader trades with anyone)
+    const target = this.sim.mobs.get(mobId)
+    if (target && (target.keep || target.owner) && !target.town && !this.isleLets(p, Math.floor(target.x), Math.floor(target.z))) return false
     const r = this.sim.interact({ ...p, held: inv.held?.id }, mobId, inv.held?.id)
     if (r === 'take') inv.use(1)
     else if (r === 'wear') inv.damageHeld(1)
@@ -2460,7 +2585,7 @@ export class GameSession {
     if (!peddler && t.prof < 0) return null
     const hero = effectLevel(inv.effects, 'hero', this.time)
     return {
-      mobId, name: peddler ? (t.isle ? 'Skyfarer' : 'Peddler') : PROFESSIONS[t.prof].name, level: t.level, xp: t.xp, next: nextLevelXp(t), peddler, offers: offersOf(t, hero),
+      mobId, name: peddler ? (t.isle ? 'Trader' : 'Peddler') : PROFESSIONS[t.prof].name, level: t.level, xp: t.xp, next: nextLevelXp(t), peddler, offers: offersOf(t, hero),
       job: peddler ? null : this.jobView(p.id, t.prof, mobId)
     }
   }

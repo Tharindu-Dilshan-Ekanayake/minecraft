@@ -10,6 +10,10 @@
  *   GET  /api/rooms/worlds?ids=a,b     the world each live room runs (Join Friend)           (token)
  *   GET  /api/quickplay?exclude=W05    the busiest active world with a free public seat and no queue,
  *                                      or { create: true } when every active world is full
+ *   POST /api/quickplay/oneblock       { guestKey?, home?, exclude? } One Block's: first the world with the
+ *                                      player's island (the account's, token optional; else this browser
+ *                                      guest's; else `home`), then as Quick Play (a POST: the guest secret
+ *                                      rides in the body, never in an address)
  *   POST /api/queue                    { worldId, invite? } wait for a seat / still waiting: position,
  *                                      wait estimate, and a seat offer when it is the player's turn (token)
  *   POST /api/queue/leave              { worldId } stop waiting                               (token)
@@ -20,7 +24,7 @@
  * account id it returns is used. The invite code is only ever sent to the world's creator.
  */
 import { createEndpoint } from 'colyseus'
-import { verifyGameTokenCached } from '../bloxity/auth.ts'
+import { deviceGuestKey, verifyGameTokenCached } from '../bloxity/auth.ts'
 import { DEFAULT_WORLD, getStore, newInviteCode, worldDifficultyOf, worldModeOf, WORLD_ID_RE, type PlayerWorldPatch, type WorldSummary } from '../persist/index.ts'
 import { GEN_LATEST, GEN_VOID } from '../sim/worldgen.ts'
 import { START_TIME } from '../sim/time.ts'
@@ -194,20 +198,76 @@ const roomWorlds = createEndpoint('/api/rooms/worlds', { method: 'GET' }, async 
   }
 })
 
+/** the player key of a valid token, else null (for endpoints anyone may use that do more for a signed-in player) */
+const maybeAccount = async (ctx: Ctx): Promise<string | null> => {
+  const header = ctx.request?.headers.get('authorization') ?? ''
+  const token = header.startsWith('Bearer ') ? header.slice(7) : ''
+  if (!token) return null
+  const verified = await verifyGameTokenCached(token).catch(() => null)
+  const key = verified ? `legion_${verified.accountId}` : null
+  return key && allow(key) ? key : null
+}
+
+type MenuStore = Awaited<ReturnType<typeof getStore>>
+
+/**
+ * One Block's Quick Join: the world with the player's island, the One Block world played last under the
+ * first of `keys` that has one (the account's, then this browser guest's); else `hint`, the One Block world
+ * this browser remembers. Never a private or excluded one; null: none.
+ */
+const oneBlockHome = async (store: MenuStore, keys: (string | null)[], hint: string | undefined, exclude: Set<string>) => {
+  for (const key of keys) {
+    if (!key) continue
+    const entries = (await store.playerWorlds(key, MY_WORLDS_LIMIT)).filter(e => !exclude.has(e.worldId))
+    if (!entries.length) continue
+    const worlds = new Map((await store.worldSummaries(entries.map(e => e.worldId))).map(w => [w.worldId, w]))
+    const last = entries.filter(e => worlds.get(e.worldId)?.mode === 'oneblock' && !worlds.get(e.worldId)?.private).sort((a, b) => b.lastPlayed - a.lastPlayed)[0]
+    if (last) return worlds.get(last.worldId)!
+  }
+  if (hint && WORLD_ID_RE.test(hint) && !exclude.has(hint)) {
+    const [w] = await store.worldSummaries([hint])
+    if (w && w.mode === 'oneblock' && !w.private) return w
+  }
+  return null
+}
+
+/** Quick Play's pick: the busiest active world of `mode` with a free public seat and no queue, or { create: true } */
+const busiest = async (store: MenuStore, mode: ReturnType<typeof worldModeOf>, exclude: Set<string>) => {
+  const now = Date.now()
+  // active worlds with a free public seat; a world with a queue is full for newcomers
+  const open = (await store.activeWorlds(now - ACTIVE_MS, BROWSE_SCAN)).filter(w => !w.private && w.mode === mode && !exclude.has(w.worldId) && w.online < PUBLIC_SEATS)
+  const queues = open.length ? await store.queueCounts(open.map(w => w.worldId), now) : new Map<string, number>()
+  const pick = open.filter(w => !queues.get(w.worldId)).sort((a, b) => b.online - a.online || b.lastActiveAt - a.lastActiveAt)[0]
+  return pick ? { maxOnline: MAX_ONLINE, publicSeats: PUBLIC_SEATS, ...publicWorld(pick) } : { maxOnline: MAX_ONLINE, publicSeats: PUBLIC_SEATS, create: true as const }
+}
+
 const quickPlay = createEndpoint('/api/quickplay', { method: 'GET' }, async ctx => {
   const exclude = new Set(queryList(ctx as Ctx, 'exclude'))
   // the game mode chosen on the title: only worlds of that mode
   const mode = worldModeOf(queryList(ctx as Ctx, 'mode')[0])
   try {
-    const store = await getStore()
-    const now = Date.now()
-    // active worlds with a free public seat; a world with a queue is full for newcomers
-    const open = (await store.activeWorlds(now - ACTIVE_MS, BROWSE_SCAN)).filter(w => !w.private && w.mode === mode && !exclude.has(w.worldId) && w.online < PUBLIC_SEATS)
-    const queues = open.length ? await store.queueCounts(open.map(w => w.worldId), now) : new Map<string, number>()
-    const pick = open.filter(w => !queues.get(w.worldId)).sort((a, b) => b.online - a.online || b.lastActiveAt - a.lastActiveAt)[0]
-    return json(200, pick ? { maxOnline: MAX_ONLINE, publicSeats: PUBLIC_SEATS, ...publicWorld(pick) } : { maxOnline: MAX_ONLINE, publicSeats: PUBLIC_SEATS, create: true })
+    return json(200, await busiest(await getStore(), mode, exclude))
   } catch (e) {
     console.warn('[menu] quick play failed:', (e as Error).message)
+    return json(503, { error: 'worlds unavailable' })
+  }
+})
+
+/**
+ * One Block's Quick Join (played online only): back to the player's island, busy or not (a home there
+ * takes a reserved seat); else as Quick Play. A POST, so the browser's guest secret stays out of addresses.
+ */
+const quickPlayOneBlock = createEndpoint('/api/quickplay/oneblock', { method: 'POST' }, async ctx => {
+  const body = ((ctx as Ctx).body ?? {}) as { exclude?: unknown; home?: unknown; guestKey?: unknown }
+  const exclude = new Set((Array.isArray(body.exclude) ? body.exclude : []).filter((id): id is string => typeof id === 'string' && WORLD_ID_RE.test(id)).slice(0, MAX_IDS))
+  try {
+    const store = await getStore()
+    const guest = deviceGuestKey(body.guestKey)
+    const home = await oneBlockHome(store, [await maybeAccount(ctx as Ctx), guest && allow(guest) ? guest : null], typeof body.home === 'string' ? body.home : undefined, exclude)
+    if (home) return json(200, { maxOnline: MAX_ONLINE, publicSeats: PUBLIC_SEATS, ...publicWorld(home), home: true })
+    return json(200, await busiest(store, 'oneblock', exclude))
+  } catch (e) {
+    console.warn('[menu] One Block quick play failed:', (e as Error).message)
     return json(503, { error: 'worlds unavailable' })
   }
 })
@@ -347,4 +407,4 @@ const reserve = createEndpoint('/api/worlds/reserve', { method: 'POST' }, async 
   }
 })
 
-export const menuEndpoints = { browse, info, myWorlds, updateMyWorld, roomWorlds, quickPlay, queueJoin, queueLeave, reserve }
+export const menuEndpoints = { browse, info, myWorlds, updateMyWorld, roomWorlds, quickPlay, quickPlayOneBlock, queueJoin, queueLeave, reserve }

@@ -21,6 +21,7 @@ export type Action =
   | 'minimap'
   | 'fullscreen'
   | 'swapHands'
+  | 'trade'
   | 'isleHome'
   | 'islePhases'
   | 'isleIslands'
@@ -53,6 +54,7 @@ export const ACTIONS: ActionInfo[] = [
   { id: 'minimap', name: 'Minimap On / Off', group: 'Game', def: 'KeyN' },
   { id: 'fullscreen', name: 'Full Screen', group: 'Game', def: 'KeyF' },
   { id: 'swapHands', name: 'Swap Hands', group: 'Game', def: 'KeyX' },
+  { id: 'trade', name: 'Trade (near a trader)', group: 'Game', def: 'KeyR' },
   { id: 'isleHome', name: 'Home (One Block)', group: 'Game', def: 'KeyH' },
   { id: 'islePhases', name: 'Phases (One Block)', group: 'Game', def: 'KeyJ' },
   { id: 'isleIslands', name: 'Islands and Team (One Block)', group: 'Game', def: 'KeyK' },

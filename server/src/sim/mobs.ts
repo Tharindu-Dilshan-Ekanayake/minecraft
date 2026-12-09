@@ -396,6 +396,8 @@ export type SimEvents = {
   /** a player (or their wolf) brought a creature down; a player tamed one (achievements, jobs) */
   onKill?(playerId: string, type: number): void
   onTame?(playerId: string, type: number): void
+  /** a player fed or tried to tame an animal where no more may be kept (roomToKeep): the food stays theirs */
+  onFull?(x: number, z: number): void
   /** content phase 10: something to see and hear: fangs (a hexer's, at x y z), drink (a hag), cure / cured, work (found work), convert (risen hollow), horn (a raid comes), victory, peddler */
   onSpell?(kind: string, x: number, y: number, z: number): void
   /** content phase 11: a player got onto a cart (mobId) or off it (null) */
@@ -515,6 +517,13 @@ export class MobSim {
   private playerFoes = new Map<string, { id: string; until: number }>()
   /** may a tamed wolf bite this player now? (the session: not while their spawn guard lasts) */
   canBite: (playerId: string) => boolean = () => true
+  /** One Block: cells nobody walks up onto (an island's block: it stays free to break); null: none */
+  noStand: ((x: number, y: number, z: number) => boolean) | null = null
+  /**
+   * One Block: how many more animals may be kept at (x, z): the island's own room (ISLE_KEEP), not the
+   * world's; null there (or no hook): the world's KEEP_LIMIT
+   */
+  keepRoomAt: ((x: number, z: number) => number | null) | null = null
   /** players finding their feet after a (re)spawn (safeSpawn): the calm's earliest and latest end (sim time), the
    *  spots (x, z pairs: a multiplayer respawn gives the spawn spot and the bed, the player is back at either) */
   private safe = new Map<string, { soft: number; until: number; spots: number[] }>()
@@ -878,7 +887,7 @@ export class MobSim {
       const c = COLORS.indexOf(held.slice(0, -4) as Color)
       if (c < 0 || c === (mob.color ?? 0)) return null
       mob.color = c
-      mob.keep = mob.keep || this.keptCount() < KEEP_LIMIT
+      mob.keep = mob.keep || this.roomToKeep(mob.x, mob.z)
       return 'take'
     }
     if (held === 'shears' && def.shear && mob.sheared <= 0 && mob.age >= 0) {
@@ -906,7 +915,7 @@ export class MobSim {
       return 'none'
     }
     if (def.tame && held === def.tame.item && mob.angry <= 0) {
-      if (this.keptCount() >= KEEP_LIMIT) return null
+      if (!this.roomOrSay(mob.x, mob.z)) return null
       if (this.random() < def.tame.chance) {
         mob.owner = key
         mob.keep = true
@@ -932,16 +941,31 @@ export class MobSim {
 
   /** food for an animal: a baby grows faster, an adult falls in love (not again too soon) */
   private feed(mob: Mob) {
-    const keep = mob.keep || this.keptCount() < KEEP_LIMIT
+    const keep = mob.keep || this.roomToKeep(mob.x, mob.z)
     if (mob.age < 0) {
       mob.age *= 0.9
       mob.keep = keep
       return true
     }
     if (mob.love > 0 || mob.breedCd > 0) return false
+    // no room here for the young it would have: it does not eat (One Block's panel says the island is full)
+    if (!this.roomOrSay(mob.x, mob.z)) return false
     mob.love = LOVE_SECONDS
     mob.keep = keep
     return true
+  }
+
+  /** room to keep one more animal at (x, z): the world's KEEP_LIMIT, or One Block's island's (keepRoomAt) */
+  private roomToKeep(x: number, z: number) {
+    const room = this.keepRoomAt?.(x, z)
+    return room !== null && room !== undefined ? room > 0 : this.keptCount() < KEEP_LIMIT
+  }
+
+  /** roomToKeep for a player's feeding or taming: no room, and they are told (onFull) */
+  private roomOrSay(x: number, z: number) {
+    if (this.roomToKeep(x, z)) return true
+    this.events.onFull?.(x, z)
+    return false
   }
 
   /** kept animals (townsfolk have their own limit) */
@@ -1168,7 +1192,7 @@ export class MobSim {
     for (let k = 0; k < n; k++) {
       const c = this.spawnMob(MobType.chicken, x + (this.random() - 0.5) * 0.4, gy, z + (this.random() - 0.5) * 0.4)
       c.age = -BABY_SECONDS
-      c.keep = this.keptCount() < KEEP_LIMIT
+      c.keep = this.roomToKeep(x, z)
     }
     return n
   }
@@ -2109,7 +2133,7 @@ export class MobSim {
   private breed(a: Mob, b: Mob) {
     a.love = b.love = 0
     a.breedCd = b.breedCd = BREED_COOLDOWN
-    if (this.keptCount() >= KEEP_LIMIT) return
+    if (!this.roomToKeep(a.x, a.z)) return
     const baby = this.spawnMob(a.type, (a.x + b.x) / 2, Math.max(a.y, b.y), (a.z + b.z) / 2)
     baby.age = -BABY_SECONDS
     baby.keep = true
@@ -2185,6 +2209,8 @@ export class MobSim {
     // a void world's edge (nothing below at all: VoxelWorld.groundY -100): nobody walks off, not even after
     // someone; a knock still sends them over
     if (!knockback && ground < -50) return false
+    // One Block: nobody walks up onto an island's block (one already on it walks off; a knock may put one there)
+    if (!knockback && this.noStand && (bx !== Math.floor(mob.x) || bz !== Math.floor(mob.z)) && this.noStand(bx, ground - 1, bz)) return false
     if (ground > mob.y + 0.05 && this.world.isSolid(bx, ground + 1, bz)) return false // no headroom
     const standOn = Math.max(feet, ground)
     // (the cell on the ground too: deep water or lava lies over it, under where the mob's feet are now)

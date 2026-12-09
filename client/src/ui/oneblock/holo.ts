@@ -26,6 +26,10 @@ export default class IsleHolo {
   private lastY = -1
   private lastS = -1
   private lastO = -1
+  /** the viewport size, read on resize only (as the waypoint labels do): read each frame after the HUD's
+   *  writes, it made the browser lay the page out again every frame the words showed */
+  private w = window.innerWidth
+  private h = window.innerHeight
 
   constructor() {
     this.el.className = 'ob-holo'
@@ -34,6 +38,10 @@ export default class IsleHolo {
     this.line = this.el.lastElementChild as HTMLElement
     this.el.style.display = 'none'
     document.body.appendChild(this.el)
+    window.addEventListener('resize', () => {
+      this.w = window.innerWidth
+      this.h = window.innerHeight
+    })
   }
 
   /** the island's block (null: no island: nothing shows) */
@@ -68,10 +76,13 @@ export default class IsleHolo {
     this.el.classList.toggle('warn', warn)
   }
 
-  /** each frame: over the block, smaller and fainter further off; hidden behind the eye, far away or when nothing is to be said */
-  update(camera: THREE.Camera, now: number, active: boolean) {
+  /**
+   * each frame: over the block, smaller and fainter further off; hidden behind the eye, far away or when
+   * nothing is to be said. quiet: the big banner is up (it says the same): only a warning shows
+   */
+  update(camera: THREE.Camera, now: number, active: boolean, quiet = false) {
     const at = this.at
-    const live = active && !!at && (this.warnName !== '' || now < this.until)
+    const live = active && !!at && (this.warnName !== '' || (!quiet && now < this.until))
     if (!live || !at) return this.hide()
     const dx = at.x + 0.5 - camera.position.x
     const dz = at.z + 0.5 - camera.position.z
@@ -83,8 +94,8 @@ export default class IsleHolo {
     // the words just over it; close by, looking down at the block, that may be above the view: they stay in sight
     const v = this.v.set(at.x + 0.5, at.y + 1.45, at.z + 0.5).project(camera)
     const s = Math.round(100 * Math.max(0.55, Math.min(1, 7 / Math.max(1, dist)) ** 0.5)) / 100
-    const x = Math.round((v.x * 0.5 + 0.5) * window.innerWidth)
-    const y = Math.round(Math.max(v.z > 1 ? 0 : (-v.y * 0.5 + 0.5) * window.innerHeight, 56 * s + 10))
+    const x = Math.round((v.x * 0.5 + 0.5) * this.w)
+    const y = Math.round(Math.max(v.z > 1 ? 0 : (-v.y * 0.5 + 0.5) * this.h, 56 * s + 10))
     const o = Math.round(100 * (dist < FADE_FROM ? 1 : Math.max(0, 1 - (dist - FADE_FROM) / (SHOW_WITHIN - FADE_FROM)))) / 100
     if (!this.shown) {
       this.el.style.display = ''

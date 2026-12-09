@@ -12,76 +12,20 @@
  *   guest worlds show to everyone on the device (a world made before signing in, or in the
  *   moment before the portal says who is playing, must never go missing). Played signed in,
  *   a guest world becomes the account's (ui saveGame).
+ * - An account's worlds are kept in the account too (saves/cloud.ts), so every device signed in to
+ *   it has them; this file is the device's own copy, which always works with no internet.
  * - Backups: a world as one file (exportWorld / importWorld), to keep or to move to another device.
  */
 import { VoxelWorld } from '../../../server/src/sim/voxel.ts'
-import { difficultyOf, type Difficulty } from '../../../server/src/sim/difficulty.ts'
+import { BACKUP_MAX, cleanWorldName, decodeBackup, encodeBackup, fromBase64, newWorldId, toBase64, type Spot, type WorldInfo, type WorldMeta, type WorldSave } from './format'
 
-export type WorldMeta = {
-  id: string
-  /** who it belongs to: "user:<Bloxity userId>" or "guest" */
-  owner: string
-  name: string
-  /** the game mode it was made in (worlds from before creative have survival) */
-  mode: GameMode
-  /** a Survival world's difficulty, chosen when it was made and never changed (none: Normal) */
-  difficulty?: Difficulty
-  seed: number
-  created: number
-  lastPlayed: number
-  /** seconds played */
-  playTime: number
-  /** small JPEG data URL of the last view ('' = none yet) */
-  thumb: string
-}
-
-export type GameMode = 'survival' | 'creative' | 'oneblock'
-/** a saved world's game mode (anything unknown is survival) */
-export const modeOf = (w: { mode?: unknown }): GameMode => (w.mode === 'creative' || w.mode === 'oneblock' ? w.mode : 'survival')
-/** a game mode's name on screen */
-export const modeName = (m: GameMode) => (m === 'creative' ? 'Creative' : m === 'oneblock' ? 'One Block' : 'Survival')
-/** a saved world's difficulty (only a Survival world can be Peaceful; anything else is Normal) */
-export const difficultyOfWorld = (w: { mode?: unknown; difficulty?: unknown }): Difficulty => (modeOf(w) === 'survival' ? difficultyOf(w.difficulty) : 'normal')
-
-export type Spot = { x: number; y: number; z: number }
-export type WorldSave = {
-  v: 3
-  seed: number
-  /** world generation version: 2 = finer biomes and structures (content phase 7); older saves have none = 1 */
-  gen?: number
-  /** VoxelWorld.packAllEdits() */
-  edits: Uint8Array
-  pos: Spot
-  spawn: Spot
-  inventory: unknown
-  survival: unknown
-  time: number
-  furnaces: unknown
-  chests: unknown
-  waypoints: unknown
-  /** fed, bred and tamed animals (content phase 6; older saves have none) */
-  mobs?: unknown
-  /** what is written on signs (2026-12; older saves have none) */
-  signs?: unknown
-  /** One Block worlds: the island (sim/oneblock.ts OneBlock.toJSON) */
-  oneblock?: unknown
-  /** head block of the player's bed (respawn point) */
-  bed?: Spot | null
-  /** the job taken from the townsfolk (server/src/sim/jobs.ts Job) */
-  job?: unknown
-}
+// the world's types and the backup format live in format.ts (the account worker uses them too)
+export { cleanWorldName, difficultyOfWorld, modeName, modeOf, newWorldId, type GameMode, type Spot, type WorldInfo, type WorldMeta, type WorldSave } from './format'
 
 const DB_NAME = 'mc-saves'
 const LEGACY_KEY = 'mc-world-v2'
 const LS_INDEX = 'mc-worlds-index'
 const LS_WORLD = 'mc-world-data-'
-
-const toBase64 = (b: Uint8Array) => {
-  let s = ''
-  for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000))
-  return btoa(s)
-}
-const fromBase64 = (s: string) => Uint8Array.from(atob(s), c => c.charCodeAt(0))
 
 const request = <T>(r: IDBRequest<T>) =>
   new Promise<T>((resolve, reject) => {
@@ -101,44 +45,8 @@ export const scopeOf = (userId: string | null | undefined) => (userId ? `user:${
 /** a world this scope may see and play: its own, and the device's guest worlds */
 const seenBy = (m: WorldMeta, scope: string) => m.owner === scope || m.owner === GUEST_SCOPE
 
-/** what a backup file says it is */
-const BACKUP_KIND = 'minebuild-world'
-/** a backup file bigger than this is not a world (the biggest real worlds are a few MB) */
-const BACKUP_MAX = 64 * 1024 * 1024
-type Backup = {
-  kind: typeof BACKUP_KIND
-  v: 1
-  name: string
-  mode: GameMode
-  /** none in backups made before difficulties: Normal */
-  difficulty?: Difficulty
-  seed: number
-  created: number
-  lastPlayed: number
-  playTime: number
-  thumb: string
-  /** the WorldSave, its edits as base64 */
-  save: Omit<WorldSave, 'edits'> & { edits: string }
-}
-const num = (v: unknown, fallback: number) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback)
-
 /** a world (saved, or the one being played) as a backup file */
-export const backupBlob = (meta: WorldMeta, save: WorldSave) => {
-  const b: Backup = {
-    kind: BACKUP_KIND,
-    v: 1,
-    name: meta.name,
-    mode: modeOf(meta),
-    difficulty: difficultyOfWorld(meta),
-    seed: meta.seed,
-    created: meta.created,
-    lastPlayed: meta.lastPlayed,
-    playTime: meta.playTime,
-    thumb: meta.thumb,
-    save: { ...save, edits: toBase64(save.edits) }
-  }
-  return new Blob([JSON.stringify(b)], { type: 'application/json' })
-}
+export const backupBlob = (meta: WorldInfo, save: WorldSave) => new Blob([encodeBackup(meta, save)], { type: 'application/json' })
 
 /** the file name of a world's backup ("My World" -> My-World.minebuild.json) */
 export const backupFileName = (name: string) => `${name.replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-') || 'world'}.minebuild.json`
@@ -155,13 +63,6 @@ export const downloadFile = (blob: Blob, fileName: string) => {
   a.remove()
   setTimeout(() => URL.revokeObjectURL(url), 60_000)
 }
-
-const MAX_NAME = 32
-/** a world name as shown in the list (no control characters / markup, 32 characters at most) */
-export const cleanWorldName = (v: string, fallback = 'New World') => v.replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, MAX_NAME) || fallback
-
-/** a new world id (sortable, unique enough for one device) */
-export const newWorldId = () => `w${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`
 
 /** a seed from what the player typed: empty = random, a seed (0..1) as is, anything else hashed */
 export const seedFrom = (text: string) => {
@@ -206,7 +107,8 @@ export default class Saves {
     }
   }
 
-  private async getMeta(id: string): Promise<WorldMeta | null> {
+  /** a world's list entry on this device (null: none here, or it cannot be read) */
+  async entry(id: string): Promise<WorldMeta | null> {
     const db = await this.db
     try {
       if (db) return ((await request(db.transaction('meta').objectStore('meta').get(id))) as WorldMeta) ?? null
@@ -255,7 +157,7 @@ export default class Saves {
 
   /** a world this scope may play (null when it is another account's or cannot be read) */
   async load(id: string, scope: string): Promise<WorldSave | null> {
-    const meta = await this.getMeta(id)
+    const meta = await this.entry(id)
     if (!meta || !seenBy(meta, scope)) return null
     const db = await this.db
     try {
@@ -278,6 +180,8 @@ export default class Saves {
         const t = db.transaction(['meta', 'data'], 'readwrite')
         t.objectStore('meta').put(meta)
         t.objectStore('data').put(save, meta.id)
+        // committed now, not when the page gets back to it (it may be closing)
+        t.commit?.()
         await done(t)
       } else {
         localStorage.setItem(LS_WORLD + meta.id, JSON.stringify({ ...save, edits: toBase64(save.edits) }))
@@ -294,14 +198,23 @@ export default class Saves {
 
   /** a new name for a world this scope sees; the updated entry (null when it is not theirs) */
   async rename(id: string, name: string, scope: string): Promise<WorldMeta | null> {
-    const meta = await this.getMeta(id)
+    const meta = await this.entry(id)
     if (!meta || !seenBy(meta, scope)) return null
     meta.name = cleanWorldName(name, meta.name)
     return (await this.putMeta(meta)) ? meta : null
   }
 
+  /** the account copy a world now matches (saves/cloud.ts, after an upload or a download); false: it is gone */
+  async markSynced(id: string, cloudAt: number, syncedPlay: number) {
+    const meta = await this.entry(id)
+    if (!meta) return false
+    meta.cloudAt = cloudAt
+    meta.syncedPlay = syncedPlay
+    return this.putMeta(meta)
+  }
+
   async remove(id: string, scope: string) {
-    const meta = await this.getMeta(id)
+    const meta = await this.entry(id)
     if (!meta || !seenBy(meta, scope)) return
     const db = await this.db
     try {
@@ -322,7 +235,7 @@ export default class Saves {
 
   /** a saved world as a backup file (null when this scope may not see it or it cannot be read) */
   async exportWorld(id: string, scope: string): Promise<Blob | null> {
-    const meta = await this.getMeta(id)
+    const meta = await this.entry(id)
     const save = meta && (await this.load(id, scope))
     if (!meta || !save || !(save.edits instanceof Uint8Array)) return null
     return backupBlob(meta, save)
@@ -331,36 +244,16 @@ export default class Saves {
   /** a backup file back as a new world of this scope: its list entry, or null when the file is not a world */
   async importWorld(file: Blob, scope: string): Promise<WorldMeta | null> {
     if (file.size > BACKUP_MAX) return null
-    let b: Backup
-    let edits: Uint8Array
+    let w: ReturnType<typeof decodeBackup> = null
     try {
-      b = JSON.parse(await file.text()) as Backup
-      if (!b || b.kind !== BACKUP_KIND || !b.save || typeof b.save.seed !== 'number' || !Number.isFinite(b.save.seed) || typeof b.save.edits !== 'string') return null
-      edits = fromBase64(b.save.edits)
+      w = decodeBackup(await file.text())
     } catch {
       return null
     }
-    // a place to stand only when it is one (else the world's spawn, as for a save without one)
-    const spot = (s: unknown) => {
-      const o = s as Spot | null
-      return o && [o.x, o.y, o.z].every(v => typeof v === 'number' && Number.isFinite(v)) ? { x: o.x, y: o.y, z: o.z } : undefined
-    }
-    const now = Date.now()
-    const meta: WorldMeta = {
-      id: newWorldId(),
-      owner: scope,
-      name: cleanWorldName(String(b.name ?? ''), 'Imported World'),
-      mode: modeOf(b),
-      // a backup keeps the difficulty the world was made with
-      difficulty: difficultyOfWorld(b),
-      seed: b.save.seed,
-      created: num(b.created, now),
-      lastPlayed: now,
-      playTime: Math.max(0, num(b.playTime, 0)),
-      thumb: typeof b.thumb === 'string' && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(b.thumb) ? b.thumb : ''
-    }
-    const save: WorldSave = { ...b.save, v: 3, edits, pos: spot(b.save.pos) as Spot, spawn: spot(b.save.spawn) as Spot }
-    return (await this.put(meta, save)) ? meta : null
+    if (!w) return null
+    // a new world of this scope, at the top of the list
+    const meta: WorldMeta = { id: newWorldId(), owner: scope, ...w.info, lastPlayed: Date.now() }
+    return (await this.put(meta, w.save)) ? meta : null
   }
 
   private kept = false
