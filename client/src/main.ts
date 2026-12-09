@@ -50,6 +50,7 @@ import { PROFESSIONS } from '../../server/src/sim/content/data/townsfolk.ts'
 import { scopeOf } from './saves'
 import { supportBlock } from './control/physics'
 import { Color } from 'three'
+import { nextGoal } from './goals'
 import { stageInfo } from '../../server/src/sim/oneblock.ts'
 
 // boot timeline (performance marks 'mb:*': read by the load-time test; a handful, once)
@@ -191,6 +192,7 @@ const featsUI = new FeatsUI(feats)
 feats.onUnlock = f => {
   featsUI.show(f)
   audio.playEffect('achieve')
+  renderGoal()
 }
 featsUI.onToggle = open => boxity.screen(open ? 'panel' : 'menu')
 document.querySelector('#feats')?.addEventListener('click', () => featsUI.open())
@@ -245,6 +247,16 @@ network.onDaily = m => {
 }
 const offerDaily = () => {
   if (dailyOffered || !ui.playing || ui.anyScreenOpen()) return
+  // a first ever session is for finding the feet: the gift waits for the next time
+  try {
+    if (!localStorage.getItem('minebuild-played')) {
+      localStorage.setItem('minebuild-played', '1')
+      dailyOffered = true
+      return
+    }
+  } catch {
+    /* no storage: the gift is offered as before */
+  }
   const state = world.online && dailyServer ? dailyServer : daily.state()
   if (!state.claimable) return
   dailyOffered = true
@@ -261,9 +273,73 @@ const offerDaily = () => {
 }
 control.onPlayable = () => setTimeout(offerDaily, 1800)
 // the job tracker: the errand taken from the townsfolk, top left while playing (jobs.ts)
+// top left: the next goal (Survival) above the job from a townsperson
+const notes = document.createElement('div')
+notes.className = 'hud-notes'
+document.body.appendChild(notes)
+const goalHud = document.createElement('div')
+goalHud.className = 'goal-hud hidden'
+notes.appendChild(goalHud)
 const jobHud = document.createElement('div')
 jobHud.className = 'job-hud hidden'
-document.body.appendChild(jobHud)
+notes.appendChild(jobHud)
+let goalShown = ''
+// goals the player skipped (kept per account on this device); the whole guide can be hidden (Options, Y)
+const SKIP_KEY = 'minebuild-goal-skips:'
+let skipScope = ''
+let skipped = new Set<string>()
+const skipsNow = () => {
+  const sc = scopeOf(boxity.getUser()?._id)
+  if (sc !== skipScope) {
+    skipScope = sc
+    try {
+      const raw = JSON.parse(localStorage.getItem(SKIP_KEY + sc) ?? '[]')
+      skipped = new Set(Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : [])
+    } catch {
+      skipped = new Set()
+    }
+  }
+  return skipped
+}
+const goalSurvival = () => ui.playing && !feats.creative && !document.body.classList.contains('oneblock')
+/** the first step of the story not done (or skipped) yet, in Survival only (Creative and One Block have their own play) */
+const renderGoal = () => {
+  const on = goalSurvival() && options.get().goals
+  const sk = skipsNow()
+  const g = on ? nextGoal(id => feats.has(id) || sk.has(id)) : null
+  const key = g ? `${g.layerIndex}.${g.index}.${g.goal.feat}` : on ? 'done' : ''
+  if (key === goalShown) return
+  goalShown = key
+  goalHud.classList.toggle('hidden', !key || key === 'done')
+  if (!g) return
+  goalHud.innerHTML = `<div class="goal-top"><small>Next goal <i>· ${g.layer}</i> ${g.index + 1}/${g.of}</small><button type="button" data-g="skip" title="Skip this goal" aria-label="Skip this goal">»</button><button type="button" data-g="hide" title="Hide the goal guide" aria-label="Hide the goal guide">×</button></div><b>${g.goal.text}</b><em>${g.goal.hint}</em>`
+}
+const skipGoal = () => {
+  const g = options.get().goals && goalSurvival() ? nextGoal(id => feats.has(id) || skipsNow().has(id)) : null
+  if (!g) return
+  skipsNow().add(g.goal.feat)
+  try {
+    localStorage.setItem(SKIP_KEY + skipScope, JSON.stringify([...skipped]))
+  } catch {
+    /* no storage: skipped for this visit */
+  }
+  renderGoal()
+}
+const toggleGuide = (on: boolean) => {
+  options.set({ goals: on })
+  if (!on && goalSurvival()) ui.toast(`Goal guide hidden: ${isMobile ? 'Options > Accessibility' : 'the Y key'} brings it back`, 3600)
+}
+goalHud.addEventListener('click', e => {
+  const what = (e.target as HTMLElement).closest('button')?.dataset.g
+  if (what === 'skip') skipGoal()
+  else if (what === 'hide') toggleGuide(false)
+})
+ui.onGoalKey = what => {
+  if (!goalSurvival()) return
+  if (what === 'skip') skipGoal()
+  else toggleGuide(!options.get().goals)
+}
+options.onChange(renderGoal)
 let jobShown = ''
 const renderJob = () => {
   const j = world.job
@@ -626,6 +702,7 @@ let lastTick = 0
   if (now - featsAt > 1000) {
     featsAt = now
     renderJob()
+    renderGoal()
     if (ui.playing) feats.tick(control.body.x, control.body.y, control.body.z)
     else {
       feats.flush()

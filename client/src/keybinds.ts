@@ -22,6 +22,8 @@ export type Action =
   | 'fullscreen'
   | 'swapHands'
   | 'trade'
+  | 'goalSkip'
+  | 'goalGuide'
   | 'isleHome'
   | 'islePhases'
   | 'isleIslands'
@@ -55,6 +57,8 @@ export const ACTIONS: ActionInfo[] = [
   { id: 'fullscreen', name: 'Full Screen', group: 'Game', def: 'KeyF' },
   { id: 'swapHands', name: 'Swap Hands', group: 'Game', def: 'KeyX' },
   { id: 'trade', name: 'Trade (near a trader)', group: 'Game', def: 'KeyR' },
+  { id: 'goalSkip', name: 'Skip This Goal (Survival)', group: 'Game', def: 'KeyG' },
+  { id: 'goalGuide', name: 'Goal Guide On / Off', group: 'Game', def: 'KeyY' },
   { id: 'isleHome', name: 'Home (One Block)', group: 'Game', def: 'KeyH' },
   { id: 'islePhases', name: 'Phases (One Block)', group: 'Game', def: 'KeyJ' },
   { id: 'isleIslands', name: 'Islands and Team (One Block)', group: 'Game', def: 'KeyK' },

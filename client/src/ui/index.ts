@@ -834,6 +834,8 @@ export default class UI {
         else options.set({ minimap: !options.get().minimap })
       }
       if (acts.includes('isleHome') && inWorld && this.world.island && !this.anyScreenOpen()) this.isleHome()
+      if (acts.includes('goalSkip') && inWorld && !this.anyScreenOpen()) this.onGoalKey?.('skip')
+      if (acts.includes('goalGuide') && inWorld && !this.anyScreenOpen()) this.onGoalKey?.('guide')
       if (acts.includes('trade') && inWorld && !this.anyScreenOpen()) this.tradePrompt.press()
       // One Block's pages: J the phases, K the islands (the same key closes them)
       for (const [act, kind] of [['islePhases', 'phases'], ['isleIslands', 'islands']] as const) {
@@ -1759,6 +1761,8 @@ export default class UI {
   /** an inventory-like screen or the world map is open (the game is not paused) */
   /** a screen owned elsewhere (the daily reward card) */
   extraOpen: (() => boolean) | null = null
+  /** the goal guide keys (main.ts): skip the goal shown, or the whole guide on / off */
+  onGoalKey: ((what: 'skip' | 'guide') => void) | null = null
 
   anyScreenOpen() {
     return (

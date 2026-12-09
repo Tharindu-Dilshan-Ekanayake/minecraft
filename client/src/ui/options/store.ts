@@ -34,6 +34,8 @@ export type Options = {
   minimap: boolean
   nameTags: boolean
   bubbles: boolean
+  /** Survival's "Next goal" box (the player may leave it off, or skip a goal) */
+  goals: boolean
   /** world chat (T): shown and usable */
   chat: boolean
 }
@@ -57,6 +59,7 @@ export const DEFAULTS: Options = {
   minimap: true,
   nameTags: true,
   bubbles: true,
+  goals: true,
   chat: true
 }
 
