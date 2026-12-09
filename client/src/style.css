@@ -391,7 +391,8 @@ body.title-photo .menu.start::after {
   position: fixed;
   color: white;
   left: 0%;
-  top: 0%;
+  /* under the platform's logo and tools (Boxity draws them in the top left corner of the game) */
+  top: 58px;
   padding: 5px;
   margin: 1px;
   border: 2px solid rgb(141, 139, 139);
@@ -3491,8 +3492,8 @@ body.inv-creative .bag { visibility: hidden; }
    the FPS counter when it shows) */
 body.oneblock .minimap,
 body.oneblock #tc-map { display: none; }
-body.oneblock .effects-list { top: calc(8px + var(--safe-t)); right: auto; left: calc(8px + var(--safe-l)); }
-body.oneblock:has(> .fps:not(.hidden)) .effects-list { top: calc(44px + var(--safe-t)); }
+body.oneblock .effects-list { top: calc(64px + var(--safe-t)); right: auto; left: calc(8px + var(--safe-l)); }
+body.oneblock:has(> .fps:not(.hidden)) .effects-list { top: calc(100px + var(--safe-t)); }
 .ob-head {
   display: flex;
   align-items: center;
@@ -4028,10 +4029,7 @@ body.mobile:not(.portrait) .ob-rec { display: none; }
 .trade-screen .tr-job-text em { font-style: normal; color: #5a4a20; }
 .trade-screen .tr-job-btn { flex: none; min-width: 110px; padding: 6px 10px; font-size: 13px; }
 .job-hud {
-  position: fixed;
-  top: 10px;
-  left: 10px;
-  z-index: 2;
+  position: static;
   display: flex;
   flex-direction: column;
   gap: 1px;
@@ -4053,7 +4051,63 @@ body.mobile:not(.portrait) .ob-rec { display: none; }
 .job-hud.ready em { color: #7cf08a; }
 .job-hud.ready em::after { content: ' - hand it in'; }
 /* touch: the joystick and buttons keep the corners; the tracker sits under the top edge still */
-@media (max-width: 600px) { .job-hud { font-size: 0.78rem; max-width: 52vw; padding: 4px 8px 5px; } }
+@media (max-width: 600px) { .job-hud, .goal-hud { font-size: 0.78rem; max-width: 52vw; padding: 4px 8px 5px; } }
+/* top left: the next goal over the job; each box is its own (the pair stacks, the touch corners stay clear) */
+.hud-notes {
+  position: fixed;
+  top: 64px;
+  left: 10px;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 46vw;
+  pointer-events: none;
+}
+.goal-hud {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 6px 10px 7px;
+  font-family: 'Pixelify Sans', Avenir, Helvetica, Arial, sans-serif;
+  font-size: 0.9rem;
+  color: #fff;
+  text-shadow: 2px 2px 0 #000;
+  background: rgba(0, 0, 0, 0.4);
+  border-left: 3px solid #6fd0ff;
+}
+.goal-hud.hidden { display: none; }
+.goal-hud small { font-size: 0.68rem; letter-spacing: 1.5px; text-transform: uppercase; color: #6fd0ff; }
+.goal-hud b { font-weight: normal; }
+.goal-hud small i { font-style: normal; }
+/* skip this goal (»), hide the guide (×): taps, or the mouse when the cursor is free (keys G and Y too) */
+.goal-hud { pointer-events: auto; }
+.goal-top { display: flex; align-items: center; gap: 4px; }
+.goal-top small { flex: 1 1 auto; min-width: 0; }
+.goal-top button {
+  flex: none;
+  width: 26px;
+  height: 22px;
+  padding: 0;
+  font: inherit;
+  font-size: 0.95rem;
+  line-height: 1;
+  color: #fff;
+  text-shadow: 1px 1px 0 #000;
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  cursor: pointer;
+}
+.goal-top button:hover { background: rgba(255, 255, 255, 0.3); }
+.goal-hud em { font-style: normal; font-size: 0.78rem; opacity: 0.85; }
+body.creative .goal-hud, body.oneblock .goal-hud { display: none; }
+body:has(> .fps:not(.hidden)) .hud-notes { top: 100px; }
+@media (max-width: 600px) {
+  .hud-notes { top: 58px; max-width: 40vw; gap: 4px; }
+  body:has(> .fps:not(.hidden)) .hud-notes { top: 94px; }
+  .goal-hud em, .goal-hud small i { display: none; }
+}
+@media (max-height: 420px) { .goal-hud em { display: none; } }
 /* One Block (2026-12-08): the monster warning, the words over the block, the Phases / Islands pages, an invite */
 .ob-buttons .hidden { display: none; }
 .ob-warn {
@@ -4323,3 +4377,32 @@ body.mobile:not(.portrait) .ob-buttons .ob-btn { font-size: 0.68rem; white-space
   .enter-screen .es-info { margin-top: -4px; font-size: 13px; }
   .enter-screen .es-tip { bottom: calc(2.5vh + env(safe-area-inset-bottom, 0px)); font-size: 12px; }
 }
+
+/* the platform's logo and tools (Boxity, top left of the game, about 52 px tall) cover the left of a portrait
+   phone's top buttons: that whole top right group (buttons, minimap, One Block panel, toasts) sits 46 px lower */
+body.mobile.portrait .tc-top { top: calc(56px + var(--safe-t)); }
+body.mobile.portrait .ob-panel { top: calc(66px + var(--safe-t) + 46px * var(--tc)); }
+/* with the minimap (Survival, Creative): the map stays at the very top right (clear of the logo, which is
+   on the left) and the buttons sit under it, two to a row, in the same right column (the map and its
+   coordinates end 126 px below its top). What hangs under the buttons (effects, toasts) moves down with them. */
+body.mobile.portrait:not(.oneblock):not(.realm-cinder):not(.realm-drift):has(> .minimap:not(.hidden)) {
+  --stack-end: calc(144px + var(--safe-t) + 3 * 54px * var(--tc));
+}
+body.mobile.portrait:not(.oneblock):not(.realm-cinder):not(.realm-drift):has(> .minimap:not(.hidden)) .minimap { top: calc(10px + var(--safe-t)); }
+body.mobile.portrait:not(.oneblock):not(.realm-cinder):not(.realm-drift):has(> .minimap:not(.hidden)) .tc-top {
+  top: calc(144px + var(--safe-t));
+  display: grid;
+  grid-template-columns: repeat(2, var(--small));
+  justify-content: end;
+}
+/* an odd one out (five buttons in multiplayer) sits in the right column, under the others */
+body.mobile.portrait:not(.oneblock):not(.realm-cinder):not(.realm-drift):has(> .minimap:not(.hidden)) .tc-top > :last-child:nth-child(odd) { grid-column: 2; }
+body.mobile.portrait:not(.oneblock):not(.realm-cinder):not(.realm-drift):has(> .minimap:not(.hidden)) .effects-list { top: calc(var(--stack-end) + 6px); }
+body.mobile.portrait:not(.oneblock):not(.realm-cinder):not(.realm-drift):has(> .minimap:not(.hidden)) .toast { top: max(28%, calc(var(--stack-end) + 6px)); }
+/* the Cinderlands, the Drift and One Block have no map: the map's old place under the buttons stays as it was */
+body.mobile.portrait .hud-notes { max-width: 36vw; }
+body.mobile.portrait .toast { top: max(28%, calc(206px + var(--safe-t, 0px) + 46px * var(--tc, 1))); }
+/* a phone held sideways is short: the goal box keeps to its step (the hint is in the guide) and a narrower width */
+body.mobile:not(.portrait) .hud-notes { max-width: 34vw; top: 58px; }
+body.mobile:not(.portrait) .goal-hud em { display: none; }
+body.mobile:not(.portrait):has(> .fps:not(.hidden)) .hud-notes { top: 94px; }

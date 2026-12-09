@@ -19,7 +19,7 @@ export type OptionsHost = {
 }
 
 type NumKey = 'fov' | 'distLow' | 'distMedium' | 'distHigh' | 'gui' | 'master' | 'music' | 'sfx' | 'sensitivity'
-type BoolKey = 'clouds' | 'showFps' | 'invert' | 'bobbing' | 'speedFov' | 'minimap' | 'nameTags' | 'bubbles' | 'chat'
+type BoolKey = 'clouds' | 'showFps' | 'invert' | 'bobbing' | 'speedFov' | 'minimap' | 'nameTags' | 'bubbles' | 'goals' | 'chat'
 type PageId = 'main' | 'video' | 'distances' | 'sounds' | 'controls' | 'keys' | 'access' | 'online' | 'chat' | 'language'
 
 type Item = { wide?: boolean } & (
@@ -304,6 +304,7 @@ export default class OptionsScreen {
           { kind: 'toggle', key: 'minimap', text: 'Minimap' },
           { kind: 'toggle', key: 'bobbing', text: 'Hand Bobbing' },
           { kind: 'toggle', key: 'speedFov', text: 'Speed FOV' },
+          { kind: 'toggle', key: 'goals', text: 'Goal Guide (Survival)', on: 'Shown', off: 'Hidden', wide: true },
           { kind: 'toggle', key: 'nameTags', text: 'Player Name Tags', on: 'Shown', off: 'Hidden', wide: true }
         ],
         note: 'GUI Scale changes the hotbar, hearts and hunger at once (small screens still shrink them to fit).'
