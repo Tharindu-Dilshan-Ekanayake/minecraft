@@ -1055,6 +1055,9 @@ export default class UI {
     if (icon && url) icon.style.backgroundImage = `url(${url})`
     this.modeBack.classList.toggle('creative', mode === 'creative')
     this.modeBack.classList.toggle('oneblock', mode === 'oneblock')
+    // (One Block's one play button is My World; Survival and Creative have Multiplayer and Single Player only)
+    const quickName = this.quickJoinBtn?.querySelector('.quick-name')
+    if (quickName && !this.quickFromTitle) quickName.textContent = this.quickName()
     const sub = this.quickJoinBtn?.querySelector('.quick-sub')
     if (sub) sub.textContent = mode === 'oneblock' ? 'Your own island in a shared sky' : 'Jump into the busiest world'
     this.quickJoinBtn?.setAttribute('title', mode === 'oneblock' ? 'Play One Block online: your own island, other players all round' : 'Jump into the busiest world of this mode')
@@ -1353,13 +1356,18 @@ export default class UI {
     else this.mpScreen.setStatus(text, bad)
   }
 
+  /** the button's own name: One Block's is My World (back to the player's island); the other modes have no such button now */
+  private quickName() {
+    return this.gameMode === 'oneblock' ? 'My World' : 'Quick Join'
+  }
+
   /** the Quick Join button's one line while it works (its own name again when done) */
   private quickSay(text: string, bad = false) {
     const b = this.quickJoinBtn
     if (!b) return
     const name = b.querySelector('.quick-name')
     if (name) name.textContent = text
-    b.classList.toggle('busy', text !== 'Quick Join')
+    b.classList.toggle('busy', text !== this.quickName())
     b.classList.toggle('bad', bad)
   }
 
@@ -1373,7 +1381,7 @@ export default class UI {
     if (!navigator.onLine) {
       if (this.gameMode === 'oneblock') {
         this.quickSay('No internet', true)
-        setTimeout(() => this.quickSay('Quick Join'), 1800)
+        setTimeout(() => this.quickSay(this.quickName()), 1800)
         return
       }
       this.openWorlds()
@@ -1386,11 +1394,11 @@ export default class UI {
     boxity.screen('lobby')
     try {
       const r = await this.quickPlay()
-      if (r === 'joined') this.quickSay('Quick Join')
+      if (r === 'joined') this.quickSay(this.quickName())
       else {
         // the button keeps the reason for a moment (it reads "World Full", "Server Offline"...)
         await new Promise(res => setTimeout(res, 1800))
-        this.quickSay('Quick Join')
+        this.quickSay(this.quickName())
       }
     } finally {
       this.quickFromTitle = false
