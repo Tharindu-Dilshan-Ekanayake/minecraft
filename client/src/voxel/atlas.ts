@@ -11,6 +11,7 @@ import { BLOCK_DEFS, FACE_TILES, PARTNER_ID, TEXTURE_NAMES, TINT, TINT_BIRCH, TI
 import { KIND_CODE, SHAPE_KIND, shapeBoxes } from '../../../server/src/sim/shapes.ts'
 import { ATLAS_TILES } from './mesher'
 import { COLOR_RGB, Tile, paintTexture } from './textures'
+import { atlasCacheOn, loadAtlasCache, saveAtlasCache } from './atlasCache'
 
 
 export const ATLAS_SIZE = ATLAS_TILES * 16
@@ -321,12 +322,14 @@ const paintStep = (s: number) => {
   else if (CHEST_TEX.has(name)) drawChest(x, y, name)
   else if (isBedTile(name)) drawBedTex(x, y, name)
 }
-const atlasFinished = () => {
+const atlasFinished = (fromCache = false) => {
   atlasDone = true
   // (boot timeline: when the last block picture was painted)
   performance.mark('mb:atlas')
   atlasTexture.needsUpdate = true
   resolveAtlas()
+  // painted (not loaded): kept on the device for the next launch, a little later, off the busy moments
+  if (!fromCache && atlasCacheOn) setTimeout(() => void saveAtlasCache(ATLAS_TILES, ctx.getImageData(0, 0, ATLAS_SIZE, ATLAS_SIZE).data), 4000)
 }
 
 /** every tile, now (nothing to do once painted): call before reading the atlas's pixels */
@@ -354,6 +357,18 @@ const paintTile = (i: number) => {
  * waited for the rest at once).
  */
 export const paintAtlasIdle = () => {
+  // a returning player: the pixels kept from last time are put in at once (nothing is painted); a first launch,
+  // a new version, or a browser that keeps nothing paints as before
+  void loadAtlasCache(ATLAS_TILES, ATLAS_SIZE * ATLAS_SIZE * 4).then(kept => {
+    if (atlasDone) return
+    if (!kept) return paintSlices()
+    ctx.putImageData(new ImageData(kept, ATLAS_SIZE, ATLAS_SIZE), 0, 0)
+    stepDone.fill(1)
+    atlasStep = ATLAS_STEPS
+    atlasFinished(true)
+  })
+}
+const paintSlices = () => {
   const step = () => {
     if (atlasDone) return
     ctx.imageSmoothingEnabled = false

@@ -22,6 +22,8 @@ const localBloxityEnv = (): Plugin => ({
 
 export default {
   plugins: [localBloxityEnv()],
+  // a new id per build: the painted block atlas kept on the device (voxel/atlasCache.ts) is for one build only
+  define: { __BUILD__: JSON.stringify(Date.now().toString(36)) },
   // the mob simulation is shared with the server (server/src/sim)
   server: { fs: { allow: ['..'] } },
   build: {
