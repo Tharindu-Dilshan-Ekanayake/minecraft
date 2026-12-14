@@ -10,6 +10,7 @@ import { menuEndpoints } from './api/menu.ts'
 import { statsEndpoints } from './api/stats.ts'
 import { onlineEndpoints } from './api/online.ts'
 import { saveEndpoints } from './api/saves.ts'
+import { knobEndpoints, startEvents } from './events.ts'
 import { checkContent, contentSummary } from './sim/checkContent.ts'
 import {
   BLOXITY_API_URL,
@@ -82,7 +83,8 @@ const server = defineServer({
   // GET /api/stats answers only when STATS_KEY is set (load tests)
   // GET /api/online (and POST /api/online/ping) is how many are playing now, for the title screen
   // /api/me/saves, /api/me/save...: single player worlds kept in the player's account (every device)
-  routes: createRouter({ health, webhook, ...menuEndpoints, ...statsEndpoints, ...onlineEndpoints, ...saveEndpoints })
+  // GET /api/knobs: what Boxity's events set now (single player follows it too)
+  routes: createRouter({ health, webhook, ...menuEndpoints, ...statsEndpoints, ...onlineEndpoints, ...saveEndpoints, ...knobEndpoints })
 })
 
 listen(server, port).then(() => {
@@ -90,4 +92,6 @@ listen(server, port).then(() => {
   console.log(
     `[bloxity] env=${BLOXITY_ENV} api=${BLOXITY_API_URL} game=${BLOXITY_GAME_SLUG}`
   )
+  // Boxity game events: declare the knobs, then follow the live values (nothing without the Boxity env)
+  startEvents()
 })

@@ -186,6 +186,8 @@ export default class Network {
   onFeat?: (kind: string, what: number | string) => void
   /** the daily reward: the server's state for this account (and `rec` to mirror; `claimed` after a claim) */
   onDaily?: (m: DailyMessage) => void
+  /** Boxity events: what the live events set (sent on joining and on every change) */
+  onKnobs?: (m: unknown) => void
   onRaid?: (info: RaidInfo | null) => void
   /** content phase 11: on a cart (its id) or off it (null); a cart's chest / funnel opened */
   onRide?: (mobId: number | null) => void
@@ -443,6 +445,7 @@ export default class Network {
     room.onMessage('spell', (m: { k: string; x: number; y: number; z: number }) => this.onSpell?.(m.k, m.x, m.y, m.z))
     room.onMessage('feat', (m: { kind: string; what: number | string }) => this.onFeat?.(m.kind, m.what))
     room.onMessage('daily', (m: DailyMessage) => this.onDaily?.(m))
+    room.onMessage('knobs', (m: unknown) => this.onKnobs?.(m))
     room.onMessage('raid', (m: RaidInfo | null) => this.onRaid?.(m))
     room.onMessage('ride', (m: { mobId: number | null }) => this.onRide?.(m?.mobId ?? null))
     room.onMessage('boss', (m: { name: string; left: number } | null) => this.onBoss?.(m))

@@ -15,6 +15,7 @@ import VoxelTerrain from '../voxel'
 import Control from '../control'
 import Network from '../network'
 import { GameSession, removalResult, type SessionWorld } from '../../../server/src/sim/session.ts'
+import { KNOB_DEFAULTS, type KnobValues } from '../../../server/src/sim/knobs.ts'
 import { FLAG_BABY, FLAG_SHEARED, FLAG_TAMED, MOB_DEFS, mobFlags, mobVariant, type RaidInfo, type SimPlayer } from '../../../server/src/sim/mobs.ts'
 import type { TradeView } from '../../../server/src/sim/session.ts'
 import type { FurnaceData, FurnaceSlot, Stack } from '../../../server/src/sim/furnace.ts'
@@ -394,6 +395,12 @@ export default class GameWorld {
   session: GameSession | null = null
   /** single player pause menu: the session stops */
   paused = false
+  /** Boxity events: the values single player's session follows (main.ts sets them; multiplayer: the server's own) */
+  knobs: KnobValues = KNOB_DEFAULTS
+  setKnobs(v: KnobValues) {
+    this.knobs = v
+    this.session?.setKnobs(v)
+  }
   private adapter: SessionWorld
   private accumulator = 0
   private statsTimer = 0
@@ -465,6 +472,8 @@ export default class GameWorld {
     )
     // the difficulty first: a Peaceful world lets no saved monster back in
     this.setPeaceful(!!opts.peaceful)
+    // Boxity events: the live values (spawns, crops, stars, rewards)
+    this.session.setKnobs(this.knobs)
     if (saved?.time) this.session.time = saved.time
     if (saved?.furnaces) this.session.furnaces.load(saved.furnaces)
     if (saved?.chests) this.session.chests.load(saved.chests)

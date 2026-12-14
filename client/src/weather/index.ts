@@ -16,6 +16,7 @@ import * as THREE from 'three'
 import { weatherAt, precipAt, strikeBetween, strikeRoll, type Weather as WeatherNow, type Precip } from '../../../server/src/sim/weather.ts'
 import { HEIGHT } from '../../../server/src/sim/constants.ts'
 import { quality, type Quality } from '../bloxity/quality'
+import type { EventWeather } from '../../../server/src/sim/knobs.ts'
 
 /** drops (or flakes) and the box round the player they fall in (blocks across, high), per preset */
 const LOOK: Record<Quality, { drops: number; box: number; height: number }> = {
@@ -36,6 +37,8 @@ uniform float uTime;
 uniform float uBox;
 uniform float uHeight;
 uniform float uSnow;
+uniform float uRise;
+uniform float uSize;
 uniform vec2 uDrift;
 uniform vec2 uWind;
 uniform sampler2D uTops;
@@ -44,6 +47,7 @@ uniform vec2 uTopsOrigin;
 attribute vec3 aCorner;
 varying vec2 vUv;
 varying float vFade;
+varying float vR;
 const float LOOP = ${LOOP.toFixed(1)};
 void main() {
   float r = aCorner.z;
@@ -58,7 +62,9 @@ void main() {
   vec2 xz = position.xy * uBox + uDrift + sway;
   xz = uCam.xz + mod(xz - uCam.xz + uBox * 0.5, uBox) - uBox * 0.5;
   float lo = uCam.y - uHeight * 0.5;
-  float y = lo + mod(position.z * uHeight - uTime * speed - lo, uHeight);
+  // (embers rise instead of falling: uRise 1)
+  float y = lo + mod(position.z * uHeight - uTime * speed * (1.0 - 2.0 * uRise) - lo, uHeight);
+  vR = r;
   // the highest block of its column (roofs, leaves, the ground): nothing falls below it
   float top = texture2D(uTops, (floor(xz) - uTopsOrigin + 0.5) / ${TOPS.toFixed(1)}).r * 255.0;
   vec3 base = vec3(xz.x, y, xz.y);
@@ -71,6 +77,7 @@ void main() {
   if (y < top || vFade <= 0.0) {
     gl_Position = vec4(0.0, 0.0, -2.0, 1.0);
     vUv = vec2(0.0);
+    vR = 0.0;
     return;
   }
   // rain: a thin streak along its fall, turned to face the eye; snow: a small square facing the eye
@@ -80,7 +87,7 @@ void main() {
   vec3 rainPos = base + across * aCorner.x * 0.045 - fall * aCorner.y * (0.5 + 0.4 * r);
   vec3 right = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
   vec3 up = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
-  float size = 0.11 + 0.09 * r;
+  float size = (0.11 + 0.09 * r) * uSize;
   vec3 snowPos = base + (right * aCorner.x + up * (aCorner.y - 0.5)) * size;
   vUv = aCorner.xy;
   gl_Position = projectionMatrix * viewMatrix * vec4(mix(rainPos, snowPos, uSnow), 1.0);
@@ -88,22 +95,49 @@ void main() {
 
 const fragment = /* glsl */ `
 uniform vec3 uColor;
+uniform vec3 uColor1;
+uniform vec3 uColor2;
+uniform vec3 uColor3;
 uniform float uAlpha;
 uniform float uSnow;
+uniform float uSquare;
 varying vec2 vUv;
 varying float vFade;
+varying float vR;
 void main() {
-  // rain: brightest at its head, fading up the streak; snow: a soft round flake
+  // rain: brightest at its head, fading up the streak; snow: a soft round flake (leaves, confetti: a square)
   float streak = mix(1.0, 0.1, vUv.y) * (1.0 - abs(vUv.x) * 1.6);
-  float flake = 1.0 - smoothstep(0.3, 1.0, length(vec2(vUv.x, vUv.y - 0.5) * 2.0));
+  vec2 q = vec2(vUv.x, vUv.y - 0.5) * 2.0;
+  float flake = mix(1.0 - smoothstep(0.3, 1.0, length(q)), 1.0 - step(0.78, max(abs(q.x), abs(q.y))), uSquare);
   float a = mix(streak, flake, uSnow) * uAlpha * vFade;
   if (a < 0.01) discard;
-  gl_FragColor = vec4(uColor, a);
+  // each flake one of four colours (all four the same for rain, snow and an island's flakes)
+  float pick = floor(vR * 4.0);
+  vec3 col = pick < 1.0 ? uColor : pick < 2.0 ? uColor1 : pick < 3.0 ? uColor2 : uColor3;
+  gl_FragColor = vec4(col, a);
 }`
 
 const RAIN_COLOR = new THREE.Color(0.62, 0.7, 0.84)
 const SNOW_COLOR = new THREE.Color(1, 1, 1)
 const BOLT_SEGMENTS = 18
+
+/**
+ * Boxity events (knobs `weather`): what falls everywhere under the open sky while the event runs, over
+ * the world's own weather (rain: the world's rain wherever it can rain, without the storms). Flakes in
+ * four colours, one draw call as ever. amount: share of the preset's drops; size: flake size; square:
+ * square flakes; rise: drifting up (embers); glow: lit at night too.
+ */
+type FlakeLook = { colors: [number, number, number, number]; amount: number; size: number; square: boolean; rise: boolean; glow: boolean }
+const EVENT_FLAKES: Partial<Record<EventWeather, FlakeLook>> = {
+  snow: { colors: [0xffffff, 0xf4f8ff, 0xffffff, 0xeaf2ff], amount: 1, size: 1, square: false, rise: false, glow: false },
+  leaves: { colors: [0xc8452c, 0xe07a23, 0xe8b23a, 0x9c5a2a], amount: 0.45, size: 1.15, square: true, rise: false, glow: false },
+  confetti: { colors: [0xff4d6d, 0xffd23f, 0x3bceac, 0x4d8bff], amount: 0.6, size: 0.95, square: true, rise: false, glow: false },
+  petals: { colors: [0xffb7d0, 0xffd6e5, 0xffffff, 0xf49ac1], amount: 0.45, size: 1.15, square: false, rise: false, glow: false },
+  embers: { colors: [0xff8a26, 0xffb347, 0xff5a1f, 0xffd27a], amount: 0.4, size: 0.75, square: false, rise: true, glow: true }
+}
+/** an event's rain: at least this much wherever rain can fall */
+const EVENT_RAIN = 0.75
+const flakeColors = [new THREE.Color(), new THREE.Color(), new THREE.Color(), new THREE.Color()]
 
 /** what the sky needs (sky/index.ts) */
 export type SkyWeather = { overcast: number; storm: number; flash: number }
@@ -158,11 +192,17 @@ export default class Weather {
       uBox: { value: LOOK.LOW.box },
       uHeight: { value: LOOK.LOW.height },
       uSnow: { value: 0 },
+      uRise: { value: 0 },
+      uSize: { value: 1 },
+      uSquare: { value: 0 },
       uDrift: { value: new THREE.Vector2() },
       uWind: { value: new THREE.Vector2() },
       uTops: { value: this.tops },
       uTopsOrigin: { value: new THREE.Vector2() },
       uColor: { value: new THREE.Color().copy(RAIN_COLOR) },
+      uColor1: { value: new THREE.Color().copy(RAIN_COLOR) },
+      uColor2: { value: new THREE.Color().copy(RAIN_COLOR) },
+      uColor3: { value: new THREE.Color().copy(RAIN_COLOR) },
       uAlpha: { value: 0.5 }
     }
     const mat = new THREE.ShaderMaterial({ uniforms: this.uniforms, vertexShader: vertex, fragmentShader: fragment, transparent: true, depthWrite: false, fog: false })
@@ -198,11 +238,17 @@ export default class Weather {
     uBox: { value: number }
     uHeight: { value: number }
     uSnow: { value: number }
+    uRise: { value: number }
+    uSize: { value: number }
+    uSquare: { value: number }
     uDrift: { value: THREE.Vector2 }
     uWind: { value: THREE.Vector2 }
     uTops: { value: THREE.DataTexture }
     uTopsOrigin: { value: THREE.Vector2 }
     uColor: { value: THREE.Color }
+    uColor1: { value: THREE.Color }
+    uColor2: { value: THREE.Color }
+    uColor3: { value: THREE.Color }
     uAlpha: { value: number }
   }
   private tops: THREE.DataTexture
@@ -238,6 +284,12 @@ export default class Weather {
   onStrike: ((distance: number) => void) | null = null
   /** tests and screenshots: a fixed weather instead of the world's (dev tooling) */
   force: { rain: number; storm: number; precip?: Precip } | null = null
+  /** Boxity events: what an event lets fall (main.ts sets it; 'none': the world's own weather) */
+  event: EventWeather = 'none'
+  /** the event's flakes shown now (eased in and out like the rest) */
+  private eventFlakes = 0
+  /** the last event flakes (kept while they ease out) */
+  private eventLook: FlakeLook | null = null
 
   /**
    * Every frame. `active`: in a world under an open sky realm (not on the title, the Cinderlands or the
@@ -247,7 +299,7 @@ export default class Weather {
     const now = this.now
     if (!active) {
       now.rain = now.storm = 0
-      this.rain = this.snow = this.flakes = 0
+      this.rain = this.snow = this.flakes = this.eventFlakes = 0
       this.sky.overcast = this.sky.storm = this.sky.flash = 0
       this.drops.visible = this.bolt.visible = false
       this.lastTime = NaN
@@ -262,15 +314,23 @@ export default class Weather {
       this.precipTimer = 0.5
       this.precip = this.force?.precip ?? precipAt(world.seed, cam.x, cam.y, cam.z, world.genVersion)
     }
+    // an event's rain: rain everywhere it can (snow on snowy ground), never a storm of its own
+    const ev = this.force ? 'none' : this.event
+    if (ev === 'rain') now.rain = Math.max(now.rain, EVENT_RAIN)
+    const evLook = EVENT_FLAKES[ev] ?? null
+    if (evLook) this.eventLook = evLook
     // ease towards what falls here (about 3 s)
     const k = Math.min(1, dt * 0.7)
     const dry = this.isle.dry
-    this.rain += ((this.precip === 'rain' && !dry ? now.rain : 0) - this.rain) * k
+    const wet = this.precip === 'rain' || (ev === 'rain' && this.precip === 'none')
+    this.rain += ((wet && !dry ? now.rain : 0) - this.rain) * k
     this.snow += ((this.precip === 'snow' && !dry ? now.rain : 0) - this.snow) * k
     this.flakes += (this.isle.amount - this.flakes) * k
+    this.eventFlakes += ((evLook ? evLook.amount : 0) - this.eventFlakes) * k
     if (this.rain < 0.002) this.rain = 0
     if (this.snow < 0.002) this.snow = 0
     if (this.flakes < 0.002) this.flakes = 0
+    if (this.eventFlakes < 0.002) this.eventFlakes = 0
     // the sky: grey wherever it rains in the world (lighter over dry land)
     this.sky.overcast = now.rain * (this.precip === 'none' || dry ? 0.55 : 1)
     this.sky.storm = now.storm
@@ -290,15 +350,20 @@ export default class Weather {
     this.bolt.visible = t < 0.34
     if (this.bolt.visible) this.boltMat.opacity = Math.max(pulse, 0.15)
 
-    // the drops
-    const amount = Math.max(this.rain, this.snow, this.flakes)
+    // the drops (an event's flakes over everything else: one kind of drop is drawn at a time)
+    const evOn = this.eventFlakes > 0 && !!this.eventLook
+    const amount = evOn ? this.eventFlakes : Math.max(this.rain, this.snow, this.flakes)
     this.drops.visible = eyeInAir && amount > 0.01
     if (!this.drops.visible) return
     const look = LOOK[quality.get().name]
     const u = this.uniforms
-    const flaky = this.flakes > this.snow && this.flakes > this.rain
+    const fl = evOn ? this.eventLook! : null
+    const flaky = !!fl || (this.flakes > this.snow && this.flakes > this.rain)
     const snowy = flaky || this.snow > this.rain
     u.uSnow.value = snowy ? 1 : 0
+    u.uRise.value = fl?.rise ? 1 : 0
+    u.uSize.value = fl ? fl.size : 1
+    u.uSquare.value = fl?.square ? 1 : 0
     u.uBox.value = look.box
     u.uHeight.value = look.height
     u.uTime.value = (frameMs / 1000) % LOOP
@@ -307,8 +372,14 @@ export default class Weather {
     const wind = snowy ? 0.6 : 1 + 3.5 * now.storm
     u.uWind.value.set(wind, wind * 0.35)
     u.uDrift.value.set((u.uDrift.value.x + wind * dt) % look.box, (u.uDrift.value.y + wind * 0.35 * dt) % look.box)
-    // lit by the day (main.ts gives the sky's daylight through `light`)
-    u.uColor.value.copy(flaky ? this.isle.color : snowy ? SNOW_COLOR : RAIN_COLOR).multiplyScalar(this.light + this.sky.flash * 0.6)
+    // lit by the day (main.ts gives the sky's daylight through `light`; embers glow at night too)
+    const lit = fl?.glow ? 1 : this.light + this.sky.flash * 0.6
+    if (fl) for (let i = 0; i < 4; i++) flakeColors[i].setHex(fl.colors[i]).multiplyScalar(lit)
+    else for (let i = 0; i < 4; i++) flakeColors[i].copy(flaky ? this.isle.color : snowy ? SNOW_COLOR : RAIN_COLOR).multiplyScalar(lit)
+    u.uColor.value.copy(flakeColors[0])
+    u.uColor1.value.copy(flakeColors[1])
+    u.uColor2.value.copy(flakeColors[2])
+    u.uColor3.value.copy(flakeColors[3])
     u.uAlpha.value = snowy ? 0.9 : 0.55
     ;(this.drops.geometry as THREE.BufferGeometry).setDrawRange(0, Math.round(look.drops * Math.min(1, amount * 1.1)) * 6)
     this.refreshTops(world)

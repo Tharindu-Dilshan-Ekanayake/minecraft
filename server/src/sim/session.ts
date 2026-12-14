@@ -115,6 +115,7 @@ import { addEffect, applyEffects, effectLevel, instantAmount, meleeEffectBonus, 
 import type { HurtKind } from './mobs.ts'
 import { MIDNIGHT, START_TIME, WAKE_TIME, isDaytime, timeOfDay } from './time.ts'
 import { cleanJob, jobOffer, type Job, type JobView } from './jobs.ts'
+import { KNOB_DEFAULTS, cleanKnobs, knobNumber, rewardAmount, type KnobValues } from './knobs.ts'
 import { weatherAt, type Weather } from './weather.ts'
 import { chunkOf, editKey, parseEditKey } from './voxel.ts'
 import { WaterFlow, isWater, waterWants } from './water.ts'
@@ -164,6 +165,9 @@ const DECAY_AREA = 5
  * beside it greens then; on its own, in a grassy biome, one look in GRASS_SELF_ODDS
  */
 const GRASS_TRIES = 24
+/** Star Fall: stars may fall from a little before midnight to the end of the day's count (time of day, s) */
+const STAR_OPEN = MIDNIGHT - 40
+const STAR_CLOSE = Math.min(MIDNIGHT + 100, DAY_LENGTH)
 const GRASS_REACH = 24
 const GRASS_SELF_ODDS = 6
 /** biomes where bare dirt greens on its own (the Skylands count as meadow) */
@@ -287,7 +291,8 @@ export class GameSession {
         const inv = this.inventories(p)
         if (!inv) return 0
         if (item === XP_ORB) {
-          inv.xp += this.mend(inv, n)
+          // (a Boxity event may multiply it: knobs xpMultiplier)
+          inv.xp += this.mend(inv, rewardAmount(this.knobs, 'xp', n))
           inv.changed()
           events.onPickup(p, item, n)
           return n
@@ -377,6 +382,23 @@ export class GameSession {
   }
   set peaceful(on: boolean) {
     this.sim.peaceful = on
+  }
+  /**
+   * Boxity events (knobs.ts): the values this world follows now. The game server sets them for its
+   * worlds (events.ts), single player sets what the game server told it; all at their defaults otherwise.
+   */
+  knobs: KnobValues = { ...KNOB_DEFAULTS }
+  setKnobs(values: KnobValues) {
+    this.knobs = cleanKnobs(values)
+    const c = BALANCE.creatures
+    const monsters = knobNumber(this.knobs, 'monsterSpawns')
+    const hostile = Math.round(c.maxHostile * monsters)
+    const passive = Math.round(c.maxPassive * knobNumber(this.knobs, 'animalSpawns'))
+    this.sim.options.maxHostile = hostile
+    this.sim.options.maxPassive = passive
+    // the world's monsters together grow with each player's share, but never past the per-model instance
+    // budget with the animals (64: balance.ts checks the defaults the same way)
+    this.sim.options.hostilePerWorld = Math.max(hostile, Math.min(Math.round(c.hostilePerWorld * monsters), 64 - passive))
   }
   /**
    * may this player be hurt by another player (or their pet) now? Never in a Peaceful world, nor in
@@ -596,6 +618,8 @@ export class GameSession {
    */
   private growCrops(dt: number) {
     const pass = this.cropPass++ % 20
+    // a Boxity event may speed every plant up (knobs cropGrowth)
+    const speed = knobNumber(this.knobs, 'cropGrowth')
     let i = 0
     for (const key of this.crops) {
       const [x, y, z] = parseEditKey(key)
@@ -620,7 +644,7 @@ export class GameSession {
         wet = below === B.farmland_wet
       }
       const seconds = rule.seconds * (rule.kind === 'stage' && rule.farmland && !wet ? DRY_SLOWDOWN : 1)
-      if (this.random() >= dt / seconds) continue
+      if (this.random() >= (dt * speed) / seconds) continue
       this.growOnce(x, y, z, id)
     }
   }
@@ -2652,6 +2676,8 @@ export class GameSession {
   /** the shard on the ground tonight (a Star Beacon block, its beam seen from afar), and which night it fell */
   private star: { x: number; y: number; z: number } | null = null
   private starNight = -1
+  /** stars fallen so far tonight (more than one only in an event) */
+  private starsTonight = 0
   /** the loot of a fallen star */
   static readonly STAR_LOOT: ItemStack[] = [
     { id: 'jade', count: 6 },
@@ -2680,8 +2706,14 @@ export class GameSession {
     }
     const tod = timeOfDay(this.time)
     const night = Math.floor(this.time / DAY_LENGTH)
-    if (night === this.starNight || tod < MIDNIGHT - 40 || tod > MIDNIGHT + 100 || isDaytime(this.time)) return
-    this.starNight = night
+    if (tod < STAR_OPEN || tod > STAR_CLOSE || isDaytime(this.time)) return
+    if (night !== this.starNight) {
+      this.starNight = night
+      this.starsTonight = 0
+    }
+    // one a night; a Boxity event may send more (knobs starFalls), spread over the night: the next once its turn comes
+    const want = Math.max(1, Math.round(knobNumber(this.knobs, 'starFalls')))
+    if (this.starsTonight >= want || tod < STAR_OPEN + this.starsTonight * ((STAR_CLOSE - STAR_OPEN) / want)) return
     // a spot 40 - 90 blocks from a player, on open ground
     const p = this.players[Math.floor(this.random() * this.players.length)]
     for (let tries = 0; tries < 12; tries++) {
@@ -2694,6 +2726,8 @@ export class GameSession {
       const y = top + 1
       if (this.world.getBlock(x, y, z) !== B.air || !this.world.skyExposed(x, y, z)) continue
       this.star = { x, y, z }
+      // (counted only once it falls: with no open ground round the player this time, it tries again next second)
+      this.starsTonight++
       // it lands after the fall (3 s): the block then; the sky shows it coming meanwhile
       this.events.onStar?.('fall', x, y, z, null)
       this.starLanding = this.time + 3
@@ -2790,7 +2824,8 @@ export class GameSession {
     } else {
       if (!mine || mine.prof !== t.prof || !this.jobReady(mine, p.id)) return null
       if (mine.kind === 'bring' && mine.item) inv.remove(mine.item, mine.need)
-      const left = inv.add('jade', mine.reward)
+      // (a Boxity event may multiply it: knobs jadeMultiplier; trades never are)
+      const left = inv.add('jade', rewardAmount(this.knobs, 'jade', mine.reward))
       if (left > 0) this.sim.spawnItems(p.x, p.y - 1.2, p.z, [{ id: 'jade', count: left }], 0)
       this.jobs.delete(p.id)
       // the townsperson is glad of it: experience like a good trade, maybe a level

@@ -6,7 +6,7 @@
  *   npm run perftest            (needs Chrome or Edge; CHROME_PATH chooses one)
  *   npm run perftest -- --only phone
  *
- * Places: open land, a village, the Cinderlands, the Drift, a level V raid on the village, a 20 x 20
+ * Places: open land, a Boxity event at its heaviest (snow, monsters and animals x2 at night), a village, the Cinderlands, the Drift, a level V raid on the village, a 20 x 20
  * field of spark wire being switched, 40 carts running, a One Block island (146 breaks, its creatures
  * and drops, a monster wave). In each: the terrain settles, then the camera
  * turns slowly for 3 s while frames, draw calls and triangles are counted. Exits 1 when a budget breaks.
@@ -119,6 +119,18 @@ for (const d of devices) {
     // 1. open land; 2. a village (day)
     await play(`G.world.session.time = 1200 * 2 + 300; G.world.session.sim.options.maxHostile = 12`)
     await measure('open land')
+    // 1b. a Boxity event at its heaviest (knobs at their max): snow at full, monsters x2 and animals x2 with
+    // their caps filled round the player, at night, a thinner haze
+    await page.eval(`(async () => { const m = await import('${SIM}/mobs.ts'); window.MT = m.MobType; return 0 })()`)
+    await play(`G.control.survival.god = true; G.eventKnobs.force({ weather: 'snow', monsterSpawns: 2, animalSpawns: 2, starFalls: 4, skyColor: '#a8d8ff', lightTint: '#fff1dc', fogDensity: 0.5, xpMultiplier: 3 })
+      const s = G.world.session; s.time = 1200 * 2 + 1100
+      const p = G.control.body; window.__eventMobs = []
+      const put = (type, n, r0) => { for (let k = 0; k < n; k++) { const a = k * 2.399, r = r0 + (k % 5) * 4; const x = Math.floor(p.x + Math.cos(a) * r), z = Math.floor(p.z + Math.sin(a) * r); const y = G.terrain.world.topY(x, z) + 1; if (y > 0) window.__eventMobs.push(s.sim.spawnMob(type, x + 0.5, y, z + 0.5).id) } }
+      put(MT.zombie, s.sim.options.maxHostile, 10)
+      put(MT.cow, s.sim.options.maxPassive, 8)`)
+    await sleep(3000)
+    await measure('an event at its max (snow, x2 mobs, night)')
+    await play(`const s = G.world.session; for (const id of window.__eventMobs) s.sim.mobs.delete(id); G.eventKnobs.force(null); G.control.survival.god = false`)
     const v = await page.eval(`(() => { for (let gx = -3; gx <= 3; gx++) for (let gz = -3; gz <= 3; gz++) { const v = WG.villageInCell(0.42, gx, gz); if (v) return { x: v.x, y: v.y, z: v.z, id: v.id } } return null })()`)
     await play(`G.control.teleport(${v.x} + 0.5, ${v.y} + 1, ${v.z} + 8.5); G.control.camera.rotation.set(-0.1, 0, 0, 'YXZ')`)
     await sleep(4000)

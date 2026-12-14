@@ -213,6 +213,12 @@ export default class Control {
   private speedFov = 0
   /** Options: Speed FOV */
   speedFovOn = true
+  /**
+   * Boxity events (knobs, main.ts sets them; 1 = as usual): walking and running speed, jump height,
+   * gravity (lower: floatier jumps, slower falls, a fall hurts as from that much lower), mining speed,
+   * the share of fall damage taken. The same in single player and multiplayer.
+   */
+  readonly rules = { moveSpeed: 1, jumpPower: 1, gravity: 1, miningSpeed: 1, fallDamage: 1 }
   /** when the arm last swung (ms): the next hit charges up from there */
   private swungAt = 0
   // a worn tool / armour piece about to break (its going plays a snap)
@@ -1191,7 +1197,7 @@ export default class Control {
     const base = breakSeconds(t.id, tool, enchLevel(this.inventory.held, 'swiftcut'))
     if (!Number.isFinite(base)) return
     // creative: every block (that can be broken at all) goes at once
-    const seconds = this.survival.creative ? 0 : base / miningFactor(this.inventory.effects, this.now())
+    const seconds = this.survival.creative ? 0 : base / (miningFactor(this.inventory.effects, this.now()) * this.rules.miningSpeed)
     // every block takes its time to break (flying too), the same in single player and multiplayer
     this.miningProgress += seconds === 0 ? 1 : dt / seconds
     this.highlight.setProgress(Math.min(0.999, this.miningProgress))
@@ -1347,7 +1353,7 @@ export default class Control {
     const sneaking = k.sneak && !flying
     let speed = flying ? (this.sprinting ? FLY_SPRINT : FLY) : sneaking ? SNEAK * (1 + 0.5 * wornLevel(this.inventory.equip, 'hushstep')) : this.sprinting ? SPRINT : WALK
     if (this.using && !flying) speed *= USE_SLOW
-    if (!flying) speed *= speedFactor(this.inventory.effects, this.now())
+    if (!flying) speed *= speedFactor(this.inventory.effects, this.now()) * this.rules.moveSpeed
     if (this.inWater && !flying) speed *= 0.55 * (1 + wornLevel(this.inventory.equip, 'tidestride') / 3)
     if (this.inLava && !flying) speed *= 0.35
 
@@ -1434,10 +1440,15 @@ export default class Control {
           this.gliding = false
         }
       } else if (b.onGround && k.jump && !dead) {
-        b.vy = JUMP_VELOCITY + jumpBonus(this.inventory.effects, now)
+        // an event's jump power and gravity: 1.25 blocks x power / sqrt(gravity) (2.65 at the most; a weaker
+        // jump drops only 40 % as fast, 1.15 blocks at the least, so a block can always be climbed); in low
+        // gravity the jump also floats longer
+        const jp = this.rules.jumpPower
+        const height = jp >= 1 ? jp : 1 - (1 - jp) * 0.4
+        b.vy = (JUMP_VELOCITY + jumpBonus(this.inventory.effects, now)) * Math.sqrt(height) * Math.sqrt(Math.sqrt(this.rules.gravity))
         this.survival.exhaust(this.sprinting ? 0.2 : 0.05)
       } else {
-        b.vy = Math.max(b.vy - GRAVITY * dt, -TERMINAL)
+        b.vy = Math.max(b.vy - GRAVITY * this.rules.gravity * dt, -TERMINAL * this.rules.gravity)
         // Feather Fall: a slow drift down, no fall damage
         if (effectLevel(this.inventory.effects, 'slow_falling', now) && b.vy < -2) {
           b.vy = -2
@@ -1510,7 +1521,8 @@ export default class Control {
       if (this.wasAirborne) {
         const fell = this.fallStart - b.y
         // a cloud is soft: nobody is hurt falling onto one (the Skylands)
-        if (this.terrain.getBlock(Math.floor(b.x), Math.floor(b.y - 0.05), Math.floor(b.z)) !== B.cloud_block) this.survival.fall(fell, protectionFactor(this.inventory.equip, 'fall'))
+        // (an event's gravity: a fall lands as softly as one from that much lower; its fall damage: a share of the harm)
+        if (this.terrain.getBlock(Math.floor(b.x), Math.floor(b.y - 0.05), Math.floor(b.z)) !== B.cloud_block) this.survival.fall(fell * this.rules.gravity, protectionFactor(this.inventory.equip, 'fall') * this.rules.fallDamage)
         // landing on farmland from a jump or higher tramples it (Java)
         if (fell > 0.75) {
           const fx = Math.floor(b.x)

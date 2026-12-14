@@ -16,7 +16,7 @@
  */
 import * as THREE from 'three'
 import { terrainUniforms } from '../voxel/material'
-import { daylight, dayPhase, hump, moonAngle, smoother, sunHeight, twilight } from '../../../server/src/sim/time.ts'
+import { daylight, dayPhase, hump, moonAngle, smoother, sunHeight, timeOfDay, twilight } from '../../../server/src/sim/time.ts'
 import { perlin } from '../../../server/src/sim/noise.ts'
 import { quality } from '../bloxity/quality'
 import type { SkyWeather } from '../weather'
@@ -80,6 +80,38 @@ const FLASH = new THREE.Color(0.86, 0.9, 1)
 const CLEAR_SKY: SkyWeather = { overcast: 0, storm: 0, flash: 0 }
 const greyZenith = new THREE.Color()
 const greyHorizon = new THREE.Color()
+const eventFog = new THREE.Color()
+
+/**
+ * Boxity events (sim/knobs.ts, main.ts applies them): what a live event changes about the look. Each
+ * field at its "as usual" value (null, 0, 1) leaves the sky exactly as it is without an event. Only in
+ * the open-sky world (the Cinderlands and the Drift keep their own skies).
+ *  sky: the day's sky colour (its zenith and horizon made from it: setSkyColor); night still darkens it
+ *  fog: the haze's colour by day (darker by night); fogDensity 0..1: thicker, down to about 20 blocks
+ *  tint: the sunlight's colour; light: how bright the day is (0.4..1.4)
+ *  tod: the time of day the sky shows (null: the world's clock); the clouds keep the real clock
+ */
+export type SkyEvent = {
+  sky: boolean
+  zenith: THREE.Color
+  horizon: THREE.Color
+  fog: THREE.Color | null
+  tint: THREE.Color | null
+  fogDensity: number
+  light: number
+  tod: number | null
+}
+export const NO_SKY_EVENT: SkyEvent = { sky: false, zenith: new THREE.Color(), horizon: new THREE.Color(), fog: null, tint: null, fogDensity: 0, light: 1, tod: null }
+/** an event's sky colour: a deeper top and a paler horizon from it (like the usual day sky round 0x76b6f2) */
+export const setSkyColor = (ev: SkyEvent, color: THREE.Color | null) => {
+  ev.sky = !!color
+  if (!color) return
+  ev.zenith.copy(color).multiplyScalar(0.8)
+  ev.horizon.copy(color).lerp(WHITE, 0.28)
+}
+/** thick event fog closes in to this (blocks) */
+const EVENT_FOG_FAR = 20
+const EVENT_FOG_NEAR = 2
 
 const domeVertex = /* glsl */ `
 varying vec3 vDir;
@@ -252,7 +284,12 @@ export default class Sky {
   private cloudDummy = new THREE.Object3D()
 
   /** time = world seconds; radius = render distance in chunks */
-  update(time: number, radius: number, eye: EyeMedium, mood: SkyMood = PLAIN, wx: SkyWeather = CLEAR_SKY) {
+  update(time: number, radius: number, eye: EyeMedium, mood: SkyMood = PLAIN, wx: SkyWeather = CLEAR_SKY, event: SkyEvent = NO_SKY_EVENT) {
+    // an event in the open-sky world only (the realms keep their own skies)
+    const ev = mood.cinder || mood.drift ? NO_SKY_EVENT : event
+    // the clouds keep the real clock (they drift with it); everything else may show an event's hour
+    const cloudTime = time
+    if (ev.tod !== null) time = time - timeOfDay(time) + ev.tod
     const d = mood.cinder ? 0 : mood.drift ? 0.32 : daylight(time)
     this.daylight = d
     const phase = dayPhase(time)
@@ -266,8 +303,8 @@ export default class Sky {
     // sky colour: the dome's top and horizon; the background (and the fog) take the horizon,
     // a little warmer at sunset (the glow side)
     const u = this.domeUniforms
-    u.uZenith.value.copy(NIGHT_ZENITH).lerp(DAY_ZENITH, d)
-    u.uHorizon.value.copy(NIGHT_HORIZON).lerp(DAY_HORIZON, d)
+    u.uZenith.value.copy(NIGHT_ZENITH).lerp(ev.sky ? ev.zenith : DAY_ZENITH, d)
+    u.uHorizon.value.copy(NIGHT_HORIZON).lerp(ev.sky ? ev.horizon : DAY_HORIZON, d)
     if (dusk > 0) {
       // peach and violet while the sun is up; violet blue once it has gone (eased over daylight 0.05 .. 0.65)
       const up = smoother((d - 0.05) / 0.6)
@@ -292,6 +329,17 @@ export default class Sky {
       u.uZenith.value.lerp(mood.tint!, tk * 0.6)
       u.uHorizon.value.lerp(mood.tint!, tk)
     }
+    // an event's haze: the horizon leans to its colour (no seam where the land meets the sky); thick fog
+    // hides the sky too
+    if (ev.fog) {
+      eventFog.copy(ev.fog).multiplyScalar(0.1 + 0.9 * d)
+      u.uHorizon.value.lerp(eventFog, 0.6)
+    }
+    if (ev.fogDensity > 0) {
+      const fogCol = ev.fog ? eventFog : u.uHorizon.value
+      u.uZenith.value.lerp(fogCol, ev.fogDensity * 0.75)
+      u.uHorizon.value.lerp(fogCol, ev.fogDensity * 0.85)
+    }
     this.background.copy(u.uHorizon.value)
     if (dusk > 0) this.background.lerp(DUSK_GLOW, dusk * 0.18 * (1 - oc))
 
@@ -312,6 +360,22 @@ export default class Sky {
     this.ambient.intensity = 0.42 + 0.38 * d
     this.sunLight.intensity = (0.15 + 0.6 * d) * dim
     this.ambient.intensity *= dim
+    // an event's light: its colour on the land and on everything lit, and how bright the day is
+    if (ev.tint) {
+      lightCol.multiply(ev.tint)
+      this.ambient.color.copy(ev.tint)
+      this.sunLight.color.copy(ev.tint)
+    } else if (this.ambient.color.r !== 1 || this.ambient.color.g !== 1 || this.ambient.color.b !== 1) {
+      this.ambient.color.copy(WHITE)
+      this.sunLight.color.copy(WHITE)
+    }
+    // (the daylight only: a night stays as dark as ever, its land still seen)
+    if (ev.light !== 1) {
+      const lk = 1 + (ev.light - 1) * d
+      terrainUniforms.uSky.value *= lk
+      this.ambient.intensity *= lk
+      this.sunLight.intensity *= lk
+    }
     // (always from above: about 0.2 up at the lowest, rounded off there so it never turns sharply)
     const sa = Math.sin(angle)
     this.sunLight.position.set(Math.cos(angle) * 100, Math.sqrt(sa * sa + 0.04) * 100, 30)
@@ -337,6 +401,12 @@ export default class Sky {
       if (oc > 0) {
         this.fog.far *= 1 - oc * (0.1 + 0.12 * storm)
         this.fog.near *= 1 - oc * 0.3
+      }
+      // an event's haze: its colour, and as thick as it asks (1: about 20 blocks)
+      if (ev.fog) this.fog.color.copy(eventFog)
+      if (ev.fogDensity > 0) {
+        this.fog.far += (Math.min(this.fog.far, EVENT_FOG_FAR) - this.fog.far) * ev.fogDensity
+        this.fog.near += (Math.min(this.fog.near, EVENT_FOG_NEAR) - this.fog.near) * ev.fogDensity
       }
     }
     // lightning: the sky lights up for a moment, the open land a little; under rock and down a pit hardly
@@ -442,7 +512,7 @@ export default class Sky {
       if (oc > 0) this.cloudMaterial.color.multiplyScalar(1 - oc * (0.35 + 0.3 * storm))
       if (flash > 0) this.cloudMaterial.color.lerp(FLASH, flash * 0.7)
       this.cloudMaterial.opacity = 0.82 + 0.13 * oc
-      this.layoutClouds(time)
+      this.layoutClouds(cloudTime)
       const side = cam.y < CLOUD_Y ? THREE.BackSide : THREE.FrontSide
       if (this.cloudMaterial.side !== side) {
         this.cloudMaterial.side = side

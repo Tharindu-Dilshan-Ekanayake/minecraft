@@ -1913,3 +1913,9 @@ developer to-do (game slug, hosting id, deploy secrets). Highlights:
   chat bubbles.
 - Settings (volume, graphics quality, FPS, sensitivity, fullscreen), ad breaks, screen
   ads, friend-join toasts and `?roomId=` joins are handled in `client/src/bloxity/`.
+- Game events: the server declares 18 knobs (`server/src/sim/knobs.ts`: XP and job jade
+  multipliers, sky / fog / light / weather / hour, run speed, jumps, gravity, mining, crops,
+  fall damage, monsters, animals, falling stars) and follows the values Boxity sets while an
+  event runs (`server/src/events.ts`); every world and single player apply them. Boxity
+  plans the events (a Christmas event from the knobs tagged `christmas`) and draws their
+  screens; the game draws none. Keys never change.
