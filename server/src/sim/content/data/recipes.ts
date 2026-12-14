@@ -16,6 +16,7 @@ import { ENCHANTING_RECIPES } from './enchanting.ts'
 import { CINDER_RECIPES } from './cinder.ts'
 import { CIRCUIT_RECIPES } from './circuits.ts'
 import { DRIFT_RECIPES } from './drift.ts'
+import { SKY_RECIPES } from './skylands.ts'
 import { DECOR_RECIPES } from './decor.ts'
 import { brewingRecipes } from '../potion-templates.ts'
 
@@ -119,6 +120,7 @@ export const RECIPES: RecipeData[] = [
   ...CINDER_RECIPES,
   ...CIRCUIT_RECIPES,
   ...DRIFT_RECIPES,
+  ...SKY_RECIPES,
   ...DECOR_RECIPES,
   ...brewingRecipes(),
   // content phase 6

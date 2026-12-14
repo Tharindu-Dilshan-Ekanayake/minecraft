@@ -387,6 +387,11 @@ for (const o of ORES) {
   ORE_BLOCK[o.stone] = ORE_BLOCK[o.basalt] = 1
   if (o.xp) ORE_XP[o.stone] = ORE_XP[o.basalt] = o.xp
 }
+// the realms' gems (data/cinder.ts, data/skylands.ts)
+for (const id of [B.cinderinum_ore, B.skymond_ore]) {
+  ORE_BLOCK[id] = 1
+  ORE_XP[id] = [4, 8]
+}
 /** Featherhand: the item a block drops as itself (blocks with a loot table whose own item places them) */
 const selfDrop = (id: number) => {
   const name = BLOCK_DEFS[id]?.name
@@ -466,6 +471,8 @@ for (const w of WOODS) {
   LEAVES[w.leaves] = 1
   for (const id of [w.log, w.wood, w.strippedLog, w.strippedWood]) LOGS[id] = 1
 }
+// autumn crowns (data/autumn.ts) are leaves too
+LEAVES[B.red_oak_leaves] = LEAVES[B.golden_birch_leaves] = 1
 /** what plants root in: grass, dirt, farmland, moss, mud, snowy grass; and sand */
 export const SOIL = new Uint8Array(BLOCK_LIMIT)
 for (const id of [B.grass_block, B.dirt, B.farmland, B.farmland_wet, B.moss_block, B.mud, B.snowy_grass]) SOIL[id] = 1

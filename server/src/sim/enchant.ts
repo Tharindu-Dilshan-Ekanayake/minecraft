@@ -406,11 +406,22 @@ export const bountyFactor = (level: number, random: () => number) => {
 
 /** kinds of damage armour enchantments reduce */
 export type DamageKind = 'melee' | 'arrow' | 'blast' | 'fire' | 'fall'
+/** are all four armour pieces of one material (by its item prefix)? */
+export const fullSet = (equip: readonly (Stack | null | undefined)[], prefix: string) => {
+  for (let i = 0; i < 4; i++) if (!equip[i]?.id.startsWith(prefix)) return false
+  return true
+}
+/** a full set of cinderinum: fire and lava cannot hurt or light its wearer (players' asks, 2026-12) */
+export const fireproofSet = (equip: readonly (Stack | null | undefined)[]) => fullSet(equip, 'cinderinum_')
+/** a full set of skymond: its wearer glides like glider wings and falls softly (no flying: client control) */
+export const skySet = (equip: readonly (Stack | null | undefined)[]) => fullSet(equip, 'skymond_')
 /**
  * The damage factor from the worn armour's protection enchantments: Ward counts for every kind,
- * the special ones double for their kind, Soft Landing triples for falls; at most 80 % off.
+ * the special ones double for their kind, Soft Landing triples for falls; at most 80 % off. Fire on a
+ * full cinderinum set: nothing at all.
  */
 export const protectionFactor = (equip: (Stack | null)[], kind: DamageKind) => {
+  if (kind === 'fire' && fireproofSet(equip)) return 0
   let points = 0
   for (let i = 0; i < 4; i++) {
     const s = equip[i]

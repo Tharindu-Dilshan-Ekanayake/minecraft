@@ -21,7 +21,10 @@ const MATERIAL: Record<string, Pal> = {
   // content phase 4
   golden: { o: '#3a2804', d: '#a8780e', m: '#e8bf34', l: '#fff0a0' },
   bronze: { o: '#3a2208', d: '#8a5a1e', m: '#b8863a', l: '#e6bc6e' },
-  leather: { o: '#2e1a0e', d: '#6b3f22', m: '#9a5f35', l: '#c4844f' }
+  leather: { o: '#2e1a0e', d: '#6b3f22', m: '#9a5f35', l: '#c4844f' },
+  // players' asks (2026-12): skymond (white-blue), cinderinum (black with an orange fire)
+  skymond: { o: '#1c3a64', d: '#6aa6e6', m: '#b4dcff', l: '#ffffff' },
+  cinderinum: { o: '#040202', d: '#1a1110', m: '#3a2621', l: '#ff8a26' }
 }
 const GOLD: Pal = { o: '#3a2804', d: '#a8780e', m: '#e8bf34', l: '#fff0a0' }
 const COAL: Pal = { o: '#08080a', d: '#1c1c20', m: '#34343a', l: '#5c5c66' }
@@ -289,6 +292,19 @@ const drawIcons = (): Record<string, LazyIcon> => {
     ...armor('iron', MATERIAL.iron),
     ...armor('ruby', MATERIAL.ruby),
     ...armor('diamond', MATERIAL.diamond),
+    ...tools('skymond'),
+    ...tools('cinderinum'),
+    ...armor('skymond', MATERIAL.skymond),
+    ...armor('cinderinum', MATERIAL.cinderinum),
+    // the realms' gems: skymond (a pale cut stone with a white heart), cinderinum (a black stone with fire in its facets)
+    skymond: render([
+      { shape: poly([[8, 1.5], [13.5, 5.5], [12, 12.5], [8, 14.5], [4, 12.5], [2.5, 5.5]]), pal: MATERIAL.skymond },
+      { shape: poly([[8, 3], [11, 5.8], [8, 8.5], [5, 5.8]]), pal: { o: '#ffffff', d: '#ffffff', m: '#ffffff', l: '#ffffff' } }
+    ]),
+    cinderinum: render([
+      { shape: poly([[5, 2], [11, 2], [14.5, 7], [11, 14], [5, 14], [1.5, 7]]), pal: { o: '#040202', d: '#1a100e', m: '#2e1c18', l: '#4a2c22' } },
+      { shape: any(seg(5, 7, 8, 10, 0.7), seg(8, 10, 11, 5, 0.7), seg(6, 4, 9, 4, 0.5)), pal: { o: '#7a2808', d: '#e0601a', m: '#ff9a30', l: '#ffd890' } }
+    ]),
     bronze_ingot: ingot(MATERIAL.bronze),
     // a bent wooden limb with a leather grip, the string straight across
     bow: render([

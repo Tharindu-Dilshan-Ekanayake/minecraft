@@ -155,6 +155,12 @@ for (const d of devices) {
     for (let i = 0; i < 80 && !(await page.eval('G.control.body.z > 393216 && G.terrain.isReady(G.control.body.x, G.control.body.z)')); i++) await sleep(300)
     await play(`G.control.survival.health = 20; G.control.camera.rotation.set(0.15, 0, 0, 'YXZ')`)
     await measure('the Drift (the Wyrm awake)')
+    // 7b. the Skylands (through a Sky Gate: players' asks, 2026-12)
+    const dr = await page.eval(`({ x: Math.floor(G.control.body.x), y: Math.floor(G.control.body.y + 0.01), z: Math.floor(G.control.body.z) })`)
+    await play(`G.world.session.setBlock(${dr.x} + 1, ${dr.y}, ${dr.z}, B.sky_gate); G.world.useGate(${dr.x} + 1, ${dr.y}, ${dr.z})`)
+    for (let i = 0; i < 80 && !(await page.eval('G.control.body.x < -393216 && G.terrain.isReady(G.control.body.x, G.control.body.z)')); i++) await sleep(300)
+    await play(`G.control.survival.health = 20; G.world.session.time = 1200 * 3 + 300; G.control.camera.rotation.set(-0.05, 0, 0, 'YXZ')`)
+    await measure('the Skylands')
     // 8. One Block: a new world in the void, a 11 x 11 island, the block broken 146 times (two phases, their
     // creatures and drops), the Underground's monster wave on it
     await play(`G.ui.onExit(); G.ui.chooseMode('oneblock'); G.ui.createWorld('Perftest isle', '')`)

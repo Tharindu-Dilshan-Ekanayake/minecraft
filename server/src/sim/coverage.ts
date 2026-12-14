@@ -15,6 +15,7 @@ import { CHUNK } from './constants.ts'
 import { generateChunk, villageInCell } from './worldgen.ts'
 import { CINDER_X0 } from './cinder.ts'
 import { DRIFT_X0, DRIFT_Z0 } from './drift.ts'
+import { SKY_X0, SKY_Z0 } from './skylands.ts'
 import { WOODS } from './content/index.ts'
 
 /**
@@ -52,9 +53,9 @@ export const sampleWorldBlocks = (seeds = [0.42, 0.13, 0.77], stride = 7, reach 
     for (let i = 0; i < out.length; i++) seen.add(out[i])
   }
   for (const seed of seeds) {
-    for (const version of [1, 2, 3, 4])
-      for (let cx = -reach; cx <= reach; cx += stride * (version === 4 ? 1 : 2))
-        for (let cz = -reach; cz <= reach; cz += stride * (version === 4 ? 1 : 2)) {
+    for (const version of [1, 2, 3, 4, 5])
+      for (let cx = -reach; cx <= reach; cx += stride * (version >= 4 ? 1 : 2))
+        for (let cz = -reach; cz <= reach; cz += stride * (version >= 4 ? 1 : 2)) {
           generateChunk(seed, cx, cz, out, { version })
           take()
         }
@@ -81,6 +82,14 @@ export const sampleWorldBlocks = (seeds = [0.42, 0.13, 0.77], stride = 7, reach 
     for (let cx = dx0 - 40; cx <= dx0 + 40; cx += 2)
       for (let cz = dz0 - 40; cz <= dz0 + 40; cz += 2) {
         generateChunk(seed, cx, cz, out, { version: 4 })
+        take()
+      }
+    // the Skylands
+    const sx0 = Math.floor(SKY_X0 / CHUNK)
+    const sz0 = Math.floor(SKY_Z0 / CHUNK)
+    for (let cx = sx0 - 30; cx <= sx0 + 30; cx += 2)
+      for (let cz = sz0 - 30; cz <= sz0 + 30; cz += 2) {
+        generateChunk(seed, cx, cz, out, { version: 5 })
         take()
       }
   }

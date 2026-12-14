@@ -11,6 +11,7 @@
 import { MobType } from '../../../server/src/sim/mobs.ts'
 import { CINDER_MIN_X } from '../../../server/src/sim/cinder.ts'
 import { DRIFT_MIN_Z } from '../../../server/src/sim/drift.ts'
+import { SKY_MAX_X } from '../../../server/src/sim/skylands.ts'
 
 export type Feat = {
   id: string
@@ -49,6 +50,10 @@ export const FEATS: Feat[] = [
   { id: 'deep', name: 'Deep Down', text: 'Go below height 8', icon: 'lantern' },
   { id: 'cinder', name: 'Into the Cinderlands', text: 'Enter the Cinderlands', icon: 'spark_lamp' },
   { id: 'drift', name: 'Adrift', text: 'Reach the Drift', icon: 'void_pearl' },
+  // players' asks (2026-12): the Skylands and the realms' gems
+  { id: 'skylands', name: 'Above the Clouds', text: 'Reach the Skylands', icon: 'sky_gate' },
+  { id: 'skymond', name: 'Sky Gem', text: 'Find skymond', icon: 'skymond' },
+  { id: 'cinderinum', name: 'Born of Fire', text: 'Find cinderinum', icon: 'cinderinum' },
   { id: 'wyrm', name: 'Wyrmslayer', text: 'Slay the Void Wyrm', icon: 'diamond_block' },
   { id: 'star', name: 'Star Catcher', text: 'Reach a fallen star first', icon: 'star_beacon' },
   { id: 'isle_phase', name: 'Island Pioneer', text: 'Finish a phase of your One Block island', icon: 'grass_block' },
@@ -70,7 +75,9 @@ const BY_ITEM: Record<string, string> = {
   bow: 'bow',
   jade: 'jade',
   diamond: 'diamond',
-  diamond_pick: 'diamond_pickaxe'
+  diamond_pick: 'diamond_pickaxe',
+  skymond: 'skymond',
+  cinderinum: 'cinderinum'
 }
 /** any log, any pickaxe does for those two */
 const ITEM_FAMILY: Record<string, RegExp> = { first_log: /_log$/, pickaxe: /_pickaxe$/ }
@@ -235,6 +242,7 @@ export default class Achievements {
     if (y < 8) this.unlock('deep')
     if (x >= CINDER_MIN_X) this.unlock('cinder')
     if (z >= DRIFT_MIN_Z) this.unlock('drift')
+    if (x < SKY_MAX_X) this.unlock('skylands')
     if (!Number.isNaN(this.lastX)) {
       const d = Math.hypot(x - this.lastX, z - this.lastZ)
       // a walk, not a teleport or a flight (at most sprint speed and a bit)

@@ -9,6 +9,7 @@
 import type Survival from '../survival'
 import type Inventory from '../inventory'
 import { effectLevel, tickSeconds, absorptionHealth } from '../../../server/src/sim/effects.ts'
+import { fireproofSet } from '../../../server/src/sim/enchant.ts'
 
 export default class LocalEffects {
   constructor(inventory: Inventory, survival: Survival, now: () => number, inWater: () => boolean) {
@@ -34,9 +35,9 @@ export default class LocalEffects {
     return effectLevel(this.inventory.effects, id, this.now())
   }
 
-  /** is the player burning (the screen shows flames)? */
+  /** is the player burning (the screen shows flames)? Not in water, with Fire Resistance or a full cinderinum set */
   get burning() {
-    return this.level('burning') > 0 && this.level('fire_resistance') === 0 && !this.inWater()
+    return this.level('burning') > 0 && this.level('fire_resistance') === 0 && !this.inWater() && !fireproofSet(this.inventory.equip)
   }
 
   tick(dt: number) {

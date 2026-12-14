@@ -51,7 +51,7 @@ import {
 import { BIG_PART, KIND_CODE, SHAPE_FACING, SHAPE_KIND, SHAPE_OPEN, SHAPE_TOP, WALL_ONLY, bigPaintingParts, isSign, shapeVariant } from '../../../server/src/sim/shapes.ts'
 import { CIRCUIT_KIND, circuitPlace } from '../../../server/src/sim/circuits.ts'
 import { isRail } from '../../../server/src/sim/rails.ts'
-import { enchLevel, protectionFactor, wornLevel } from '../../../server/src/sim/enchant.ts'
+import { enchLevel, protectionFactor, skySet, wornLevel } from '../../../server/src/sim/enchant.ts'
 import { isAnvil, isGrindstone } from '../../../server/src/sim/session.ts'
 import { effectLevel, jumpBonus, miningFactor, speedFactor } from '../../../server/src/sim/effects.ts'
 import { EYE_HEIGHT, PLAYER_HALF_WIDTH, PLAYER_HEIGHT } from '../../../server/src/sim/constants.ts'
@@ -75,6 +75,10 @@ const LAND_DROP = 1.1
 const PART_SPEED = 2.5
 const JUMP_VELOCITY = 8.95 // 1.25 blocks
 const TERMINAL = 78.4
+/** the fall speed a full skymond set holds a player to (blocks / s; Feather Fall: 2) */
+const SKY_FALL = 7
+/** blocks a right-click uses to cross between the world and a realm (the world decides where to) */
+const isGate = (id: number) => id === B.ember_gate || id === B.drift_gate || id === B.sky_gate
 /** blocks / s: a quarter faster than the classic 4.317 / 5.612 (players asked for brisker movement) */
 const WALK = 5.4
 const SPRINT = 7.0
@@ -686,7 +690,7 @@ export default class Control {
   /** the targeted block opens or is used by a right-click (that comes before a bow or shield) */
   private targetOpens() {
     const t = this.target
-    return t.valid && (t.id === B.crafting_table || t.id === B.stonecutter || isFurnace(t.id) || isContainer(t.id) || isBed(t.id) || stationOf(t.id) !== null || t.id === B.ember_gate)
+    return t.valid && (t.id === B.crafting_table || t.id === B.stonecutter || isFurnace(t.id) || isContainer(t.id) || isBed(t.id) || stationOf(t.id) !== null || isGate(t.id))
   }
 
   /** a bow (with arrows) draws, a shield goes up: in the hand, or in the off hand when the hand has no use */
@@ -872,7 +876,7 @@ export default class Control {
         this.onOpenStation?.(station, t.x, t.y, t.z)
         return
       }
-      if (t.id === B.ember_gate) {
+      if (isGate(t.id)) {
         this.onGate?.(t.x, t.y, t.z)
         this.onSwing?.()
         return
@@ -1374,8 +1378,10 @@ export default class Control {
     // flying: fast flight builds up over a moment (a glide, not a jolt); slowing and turning stay quick
     const accel = flying ? (this.sprinting && wx * wx + wz * wz > b.vx * b.vx + b.vz * b.vz ? 3.5 : 9) : this.inWater || this.inLava ? 8 : b.onGround ? 18 : 2.5
     const a = 1 - Math.exp(-dt * accel)
-    // content phase 12: glider wings: jump again while falling to glide (landing or water ends it)
-    const wings = this.inventory.equip[1]?.id === 'glider_wings'
+    // content phase 12: glider wings: jump again while falling to glide (landing or water ends it); a
+    // full skymond set glides the same (players' asks, 2026-12: no flying in Survival)
+    const skymond = skySet(this.inventory.equip)
+    const wings = skymond || this.inventory.equip[1]?.id === 'glider_wings'
     if (this.gliding && (b.onGround || this.inWater || this.inLava || flying || !wings || dead)) this.gliding = false
     else if (!this.gliding && wings && !b.onGround && !flying && !this.inWater && b.vy < -1 && k.jump && !this.jumpWas && !dead) this.gliding = true
     if (!this.gliding) {
@@ -1435,6 +1441,10 @@ export default class Control {
         // Feather Fall: a slow drift down, no fall damage
         if (effectLevel(this.inventory.effects, 'slow_falling', now) && b.vy < -2) {
           b.vy = -2
+          this.fallStart = b.y
+        } else if (skymond && !k.sneak && b.vy < -SKY_FALL) {
+          // a full skymond set: a soft fall (sneak to drop like a stone)
+          b.vy = -SKY_FALL
           this.fallStart = b.y
         }
       }
@@ -1499,7 +1509,8 @@ export default class Control {
     } else if (b.onGround) {
       if (this.wasAirborne) {
         const fell = this.fallStart - b.y
-        this.survival.fall(fell, protectionFactor(this.inventory.equip, 'fall'))
+        // a cloud is soft: nobody is hurt falling onto one (the Skylands)
+        if (this.terrain.getBlock(Math.floor(b.x), Math.floor(b.y - 0.05), Math.floor(b.z)) !== B.cloud_block) this.survival.fall(fell, protectionFactor(this.inventory.equip, 'fall'))
         // landing on farmland from a jump or higher tramples it (Java)
         if (fell > 0.75) {
           const fx = Math.floor(b.x)

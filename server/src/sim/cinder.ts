@@ -22,6 +22,9 @@ export const CINDER_MIN_X = 393_216
 export const CINDER_X0 = 400_000
 /** the lava sea's surface */
 export const CINDER_LAVA = 31
+/** cinderinum lies at this height or below, in about this share of the buried rock (a few per chunk) */
+const CINDER_DEEP = 40
+const CINDERINUM_ODDS = 0.00035
 
 export const isCinder = (x: number) => x >= CINDER_MIN_X
 export const isCinderChunk = (cx: number) => cx * CHUNK >= CINDER_MIN_X
@@ -158,6 +161,9 @@ const decorate = (out: Uint16Array, seed: number, cx: number, cz: number) => {
             out[j] = B.glowcap
           }
         } else if (roll < 0.012) out[i] = B.sunquartz_ore
+        // players' asks (2026-12): cinderinum, now and then deep in the rock (its own hash: the chunk's
+        // random stream above stays as it was, so the land players have seen stays as it was)
+        else if (y <= CINDER_DEEP && (hash3(si, x * 131 + y, z, 9210) >>> 0) / 4294967296 < CINDERINUM_ODDS) out[i] = B.cinderinum_ore
       }
     }
   // charwood fungi and ash dune pillars

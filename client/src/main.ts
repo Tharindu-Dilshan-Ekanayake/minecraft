@@ -23,6 +23,7 @@ import GhostEdge from './ghostEdge'
 import type { EffectName } from './audio/effects'
 import { isCinder } from '../../server/src/sim/cinder.ts'
 import { isDrift } from '../../server/src/sim/drift.ts'
+import { isSky } from '../../server/src/sim/skylands.ts'
 import { OPAQUE } from '../../server/src/sim/blocks.ts'
 import { ACT_BOW, ACT_EAT, ACT_GUARD, ACT_HURT, ACT_MINE, ACT_SIT, ACT_SNEAK, ACT_SPRINT, HEIGHT, SEA_LEVEL } from '../../server/src/sim/constants.ts'
 import { daylight, isDaytime } from '../../server/src/sim/time.ts'
@@ -467,6 +468,8 @@ world.onSpell = (kind, x, y, z) => {
 }
 /** what the realm and the player's eyes do to the sky (no allocation per frame) */
 const skyMood = { cinder: false, vision: false, dark: false, drift: false, cave: 0, tint: new Color(1, 1, 1), tintK: 0 }
+/** in the Skylands now (the body's realm-sky class) */
+let inSkylands = false
 /**
  * One Block: the phase of the island the player plays gives it its own feel near it (within ISLE_MOOD
  * blocks): the sky and fog drawn towards the phase's colour, its flakes drifting down (snow in the
@@ -737,19 +740,23 @@ let lastTick = 0
   const drift = !cinder && isDrift(camera.position.z)
   if (drift !== skyMood.drift) document.body.classList.toggle('realm-drift', drift)
   skyMood.drift = drift
+  // players' asks (2026-12): the Skylands: the open sky of the world, never rain nor cave gloom up there
+  const skylands = !cinder && !drift && isSky(camera.position.x)
+  if (skylands !== inSkylands) document.body.classList.toggle('realm-sky', skylands)
+  inSkylands = skylands
   skyMood.vision = world.effects.level('night_vision') > 0
   skyMood.dark = world.effects.level('darkness') > 0
   const eye = control.eyeInWater ? 'water' : control.eyeInLava ? 'lava' : 'air'
   if ((caveTimer -= delta) <= 0) {
     caveTimer = 0.25
     const p = camera.position
-    caveTarget = ui.playing && !titleWorld?.active && !cinder && !drift && terrain.isReady(p.x, p.z) ? caveDepth(p.x, p.y, p.z) : 0
+    caveTarget = ui.playing && !titleWorld?.active && !cinder && !drift && !skylands && terrain.isReady(p.x, p.z) ? caveDepth(p.x, p.y, p.z) : 0
   }
   skyMood.cave += (caveTarget - skyMood.cave) * Math.min(1, delta * 1.5)
   if (skyMood.cave < 0.001) skyMood.cave = 0
   isleMood(delta)
   weather.light = 0.3 + 0.7 * sky.daylight
-  weather.update(delta, now, world.time, terrain.world, ui.playing && terrain.active && !titleWorld?.active && !cinder && !drift, eye === 'air')
+  weather.update(delta, now, world.time, terrain.world, ui.playing && terrain.active && !titleWorld?.active && !cinder && !drift && !skylands, eye === 'air')
   sky.update(titleWorld?.active ? titleWorld.view.time : world.time, terrain.radius, eye, skyMood, weather.sky)
   world.renderer.entityLight = Math.max(0.2, sky.ambient.intensity + sky.sunLight.intensity)
   setWaterView(control.eyeInWater)

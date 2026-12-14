@@ -46,6 +46,15 @@ export const GOAL_LAYERS: GoalLayer[] = [
       { feat: 'drift', text: 'Reach the Drift', hint: 'Craft a Drift Gate (obsidian, void pearls, glimmer dust) and use it: sky islands wait beyond' },
       { feat: 'wyrm', text: 'Slay the Void Wyrm', hint: 'Bring your best armour, a bow and plenty of food' }
     ]
+  },
+  {
+    // players' asks (2026-12)
+    name: 'Sky and fire',
+    goals: [
+      { feat: 'skylands', text: 'Reach the Skylands', hint: 'Craft a Sky Gate (obsidian, feathers, a diamond) and use it' },
+      { feat: 'skymond', text: 'Find skymond', hint: 'The white-blue gem in Skylands rock: an iron pickaxe mines it. A full set glides!' },
+      { feat: 'cinderinum', text: 'Find cinderinum', hint: 'Deep in Cinderlands rock: a diamond pickaxe mines it. A full set is fireproof!' }
+    ]
   }
 ]
 

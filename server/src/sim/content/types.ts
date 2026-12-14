@@ -6,7 +6,7 @@
  */
 
 export type ToolType = 'pickaxe' | 'axe' | 'shovel' | 'sword' | 'hoe'
-export type ToolTier = 'wood' | 'gold' | 'stone' | 'copper' | 'bronze' | 'iron' | 'ruby' | 'diamond'
+export type ToolTier = 'wood' | 'gold' | 'stone' | 'copper' | 'bronze' | 'iron' | 'ruby' | 'diamond' | 'skymond' | 'cinderinum'
 /** where a piece of armour is worn (the off hand is the fifth equipment slot) */
 export type ArmorSlot = 'head' | 'chest' | 'legs' | 'feet'
 export const ARMOR_SLOTS: ArmorSlot[] = ['head', 'chest', 'legs', 'feet']
