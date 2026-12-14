@@ -345,6 +345,7 @@ export default class Sky {
 
     // terrain light (a moonlit night: dim and blue, but the land and the way can be seen)
     terrainUniforms.uSky.value = 0.44 + 0.56 * d
+    terrainUniforms.uNight.value = mood.cinder || mood.drift ? 0 : 1 - d
     const lightCol = terrainUniforms.uSkyColor.value as THREE.Color
     lightCol.copy(NIGHT_LIGHT).lerp(DAY_LIGHT, d)
     if (dusk > 0) lightCol.lerp(DUSK_LIGHT, dusk * 0.6 * (1 - oc))

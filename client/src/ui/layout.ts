@@ -62,8 +62,22 @@ const fitScreens = () => {
     const w = el.offsetWidth
     const h = el.offsetHeight
     if (!w || !h) return
-    const s = Math.min(1, (window.innerWidth - 12) / w, (window.innerHeight - 12) / h).toFixed(3)
+    const W = window.innerWidth
+    const H = window.innerHeight
+    // touch: the screen's close button is alone in the top right corner (style.css #touch-ui.inv-open). The
+    // screen keeps clear of it: under it on a phone held upright, inside the two sides on one held sideways
+    // (it lay over chest slots, the creative tabs and the recipe book's own x)
+    const close = document.getElementById('tc-inv')?.getBoundingClientRect()
+    const shown = !!close && close.height > 0
+    const upright = H >= W
+    const top = shown && upright ? close.bottom + 6 : 0
+    const side = shown && !upright ? W - close.left + 6 : 0
+    const scale = Math.min(1, (W - 12 - 2 * side) / w, (H - 12 - top) / h)
+    // (lower only as far as it needs: the room above a small screen may be enough already)
+    const down = Math.max(0, top - (H - h * scale) / 2)
+    const s = scale.toFixed(3)
     el.style.setProperty('--fit', s)
+    el.style.setProperty('--fit-down', `${Math.round(down)}px`)
     // the item being carried by the finger / mouse matches the slots
     document.documentElement.style.setProperty('--fit', s)
   }

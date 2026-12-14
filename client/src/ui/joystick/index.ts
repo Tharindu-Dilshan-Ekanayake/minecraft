@@ -53,6 +53,8 @@ export default class Joystick {
   /** the chat button (multiplayer) */
   onChat: (() => void) | null = null
   onPause: (() => void) | null = null
+  /** Creative's sun / moon */
+  onSky: (() => void) | null = null
 
   private inited = false
   private root!: HTMLElement
@@ -276,6 +278,7 @@ export default class Joystick {
     this.tapButton('tc-inv', () => this.onInventory?.())
     this.tapButton('tc-swap', () => this.control.swapHands())
     this.tapButton('tc-map', () => this.onMap?.())
+    this.tapButton('tc-sky', () => this.onSky?.())
     this.tapButton('tc-chat', () => {
       this.releaseAll()
       this.onChat?.()
@@ -367,6 +370,14 @@ export default class Joystick {
   }
 
   /** sneak shows its toggle; Fly says Land while flying */
+  /** Creative's sun / moon button: the moon by day (night comes), the sun by night (the morning comes) */
+  setSkyNight(night: boolean) {
+    if (!this.inited) return
+    const b = this.el('tc-sky')
+    b.classList.toggle('night', night)
+    b.setAttribute('aria-label', night ? 'Morning' : 'Night')
+  }
+
   syncButtons() {
     if (!this.inited) return
     const flying = this.control.player.mode === Mode.flying

@@ -78,7 +78,7 @@ const markRange = (g: THREE.BufferGeometry, lo: number, hi: number, positions: b
   }
 }
 /** a chunk's mesh is ready (merged into its region by the worker): its cave-culling table; empty: nothing to draw */
-type MeshMsg = { type: 'mesh'; gen: number; cx: number; cz: number; vis?: Uint16Array; empty?: boolean }
+type MeshMsg = { type: 'mesh'; gen: number; cx: number; cz: number; vis?: Uint16Array; glows?: Uint16Array; empty?: boolean }
 type DataMsg = { type: 'data'; gen: number; cx: number; cz: number; data: Uint16Array }
 
 export type RayHit = { x: number; y: number; z: number; nx: number; ny: number; nz: number; id: number; distance: number }
@@ -137,6 +137,10 @@ export default class VoxelTerrain {
   private requested = new Map<number, boolean>()
   /** chunks with a mesh -> their cave-culling table */
   private chunkVis = new Map<number, Uint16Array | undefined>()
+  /** each meshed chunk's lamps (mesher.ts ChunkMesh.glows), for their glow at night (halos.ts) */
+  readonly glows = new Map<number, Uint16Array>()
+  /** goes up whenever a chunk's lamps change */
+  glowVersion = 0
   /** meshed chunks with nothing to draw (in no region) */
   private emptyChunks = new Set<number>()
   private regions = new Map<number, Region>()
@@ -596,6 +600,10 @@ export default class VoxelTerrain {
       const old = this.chunkVis.get(key)
       if (!this.chunkVis.has(key) || !old || !m.vis || !sameVis(old, m.vis)) this.cullDirty = true
       this.chunkVis.set(key, m.vis)
+      if (m.glows) {
+        this.glows.set(key, m.glows)
+        this.glowVersion++
+      } else if (this.glows.delete(key)) this.glowVersion++
       if (m.empty) this.emptyChunks.add(key)
       else this.emptyChunks.delete(key)
       this.regionUpdates.meshes++
@@ -715,6 +723,7 @@ export default class VoxelTerrain {
   private disposeMesh(key: number) {
     if (this.chunkVis.delete(key)) this.cullDirty = true
     this.emptyChunks.delete(key)
+    if (this.glows.delete(key)) this.glowVersion++
   }
 
   private disposeRegion(rk: number) {
@@ -807,6 +816,8 @@ export default class VoxelTerrain {
     for (const rk of [...this.regions.keys()]) this.disposeRegion(rk)
     this.chunkVis.clear()
     this.emptyChunks.clear()
+    this.glows.clear()
+    this.glowVersion++
     this.regionQueue.length = 0
   }
 

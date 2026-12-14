@@ -13,6 +13,7 @@
 import { Binary, MongoClient, type AnyBulkWriteOperation, type Collection } from 'mongodb'
 import {
   QUEUE_STALE_MS,
+  newFriendCode,
   roomOfOwner,
   worldIdOf,
   type AccountSave,
@@ -21,6 +22,8 @@ import {
   type AccountSaveMeta,
   type ChestRecord,
   type ChunkEdits,
+  type FriendInfo,
+  type FriendUse,
   type PlayerRecord,
   type PlayerWorldEntry,
   type PlayerWorldPatch,
@@ -41,6 +44,7 @@ type WorldDoc = {
   seed?: number
   gen?: number
   time?: number
+  sky?: unknown
   furnaces?: WorldRecord['furnaces']
   signs?: WorldRecord['signs']
   mobs?: WorldRecord['mobs']
@@ -90,7 +94,10 @@ const binaryOf = (u: Uint8Array) => new Binary(Buffer.from(u.buffer, u.byteOffse
 /** when a kept world itself last changed (not its name; a deleted one: when it went) */
 const dataAtOf = (d: Pick<SaveDoc, 'deleted' | 'dataAt' | 'updatedAt'>) => (d.deleted ? d.updatedAt : (d.dataAt ?? d.updatedAt))
 const saveItemOf = (d: SaveDoc): AccountSaveItem => ({ id: d.i, meta: d.meta, updatedAt: d.updatedAt, dataAt: dataAtOf(d), size: d.size, ...(d.deleted ? { deleted: true } : {}) })
-type AccountDoc = { _id: string; daily?: DailyRecord; gx?: Date }
+/** fc: friend code; fby: the account whose code this one entered; ffr: friends who entered fc; fow / fpd: jade owed / handed out */
+type AccountDoc = { _id: string; daily?: DailyRecord; gx?: Date; fc?: string; fby?: string; ffr?: number; fow?: number; fpd?: number }
+const DUPLICATE = 11000
+const isDuplicate = (e: unknown) => (e as { code?: number })?.code === DUPLICATE
 type QueueDoc = { _id: string; w: string; k: string; member: boolean; since: number; seen: number; offerUntil: number }
 const queueEntryOf = (d: QueueDoc): QueueEntry => ({ worldId: d.w, key: d.k, member: d.member, since: d.since, seen: d.seen, offerUntil: d.offerUntil })
 /** w / k: world id and player key, so a player's worlds can be listed */
@@ -171,6 +178,8 @@ export class MongoStore implements Store {
     // a guest's progress (kept by their browser's guest key) goes by itself once unplayed for GUEST_KEEP_MS
     await players.createIndex({ gx: 1 }, { expireAfterSeconds: 0 })
     await db.collection<AccountDoc>('mc_accounts').createIndex({ gx: 1 }, { expireAfterSeconds: 0 })
+    // friend codes: one account each (accounts without one are left out)
+    await db.collection<AccountDoc>('mc_accounts').createIndex({ fc: 1 }, { unique: true, sparse: true })
     // records saved before worlds could be listed per player: their ids are "<world>:<key>"
     await players.updateMany({ k: { $exists: false } }, [
       { $set: { w: { $arrayElemAt: [{ $split: ['$_id', ':'] }, 0] }, k: { $arrayElemAt: [{ $split: ['$_id', ':'] }, 1] } } }
@@ -244,7 +253,8 @@ export class MongoStore implements Store {
       private: !!d.private,
       mode: worldModeOf(d.mode),
       difficulty: worldDifficultyOf(worldModeOf(d.mode), d.difficulty),
-      ...(d.oneblock !== undefined && d.oneblock !== null ? { oneblock: d.oneblock } : {})
+      ...(d.oneblock !== undefined && d.oneblock !== null ? { oneblock: d.oneblock } : {}),
+      ...(d.sky !== undefined && d.sky !== null ? { sky: d.sky } : {})
     }
     return rec
   }
@@ -270,7 +280,8 @@ export class MongoStore implements Store {
           private: !!rec.private,
           mode: worldModeOf(rec.mode),
           difficulty: worldDifficultyOf(worldModeOf(rec.mode), rec.difficulty),
-          ...(rec.oneblock !== undefined ? { oneblock: rec.oneblock } : {})
+          ...(rec.oneblock !== undefined ? { oneblock: rec.oneblock } : {}),
+          ...(rec.sky !== undefined ? { sky: rec.sky } : {})
         }
       }
     )
@@ -442,6 +453,58 @@ export class MongoStore implements Store {
 
   async saveDaily(key: string, rec: DailyRecord) {
     await this.accounts.updateOne({ _id: key }, { $set: { daily: rec, ...keepFor(key) } }, { upsert: true })
+  }
+
+  async friendInfo(key: string): Promise<FriendInfo> {
+    for (let i = 0; i < 8; i++) {
+      const d = await this.accounts.findOne({ _id: key }, { projection: { fc: 1, fby: 1, ffr: 1, fow: 1, fpd: 1 } })
+      if (d?.fc) return { code: d.fc, friends: d.ffr ?? 0, owed: d.fow ?? 0, paid: d.fpd ?? 0, usedCode: !!d.fby }
+      try {
+        // only while it has none: two first asks at once keep one code (the other's insert clashes on _id)
+        await this.accounts.updateOne({ _id: key, fc: { $exists: false } }, { $set: { fc: newFriendCode() } }, { upsert: true })
+      } catch (e) {
+        // a code another account has, or the other ask won: read again
+        if (!isDuplicate(e)) throw e
+      }
+    }
+    throw new Error('no free friend code')
+  }
+
+  async friendUse(key: string, code: string, reward: number, maxFriends: number): Promise<FriendUse> {
+    const me = await this.accounts.findOne({ _id: key }, { projection: { fc: 1, fby: 1 } })
+    if (me?.fby) return 'used'
+    if (me?.fc === code) return 'own'
+    const friend = await this.accounts.findOne({ fc: code }, { projection: { _id: 1, fby: 1 } })
+    if (!friend) return 'unknown'
+    if (friend._id === key) return 'own'
+    if (friend.fby === key) return 'mutual'
+    try {
+      // once ever: only while this account entered none (one that has: the insert clashes on _id)
+      await this.accounts.updateOne({ _id: key, fby: { $exists: false } }, { $set: { fby: friend._id }, $inc: { fow: reward } }, { upsert: true })
+    } catch (e) {
+      if (isDuplicate(e)) return 'used'
+      throw e
+    }
+    // the friend: one more friend, the jade only for the first maxFriends (one $set sees the values before it)
+    await this.accounts.updateOne({ _id: friend._id }, [
+      {
+        $set: {
+          ffr: { $add: [{ $ifNull: ['$ffr', 0] }, 1] },
+          fow: { $add: [{ $ifNull: ['$fow', 0] }, { $cond: [{ $lt: [{ $ifNull: ['$ffr', 0] }, maxFriends] }, reward, 0] }] }
+        }
+      }
+    ])
+    return 'ok'
+  }
+
+  async friendClaim(key: string) {
+    // all that is owed marked handed out in one step: the copy before says how much that was
+    const before = await this.accounts.findOneAndUpdate(
+      { _id: key, $expr: { $gt: [{ $ifNull: ['$fow', 0] }, { $ifNull: ['$fpd', 0] }] } },
+      [{ $set: { fpd: { $ifNull: ['$fow', 0] } } }],
+      { returnDocument: 'before', projection: { fow: 1, fpd: 1 } }
+    )
+    return before ? Math.max(0, (before.fow ?? 0) - (before.fpd ?? 0)) : 0
   }
 
   async queueCounts(worldIds: string[], now: number) {

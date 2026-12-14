@@ -27,6 +27,7 @@ export type Action =
   | 'isleHome'
   | 'islePhases'
   | 'isleIslands'
+  | 'dayNight'
   | 'hotbar1'
   | 'hotbar2'
   | 'hotbar3'
@@ -62,6 +63,8 @@ export const ACTIONS: ActionInfo[] = [
   { id: 'isleHome', name: 'Home (One Block)', group: 'Game', def: 'KeyH' },
   { id: 'islePhases', name: 'Phases (One Block)', group: 'Game', def: 'KeyJ' },
   { id: 'isleIslands', name: 'Islands and Team (One Block)', group: 'Game', def: 'KeyK' },
+  // Creative's sun / moon: the night comes (and stays: the lights shine), or the morning
+  { id: 'dayNight', name: 'Day / Night (Creative)', group: 'Game', def: 'KeyL' },
   ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => ({ id: `hotbar${n}` as Action, name: `Hotbar Slot ${n}`, group: 'Hotbar' as const, def: `Digit${n}` }))
 ]
 

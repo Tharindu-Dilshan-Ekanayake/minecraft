@@ -118,6 +118,22 @@ const markFlown = () => {
     // private mode: the hint just shows again
   }
 }
+/** this device's player has found Creative's sun / moon (then its hint is not shown again) */
+const SKY_FOUND_KEY = 'minebuild-sky-found'
+const skyFound = () => {
+  try {
+    return localStorage.getItem(SKY_FOUND_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+const markSkyFound = () => {
+  try {
+    localStorage.setItem(SKY_FOUND_KEY, '1')
+  } catch {
+    // private mode: the hint just shows again
+  }
+}
 
 /** a new creative world's hotbar (the inventory screen has every item) */
 const CREATIVE_HOTBAR = ['grass_block', 'stone_bricks', 'oak_planks', 'oak_log', 'glass', 'bricks', 'white_wool', 'torch', 'lantern']
@@ -414,10 +430,17 @@ export default class UI {
           <i class="mode-icon"></i><span class="mode-text"><span class="mode-name">One Block</span><span class="mode-sub">One block in the void &mdash; break it and see what comes</span></span>
           <span class="mode-go">${ONEBLOCK_OPEN ? 'Play &#9654;' : 'Coming soon'}</span>
         </button>
+        <button class="mode-card skywar soon" type="button" aria-disabled="true">
+          <span class="mode-soon">Soon</span>
+          <i class="mode-icon"></i><span class="mode-text"><span class="mode-name">Sky War</span><span class="mode-sub">Battle on floating islands high in the sky</span></span>
+          <span class="mode-go">Coming soon</span>
+        </button>
       </div>`
     const modeIcons = [getItem('iron_sword')?.icon, getItem('grass_block')?.icon, getItem('chest')?.icon]
+    // (Sky War's bow is its card's alone: the mode is not out yet, so no mode bar or list shows it)
+    const cardIcons = [...modeIcons, getItem('bow')?.icon]
     this.modePick.querySelectorAll<HTMLElement>('.mode-icon').forEach((el, i) => {
-      if (modeIcons[i]) el.style.backgroundImage = `url(${modeIcons[i]})`
+      if (cardIcons[i]) el.style.backgroundImage = `url(${cardIcons[i]})`
     })
     this.modePick.querySelector('.survival')?.addEventListener('click', () => this.chooseMode('survival'))
     this.modePick.querySelector('.creative')?.addEventListener('click', () => this.chooseMode('creative'))
@@ -429,6 +452,14 @@ export default class UI {
       void oneBlockCard.offsetWidth
       oneBlockCard.classList.add('nudge')
       this.toast('One Block is coming soon!', 2200)
+    })
+    // Sky War: a mode still to come (the user, 2026-12-14): its card only says so, with the same shake
+    const skyWarCard = this.modePick.querySelector<HTMLElement>('.skywar')
+    skyWarCard?.addEventListener('click', () => {
+      skyWarCard.classList.remove('nudge')
+      void skyWarCard.offsetWidth
+      skyWarCard.classList.add('nudge')
+      this.toast('Sky War is coming soon!', 2200)
     })
     this.modeBack.className = 'mode-back'
     this.modeBack.type = 'button'
@@ -744,6 +775,13 @@ export default class UI {
       if (!own && line.from && options.get().bubbles) network.remotePlayers.showLine(line.from, line.name, line.text)
     }
     this.joystick.onChat = () => this.openChat()
+    this.joystick.onSky = () => this.toggleSky()
+    // Creative multiplayer: someone moved the sky for everyone
+    network.onSky = (by, night, mine) => {
+      this.skyShown = null
+      if (night === null || mine || !by || !this.playing) return
+      this.toast(night ? `${by} brought the night: lights on!` : `${by} brought the morning`, 3000)
+    }
     control.onOpenStation = (kind, x, y, z) => {
       if (!this.playing || this.anyScreenOpen()) return
       const screen = kind === 'altar' ? this.enchantScreen : kind === 'anvil' ? this.anvilScreen : kind === 'smithing' ? this.smithingScreen : this.grindstoneScreen
@@ -829,6 +867,7 @@ export default class UI {
         const b = control.body
         this.waypoints.add('', b.x, b.y, b.z)
       }
+      if (acts.includes('dayNight') && inWorld && !this.anyScreenOpen()) this.toggleSky()
       if (acts.includes('minimap') && this.playing) {
         if (this.world.island) this.noIsleMap()
         else options.set({ minimap: !options.get().minimap })
@@ -1028,7 +1067,7 @@ export default class UI {
   quickJoinBtn = document.querySelector<HTMLButtonElement>('#quick-join')
   /** a Quick Join from the title is running: its button shows the connection's state */
   private quickFromTitle = false
-  /** the game modes on the title (Survival, Creative, One Block) */
+  /** the game modes on the title (Survival, Creative, One Block; Sky War's card says Coming soon) */
   private modePick = document.createElement('div')
   /** step two's header: the chosen mode, back to the modes */
   private modeBack = document.createElement('button')
@@ -1584,7 +1623,7 @@ export default class UI {
     this.bed = d.bed ?? null
     // the difficulty it was made with (it never changes)
     this.world.startLocal(
-      { time: d.time, furnaces: d.furnaces, chests: d.chests, mobs: d.mobs, signs: d.signs, oneblock: d.oneblock, job: d.job },
+      { time: d.time, sky: d.sky, furnaces: d.furnaces, chests: d.chests, mobs: d.mobs, signs: d.signs, oneblock: d.oneblock, job: d.job },
       { peaceful: difficultyOfWorld(meta) === 'peaceful' }
     )
     this.peacefulHint()
@@ -1636,6 +1675,7 @@ export default class UI {
         inventory: live.inventory,
         survival: live.survival,
         time: live.time,
+        ...(live.sky ? { sky: live.sky } : {}),
         furnaces: live.furnaces,
         chests: live.chests ?? [],
         mobs: live.mobs ?? [],
@@ -1816,11 +1856,39 @@ export default class UI {
     this.toastTimer = setTimeout(() => this.toastEl.classList.remove('show'), ms)
   }
 
+  /**
+   * Creative's sun / moon (L, the touch button): the sky glides to the night and stays there (the lights
+   * shine), or on to the morning. Multiplayer: the world's sky, for everyone in it.
+   */
+  toggleSky() {
+    if (!this.playing || !this.world.creative || this.control.survival.dead) return
+    const night = !this.world.skyIsNight()
+    if (!this.world.goSky(night)) return
+    markSkyFound()
+    this.control.audio.playEffect('blink')
+    const mobile = document.body.classList.contains('mobile')
+    this.toast(night ? `Night falls: your lights shine. ${mobile ? 'Tap the sun' : 'L'} for the morning` : 'Good morning!', 3200)
+    this.skyShown = null
+  }
+
+  /** the sun / moon button shows what a tap brings (checked each frame, drawn only when it changes) */
+  private skyShown: boolean | null = null
+  syncSky() {
+    if (!this.playing || !this.world.creative) return
+    const night = this.world.skyIsNight()
+    if (night === this.skyShown) return
+    this.skyShown = night
+    this.joystick.setSkyNight(night)
+  }
+
   /** a creative world is starting: say how to fly once the game is on (until the player has flown once) */
   private flyHintDue = false
   private dueFlyHint() {
     this.flyHintDue = this.world.creative && !hasFlown()
+    this.skyHintDue = this.world.creative && !skyFound()
+    this.skyShown = null
   }
+  private skyHintDue = false
 
   /** lie down in the bed: the view goes to the pillow, the screen fades, Leave Bed gets up */
   private startSleeping(head: [number, number, number]) {
@@ -1949,6 +2017,13 @@ export default class UI {
         if (!this.playing || this.menuOpen || !this.world.creative || this.control.flying) return
         this.toast(document.body.classList.contains('mobile') ? 'To fly: tap Fly (or double-tap Jump)' : 'To fly: press Space twice quickly', 7000)
       }, 1200)
+    } else if (this.skyHintDue) {
+      // creative: the night and its lights, until the player has found the sun / moon
+      this.skyHintDue = false
+      setTimeout(() => {
+        if (!this.playing || this.menuOpen || !this.world.creative || this.world.skyIsNight()) return
+        this.toast(document.body.classList.contains('mobile') ? 'Tap the moon (top) for a night: see your lights shine' : 'Press L for a night: see your lights shine', 6000)
+      }, 2500)
     }
     this.chat.setShown(this.network.connected && options.get().chat)
     if (isMobile) {
@@ -1964,7 +2039,6 @@ export default class UI {
     this.multiplayer?.classList.add('hidden')
     this.quickJoinBtn?.classList.add('hidden')
     this.privateBtn?.classList.add('hidden')
-    this.refreshTitleButtons()
     this.hotbar.setVisible(true)
     this.hud.setVisible(true)
     this.minimap.setShown(true)
@@ -1976,6 +2050,9 @@ export default class UI {
       quality.playStarted()
       boxity.gameplayStart()
     }
+    // (after playing is set: before it, the first pause menu of a world had no Save and Exit / Leave Server
+    // on a phone, which comes back here only from Resume)
+    this.refreshTitleButtons()
     if (!this.anyScreenOpen()) boxity.screen('gameplay')
   }
 
@@ -2063,6 +2140,7 @@ export default class UI {
     }
     this.minimap.update()
     this.worldMap.update()
+    this.syncSky()
     const b = this.control.body
     const free = !this.menuOpen && !this.anyScreenOpen() && !this.hud.deathOpen
     this.labels.setShown(free)

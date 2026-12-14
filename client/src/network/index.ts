@@ -10,6 +10,7 @@ import type { DailyRecord, DailyState } from '../../../server/src/sim/daily.ts'
 import type { Job } from '../../../server/src/sim/jobs.ts'
 import RemotePlayers from './remotePlayers'
 import { WorldClock } from './clock'
+import { cleanSkyClock, newSkyClock, type SkyClock } from '../../../server/src/sim/skyclock.ts'
 import { boxity, HOSTING_ID } from '../bloxity'
 import { getBloxityEnv } from '../bloxity/env'
 import { localServerUrl, rememberWorld } from './api'
@@ -186,6 +187,8 @@ export default class Network {
   onFeat?: (kind: string, what: number | string) => void
   /** the daily reward: the server's state for this account (and `rec` to mirror; `claimed` after a claim) */
   onDaily?: (m: DailyMessage) => void
+  /** Invite a friend: jade the server just put in this player's inventory */
+  onReferJade?: (jade: number) => void
   /** Boxity events: what the live events set (sent on joining and on every change) */
   onKnobs?: (m: unknown) => void
   onRaid?: (info: RaidInfo | null) => void
@@ -225,6 +228,10 @@ export default class Network {
   private clock = new WorldClock()
   /** the server's time in the last patch that changed it */
   private heardTime = NaN
+  /** the sky's clock as the server has it (Creative's sun / moon moves it; skyclock.ts) */
+  skyClock: SkyClock = newSkyClock()
+  /** the sky was moved (by: the player who asked, '' for none; night: where it is going; mine: we asked) */
+  onSky: ((by: string, night: boolean | null, mine: boolean) => void) | null = null
 
   lastSend = 0
   /**
@@ -445,6 +452,9 @@ export default class Network {
     room.onMessage('spell', (m: { k: string; x: number; y: number; z: number }) => this.onSpell?.(m.k, m.x, m.y, m.z))
     room.onMessage('feat', (m: { kind: string; what: number | string }) => this.onFeat?.(m.kind, m.what))
     room.onMessage('daily', (m: DailyMessage) => this.onDaily?.(m))
+    room.onMessage('refer_jade', (m: { jade?: unknown }) => {
+      if (typeof m?.jade === 'number' && m.jade > 0) this.onReferJade?.(m.jade)
+    })
     room.onMessage('knobs', (m: unknown) => this.onKnobs?.(m))
     room.onMessage('raid', (m: RaidInfo | null) => this.onRaid?.(m))
     room.onMessage('ride', (m: { mobId: number | null }) => this.onRide?.(m?.mobId ?? null))
@@ -474,6 +484,12 @@ export default class Network {
       else if (w && 'isle' in w) this.onIsland?.(w.isle ?? null, null)
     })
     this.onAttach?.()
+    // the plain clock until the world says otherwise (a Creative sky comes with the hello)
+    this.skyClock = newSkyClock()
+    room.onMessage('sky', (m: { by?: unknown; sid?: unknown; night?: unknown }) => {
+      this.skyClock = cleanSkyClock(m)
+      this.onSky?.(typeof m?.by === 'string' ? m.by : '', typeof m?.night === 'boolean' ? m.night : null, m?.sid === room.sessionId)
+    })
     // handlers are in place: now ask for our saved position / stats / inventory
     room.send('hello', {})
     this.heardTime = room.state.time ?? 0
@@ -701,6 +717,16 @@ export default class Network {
   /** today's daily gift (the day: a guest's own count; an account's record is the server's) */
   sendDaily = (seq: number, day: number) => {
     this.room?.send('daily_claim', { seq, day })
+  }
+
+  /** Invite a friend: ask the world for the jade waiting (a friend's code just entered) */
+  sendReferClaim = () => {
+    this.room?.send('refer_claim')
+  }
+
+  /** Creative's sun / moon: ask the world for the night (held) or the morning */
+  sendSky = (night: boolean) => {
+    this.room?.send('sky', { night })
   }
 
   /** right-click on a mob (feed, tame, shear, sit) */

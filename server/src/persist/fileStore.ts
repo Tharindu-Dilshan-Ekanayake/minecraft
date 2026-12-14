@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url'
 import { packChunkSet, readChunkSet } from '../sim/voxel.ts'
 import {
   QUEUE_STALE_MS,
+  newFriendCode,
   roomOfOwner,
   worldIdOf,
   type AccountSave,
@@ -23,6 +24,8 @@ import {
   type AccountSaveMeta,
   type ChestRecord,
   type ChunkEdits,
+  type FriendInfo,
+  type FriendUse,
   type PlayerRecord,
   type PlayerWorldEntry,
   type PlayerWorldPatch,
@@ -32,6 +35,9 @@ import {
   type WorldSummary
 } from './types.ts'
 import { worldDifficultyOf, worldModeOf } from './types.ts'
+
+/** Invite a friend, in accounts/<key>.json (see Store.friendInfo) */
+type FriendRecord = { code: string; by: string; friends: number; owed: number; paid: number }
 import { cleanDaily, type DailyRecord } from '../sim/daily.ts'
 
 /** saves/<key>/<id>.json */
@@ -448,6 +454,62 @@ export class FileStore implements Store {
     return this.serial(async () => {
       const old = (await this.read<Record<string, unknown>>(this.accountPath(key))) ?? {}
       await this.write(this.accountPath(key), { ...old, daily: rec })
+    })
+  }
+
+  /** friend-codes.json: friend code -> account key */
+  private friendCodesPath() {
+    return join(this.dir, 'friend-codes.json')
+  }
+
+  /** an account's Invite a friend record (inside serial) */
+  private async friendOf(key: string) {
+    const acct = (await this.read<{ friend?: Partial<FriendRecord> }>(this.accountPath(key)))?.friend ?? {}
+    return { code: acct.code ?? '', by: acct.by ?? '', friends: acct.friends ?? 0, owed: acct.owed ?? 0, paid: acct.paid ?? 0 }
+  }
+
+  private async saveFriend(key: string, rec: FriendRecord) {
+    const old = (await this.read<Record<string, unknown>>(this.accountPath(key))) ?? {}
+    await this.write(this.accountPath(key), { ...old, friend: rec })
+  }
+
+  friendInfo(key: string) {
+    return this.serial(async (): Promise<FriendInfo> => {
+      const f = await this.friendOf(key)
+      if (!f.code) {
+        const codes = (await this.read<Record<string, string>>(this.friendCodesPath())) ?? {}
+        do f.code = newFriendCode()
+        while (codes[f.code])
+        codes[f.code] = key
+        await this.write(this.friendCodesPath(), codes)
+        await this.saveFriend(key, f)
+      }
+      return { code: f.code, friends: f.friends, owed: f.owed, paid: f.paid, usedCode: !!f.by }
+    })
+  }
+
+  friendUse(key: string, code: string, reward: number, maxFriends: number) {
+    return this.serial(async (): Promise<FriendUse> => {
+      const me = await this.friendOf(key)
+      if (me.by) return 'used'
+      if (me.code === code) return 'own'
+      const other = ((await this.read<Record<string, string>>(this.friendCodesPath())) ?? {})[code]
+      if (!other) return 'unknown'
+      if (other === key) return 'own'
+      const friend = await this.friendOf(other)
+      if (friend.by === key) return 'mutual'
+      await this.saveFriend(key, { ...me, by: other, owed: me.owed + reward })
+      await this.saveFriend(other, { ...friend, friends: friend.friends + 1, owed: friend.owed + (friend.friends < maxFriends ? reward : 0) })
+      return 'ok'
+    })
+  }
+
+  friendClaim(key: string) {
+    return this.serial(async () => {
+      const f = await this.friendOf(key)
+      if (f.owed <= f.paid) return 0
+      await this.saveFriend(key, { ...f, paid: f.owed })
+      return f.owed - f.paid
     })
   }
 

@@ -391,6 +391,30 @@ class Boxity {
     }
   }
 
+  /**
+   * Invite a friend: Boxity's link to this game carrying the friend code (`ref`). In a multiplayer
+   * world (`inRoom`) it also carries the room, so the friend lands in the same world; elsewhere none.
+   * Without the SDK: this page's own address.
+   */
+  inviteLink(code: string, inRoom: boolean) {
+    try {
+      const link = this.sdk?.social.getInviteFriendsLink({ ref: code, ...(inRoom ? {} : { roomId: '', partyId: '' }) })
+      if (link) return link
+    } catch {
+      /* the page's own address below */
+    }
+    return `${location.origin}${location.pathname}?ref=${encodeURIComponent(code)}`
+  }
+
+  /** Boxity's sign-in popup (a guest asked to sign in); true once signed in */
+  async signIn() {
+    try {
+      return !!(await this.sdk?.auth.showAuthPopup())
+    } catch {
+      return false
+    }
+  }
+
   async getGemsBalance() {
     try {
       return (await this.sdk?.gems.getBalance()) ?? 0

@@ -235,7 +235,9 @@ const mesh = (key: number, w: Want) => {
   const d = data.get(key)
   const vis = d ? sectionVisibility(d) : undefined
   // empty: nothing to draw (the sky over the void, a chunk of air): it is in no region, and still done
-  post({ type: 'mesh', gen, cx: w.cx, cz: w.cz, vis, empty: !r.opaque && !r.water }, vis ? [vis.buffer] : [])
+  // (and its lamps, for their glow at night: halos.ts)
+  const glows = r.glows
+  post({ type: 'mesh', gen, cx: w.cx, cz: w.cz, vis, glows, empty: !r.opaque && !r.water }, vis && glows ? [vis.buffer, glows.buffer] : vis ? [vis.buffer] : glows ? [glows.buffer] : [])
 }
 
 /** one unit of work, closest chunks first: remesh edits > generate > mesh */
