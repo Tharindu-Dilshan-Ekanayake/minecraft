@@ -114,6 +114,7 @@ import { XP_ORB, deathDrop, splitOrbs } from './xp.ts'
 import { addEffect, applyEffects, effectLevel, instantAmount, meleeEffectBonus, pruneEffects, resistanceFactor } from './effects.ts'
 import type { HurtKind } from './mobs.ts'
 import { MIDNIGHT, START_TIME, WAKE_TIME, isDaytime, timeOfDay } from './time.ts'
+import { newSkyClock, skyPlain, skyTimeOf, skyWake, type SkyClock } from './skyclock.ts'
 import { cleanJob, jobOffer, type Job, type JobView } from './jobs.ts'
 import { KNOB_DEFAULTS, cleanKnobs, knobNumber, rewardAmount, type KnobValues } from './knobs.ts'
 import { weatherAt, type Weather } from './weather.ts'
@@ -372,6 +373,12 @@ export class GameSession {
   signs = new SignStore()
   /** a creative world: broken blocks drop nothing and give no experience (the inventories are `infinite`) */
   creative = false
+  /** the sky's clock (skyclock.ts): Creative's sun / moon moves it; day and night go by it, not by `time` */
+  sky: SkyClock = newSkyClock()
+  /** the part of the day the world is in (the sky's time) */
+  get skyTime() {
+    return skyTimeOf(this.sky, this.time)
+  }
   /**
    * A Peaceful world (its difficulty, chosen when it was made and never changed; set once as it starts,
    * before anything is loaded): no monsters come (the sim keeps them out), no raids, and players cannot
@@ -462,7 +469,7 @@ export class GameSession {
     const seed = this.world.seed
     if (seed !== undefined) weatherAt(seed, this.time, this.weather)
     this.sim.wet = this.weather.rain
-    this.sim.tick(dt, players, isDaytime(this.time) && this.weather.storm <= 0.5)
+    this.sim.tick(dt, players, isDaytime(this.skyTime) && this.weather.storm <= 0.5)
     if (this.oneBlock && (this.isleWaves.length || this.isleRegen.size)) this.tickIsles()
     if (this.playerShots.length) this.landPlayerShots()
     this.circuits.update(dt)
@@ -1100,7 +1107,7 @@ export class GameSession {
   canSleep(p: SimPlayer, x: number, y: number, z: number): SleepCheck {
     if (!this.bedHead(x, y, z) || !this.inReach(p, x, y, z)) return 'far'
     // by day only in a thunderstorm
-    if (isDaytime(this.time) && this.weather.storm <= 0.5) return 'day'
+    if (isDaytime(this.skyTime) && this.weather.storm <= 0.5) return 'day'
     for (const m of this.sim.mobs.values()) {
       if (!MOB_DEFS[m.type].hostile) continue
       if (Math.abs(m.x - (x + 0.5)) <= 8 && Math.abs(m.z - (z + 0.5)) <= 8 && Math.abs(m.y - y) <= 5) return 'monsters'
@@ -1110,6 +1117,8 @@ export class GameSession {
 
   /** everyone slept: on to the next sunrise */
   skipNight() {
+    // a sky Creative's sun / moon moved: the sky goes to the morning (the world's time stays)
+    if (!skyPlain(this.sky)) return skyWake(this.sky, this.time, WAKE_TIME)
     const day = Math.floor(this.time / DAY_LENGTH)
     let t = day * DAY_LENGTH + WAKE_TIME
     if (t <= this.time) t += DAY_LENGTH
@@ -1834,7 +1843,7 @@ export class GameSession {
       }
       if (at > this.time) continue
       const here = this.players.some(p => !p.dead && Math.hypot(p.x - isle.x - 0.5, p.z - isle.z - 0.5) < 16)
-      const spot = isDaytime(this.time) && here && !this.isleTrader(isle) ? this.isleTraderSpot(isle) : null
+      const spot = isDaytime(this.skyTime) && here && !this.isleTrader(isle) ? this.isleTraderSpot(isle) : null
       if (!spot) {
         this.isleVisitAt.set(isle.owner, this.time + 20)
         continue
@@ -2698,15 +2707,16 @@ export class GameSession {
         this.claimStar(p)
         return
       }
-      if (isDaytime(this.time) || this.world.getBlock(s.x, s.y, s.z) !== B.star_beacon) {
+      if (isDaytime(this.skyTime) || this.world.getBlock(s.x, s.y, s.z) !== B.star_beacon) {
         if (this.world.getBlock(s.x, s.y, s.z) === B.star_beacon) this.setBlock(s.x, s.y, s.z, B.air)
         this.star = null
       }
       return
     }
-    const tod = timeOfDay(this.time)
-    const night = Math.floor(this.time / DAY_LENGTH)
-    if (tod < STAR_OPEN || tod > STAR_CLOSE || isDaytime(this.time)) return
+    const sky = this.skyTime
+    const tod = timeOfDay(sky)
+    const night = Math.floor(sky / DAY_LENGTH)
+    if (tod < STAR_OPEN || tod > STAR_CLOSE || isDaytime(sky)) return
     if (night !== this.starNight) {
       this.starNight = night
       this.starsTonight = 0

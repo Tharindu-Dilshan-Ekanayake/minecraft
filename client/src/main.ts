@@ -7,7 +7,8 @@ import Control from './control'
 import Player from './player'
 import VoxelTerrain from './voxel'
 import { blockIcon, paintAtlas, paintAtlasIdle } from './voxel/atlas'
-import { setWaterView, warmTerrain } from './voxel/material'
+import { setWaterView, terrainUniforms, warmTerrain } from './voxel/material'
+import LampHalos from './voxel/halos'
 import { addHeldLight, beginHeldLights, endHeldLights, heldGlow } from './voxel/heldLight'
 import Sky, { NO_SKY_EVENT, setSkyColor, type SkyEvent } from './sky'
 import { eventKnobs } from './events'
@@ -45,6 +46,9 @@ import Achievements from './achievements'
 import FeatsUI from './ui/feats'
 import Daily from './daily'
 import DailyUI from './ui/daily'
+import InviteUI, { keepRefFromUrl } from './ui/invite'
+import { referClaim } from './network/api'
+import { FRIEND_ITEM } from '../../server/src/sim/refer.ts'
 import { getItem } from './items'
 import { rewardOf } from '../../server/src/sim/daily.ts'
 import { jobText } from '../../server/src/sim/jobs.ts'
@@ -189,6 +193,9 @@ const particles = new BlockParticles(
     return Math.round((q === 'LOW' ? 0 : q === 'MEDIUM' ? 8 : 14) * PARTICLE_SHARE[options.get().particles])
   }
 )
+// lamps glow at night (MEDIUM / HIGH: one draw call, at most 64 halos; none by day)
+const halos = new LampHalos(terrain)
+scene.add(halos.mesh)
 // achievements: milestones kept per account on this device; a gold banner and a chime when one is reached
 const feats = new Achievements(() => scopeOf(boxity.getUser()?._id))
 const featsUI = new FeatsUI(feats)
@@ -234,7 +241,6 @@ dailyUI.onToggle = open => {
   boxity.screen(open ? 'panel' : 'menu')
   if (!isMobile) open ? control.control.unlock() : ui.playing && control.control.lock()
 }
-ui.extraOpen = () => dailyUI.isOpen
 /** the server's word on an account's daily reward (multiplayer); null: guest / single player (the device's record) */
 let dailyServer: import('./network').DailyMessage | null = null
 let dailyOffered = false
@@ -274,7 +280,75 @@ const offerDaily = () => {
     rewarded(state.day, streak)
   })
 }
-control.onPlayable = () => setTimeout(offerDaily, 1800)
+// Invite a friend (ui/invite): the friend code to share, a friend's code to enter, the jade for both
+keepRefFromUrl()
+const inviteUI = new InviteUI({ toast: (text, ms) => ui.toast(text, ms), inRoom: () => network.connected })
+inviteUI.onToggle = open => boxity.screen(open ? 'panel' : 'menu')
+ui.extraOpen = () => dailyUI.isOpen || inviteUI.isOpen
+document.querySelector('#invite-friend')?.addEventListener('click', () => inviteUI.open())
+{
+  const icon = document.querySelector<HTMLElement>('.invite-pill-icon')
+  const jade = getItem(FRIEND_ITEM)?.icon
+  if (icon && jade) icon.style.backgroundImage = `url(${jade})`
+}
+document.querySelector('#invite-btn')?.addEventListener('click', () => inviteUI.open())
+const friendJade = (jade: number) => {
+  audio.playEffect('reward')
+  ui.toast(`+${jade} Jade from Invite a friend!`, 3600)
+}
+network.onReferJade = friendJade
+/** single player: jade the claim handed out while no world could take it (kept for the next one) */
+const STASH_KEY = 'minebuild-refer-stash'
+const stashed = () => {
+  try {
+    return Math.max(0, Math.floor(Number(localStorage.getItem(STASH_KEY)) || 0))
+  } catch {
+    return 0
+  }
+}
+const setStash = (n: number) => {
+  try {
+    if (n > 0) localStorage.setItem(STASH_KEY, String(n))
+    else localStorage.removeItem(STASH_KEY)
+  } catch {
+    /* no storage */
+  }
+}
+/** a world that takes the jade: Survival or One Block (Creative has everything anyway) */
+const jadeWorld = () => ui.playing && !world.creative
+let jadeAsking = false
+/** the jade waiting for this account into the world being played (multiplayer: the server does it) */
+const giveFriendJade = async () => {
+  if (!jadeWorld()) return
+  if (network.connected) return network.sendReferClaim()
+  let jade = stashed()
+  if (boxity.getToken() && !jadeAsking) {
+    jadeAsking = true
+    try {
+      jade += (await referClaim()).jade
+    } catch {
+      /* the server not reachable: the jade stays there for next time */
+    } finally {
+      jadeAsking = false
+    }
+  }
+  if (jade <= 0) return
+  if (!jadeWorld() || network.connected) return setStash(jade)
+  setStash(0)
+  world.giveLocal(FRIEND_ITEM, jade)
+  friendJade(jade)
+}
+inviteUI.onUsed = () => void giveFriendJade()
+// signed in (at start or later) with a code from an invite link: use it
+boxity.onUser.on(user => {
+  if (user) void inviteUI.usePending()
+})
+void inviteUI.usePending()
+control.onPlayable = () => {
+  setTimeout(offerDaily, 1800)
+  // (multiplayer hands out the waiting jade itself on joining)
+  if (!network.connected) setTimeout(() => void giveFriendJade(), 2600)
+}
 // the job tracker: the errand taken from the townsfolk, top left while playing (jobs.ts)
 // top left: the next goal (Survival) above the job from a townsperson
 const notes = document.createElement('div')
@@ -532,7 +606,7 @@ const updatePlace = () => {
       break
     }
   const cave = !open && y < SEA_LEVEL + 2
-  audio.setPlace(cave ? 'cave' : !open ? 'none' : isDaytime(world.time) ? 'day' : 'night', daylight(world.time))
+  audio.setPlace(cave ? 'cave' : !open ? 'none' : isDaytime(world.skyTime) ? 'day' : 'night', daylight(world.skyTime))
   // the rain overhead: muffled under a roof, faint deep in a cave
   const far = cave ? 0.2 : 1
   audio.setWeather(weather.rain * far, weather.snow * far, weather.now.storm * far, !open)
@@ -811,11 +885,13 @@ let lastTick = 0
   isleMood(delta)
   // Boxity events: the world's server's values in multiplayer, the game server's in single player
   eventKnobs.use(!ui.playing ? 'none' : world.online ? 'room' : 'local')
-  easeEventHour(world.time, delta, !ui.playing)
+  easeEventHour(world.skyTime, delta, !ui.playing)
   weather.light = 0.3 + 0.7 * sky.daylight
   weather.update(delta, now, world.time, terrain.world, ui.playing && terrain.active && !titleWorld?.active && !cinder && !drift && !skylands, eye === 'air')
-  sky.update(titleWorld?.active ? titleWorld.view.time : world.time, terrain.radius, eye, skyMood, weather.sky, titleWorld?.active ? NO_SKY_EVENT : skyEvent)
+  // (the sky's clock: Creative's sun / moon moves it apart from the world's time)
+  sky.update(titleWorld?.active ? titleWorld.view.time : world.skyTime, terrain.radius, eye, skyMood, weather.sky, titleWorld?.active ? NO_SKY_EVENT : skyEvent)
   world.renderer.entityLight = Math.max(0.2, sky.ambient.intensity + sky.sunLight.intensity)
+  halos.update(camera.position, terrainUniforms.uNight.value as number, ui.playing && !titleWorld?.active && quality.get().name !== 'LOW', now / 1000)
   setWaterView(control.eyeInWater)
   ui.setBurning(world.effects.burning)
   ui.update()

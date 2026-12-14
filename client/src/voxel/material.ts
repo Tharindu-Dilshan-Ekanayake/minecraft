@@ -16,15 +16,25 @@ const SPAN = ((256 - 4) / (ATLAS_TILES * 256)).toFixed(10)
 /** lights carried in hands at once (heldLight.ts MAX_HELD_LIGHTS) */
 const MAX_HELD = 4
 
-/** sky light (x, times daylight) and warm block light (y), both 0-1, through the curve; at least uAmbient */
+/**
+ * sky light (x, times daylight) and warm block light (y), both 0-1, through the curve; at least uAmbient.
+ * At night in the open (uNight times the sky light there) a lamp's light pools: warmer, full near it and
+ * falling off sooner into the blue moonlight, so each lamp is seen; under rock (no sky light) a torch
+ * lights as far as ever.
+ */
 const LIGHT_CURVE = /* glsl */ `
 uniform float uSky;
 uniform vec3 uSkyColor;
 uniform vec3 uAmbient;
+uniform float uNight;
 vec3 lightCurve(float sky, float block) {
+  float k = uNight * sky;
+  float b = mix(block, min(block * block * 1.15, 1.0), k);
+  // (a lamp's own faces, at full light, keep their colour: only what it shines on turns warm)
+  vec3 warm = mix(vec3(1.0, 0.93, 0.82), vec3(1.0, 0.82, 0.6), k * step(block, 0.99));
   // at most full light: a lightning flash pushes uSky past 1, and the curve (and the grade after it)
   // turn colours neon and then dark past that
-  vec3 l = min(max(vec3(sky * uSky) * uSkyColor, vec3(block) * vec3(1.0, 0.93, 0.82)), vec3(1.0));
+  vec3 l = min(max(vec3(sky * uSky) * uSkyColor, vec3(b) * warm), vec3(1.0));
   vec3 curve = mix(l / (4.0 - 3.0 * l), l, 0.55);
   // uAmbient: the least light anywhere (the Cinderlands' glow, Night Sight); a cave is dark, not black
   return max(curve, max(vec3(0.07), uAmbient));
@@ -124,6 +134,8 @@ export const terrainUniforms: { [k: string]: THREE.IUniform } = {
   uSky: { value: 1 },
   uSkyColor: { value: new THREE.Color(1, 1, 1) },
   uAmbient: { value: new THREE.Color(0, 0, 0) },
+  /** how much night it is (0 day .. 1), for the lamps' pools (sky/index.ts) */
+  uNight: { value: 0 },
   uPlantFar: { value: 64 },
   // a flat array, not Vector4s: three would copy those into a new flat array at every upload
   uHeld: { value: new Float32Array(MAX_HELD * 4) },

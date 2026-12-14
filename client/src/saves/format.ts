@@ -52,6 +52,8 @@ export type WorldSave = {
   inventory: unknown
   survival: unknown
   time: number
+  /** the sky's clock when Creative's sun / moon moved it (server/src/sim/skyclock.ts; none: the plain clock) */
+  sky?: unknown
   furnaces: unknown
   chests: unknown
   waypoints: unknown

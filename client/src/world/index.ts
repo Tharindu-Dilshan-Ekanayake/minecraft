@@ -37,6 +37,7 @@ import type { ChestView, SleepCheck } from '../../../server/src/sim/session.ts'
 import { STRIP, bedPartner, isBed, isBedHead, useAction, bucketUse, POTTED, POT_PLANT } from '../../../server/src/sim/blocks.ts'
 import { swapHeld, pickItemFor, HOTBAR_SIZE } from '../inventory'
 import { rewardOf } from '../../../server/src/sim/daily.ts'
+import { cleanSkyClock, skyGo, skyIsNight, skyPlain, skyTimeOf } from '../../../server/src/sim/skyclock.ts'
 import type { ItemStack } from '../../../server/src/sim/inventory.ts'
 import type { Job } from '../../../server/src/sim/jobs.ts'
 
@@ -58,7 +59,7 @@ export type FurnaceView = {
   cook: number
 }
 
-export type SaveData = { time: number; furnaces: unknown; chests?: unknown; mobs?: unknown; signs?: unknown; oneblock?: unknown; job?: unknown }
+export type SaveData = { time: number; sky?: unknown; furnaces: unknown; chests?: unknown; mobs?: unknown; signs?: unknown; oneblock?: unknown; job?: unknown }
 export type FurnaceOp = 'click' | 'right' | 'insert' | 'take'
 
 export default class GameWorld {
@@ -434,6 +435,27 @@ export default class GameWorld {
     return this.session ? this.session.time + this.accumulator : 0
   }
 
+  /** the part of the day shown (sun, moon, light, birdsong): the sky's clock, which Creative's sun / moon moves (skyclock.ts) */
+  get skyTime() {
+    if (this.online) return skyTimeOf(this.network.skyClock, this.network.worldTime)
+    return this.session ? skyTimeOf(this.session.sky, this.time) : 0
+  }
+
+  /** the sky is at night (or held there): Creative's button offers the morning */
+  skyIsNight() {
+    if (this.online) return skyIsNight(this.network.skyClock, this.network.worldTime)
+    return this.session ? skyIsNight(this.session.sky, this.time) : false
+  }
+
+  /** Creative's sun / moon: the sky glides to the night (held) or on to the morning (multiplayer: the world's for everyone) */
+  goSky(night: boolean) {
+    if (!this.creative || night === this.skyIsNight()) return false
+    if (this.online) this.network.sendSky(night)
+    else if (this.session) skyGo(this.session.sky, this.time, night)
+    else return false
+    return true
+  }
+
   // ------------------------------------------------------------ lifecycle
 
   /** single player: run the rules locally on the local inventory (peaceful: the world's difficulty, fixed when it was made) */
@@ -475,6 +497,7 @@ export default class GameWorld {
     // Boxity events: the live values (spawns, crops, stars, rewards)
     this.session.setKnobs(this.knobs)
     if (saved?.time) this.session.time = saved.time
+    if (saved?.sky) this.session.sky = cleanSkyClock(saved.sky)
     if (saved?.furnaces) this.session.furnaces.load(saved.furnaces)
     if (saved?.chests) this.session.chests.load(saved.chests)
     this.session.resumeBrewing()
@@ -609,6 +632,7 @@ export default class GameWorld {
   saveData(): SaveData {
     return {
       time: this.session?.time ?? 0,
+      ...(this.session && !skyPlain(this.session.sky) ? { sky: { shift: this.session.sky.shift, hold: this.session.sky.hold, glide: null } } : {}),
       furnaces: this.session?.furnaces.toJSON() ?? [],
       chests: this.session?.chests.toJSON() ?? [],
       mobs: this.session?.sim.toJSON() ?? [],
@@ -740,6 +764,17 @@ export default class GameWorld {
     if (this.session) {
       this.syncLocalPlayer()
       this.session.spill(this.localPlayer, left)
+    }
+  }
+
+  /** single player: items the game gives (Invite a friend's jade) into the inventory, what does not fit at the feet */
+  giveLocal(id: string, count: number) {
+    if (this.online || count <= 0) return
+    const left = this.inventory.add(id, count)
+    this.inventory.changed()
+    if (left > 0 && this.session) {
+      this.syncLocalPlayer()
+      this.session.spill(this.localPlayer, [{ id, count: left }])
     }
   }
 

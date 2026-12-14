@@ -17,6 +17,8 @@ export type WorldRecord = {
   gen?: number
   /** world time in seconds */
   time: number
+  /** the sky's clock when Creative's sun / moon moved it (sim/skyclock.ts); missing: the plain clock */
+  sky?: unknown
   furnaces: [string, FurnaceData][]
   /** fed, bred and tamed animals (they never despawn) */
   mobs?: SavedMob[]
@@ -56,6 +58,27 @@ export const newInviteCode = () => {
   for (let i = 0; i < 3; i++) s += INVITE_ALPHABET[Math.floor(Math.random() * INVITE_ALPHABET.length)]
   return s
 }
+
+/** an account's friend code (Invite a friend, api/refer.ts): 6 characters of the same alphabet */
+export const FRIEND_CODE_RE = new RegExp(`^[${INVITE_ALPHABET}]{6}$`)
+export const newFriendCode = () => {
+  let s = ''
+  for (let i = 0; i < 6; i++) s += INVITE_ALPHABET[Math.floor(Math.random() * INVITE_ALPHABET.length)]
+  return s
+}
+/** an account's side of Invite a friend */
+export type FriendInfo = {
+  code: string
+  /** friends who entered this account's code */
+  friends: number
+  /** jade earned in all (as the friend and as the one who invited) and jade handed out of it */
+  owed: number
+  paid: number
+  /** this account entered a friend's code already (once only) */
+  usedCode: boolean
+}
+/** what entering a friend's code did */
+export type FriendUse = 'ok' | 'own' | 'mutual' | 'used' | 'unknown'
 
 /** what the menus show about a world; online counts only while its room holds the lease */
 export type WorldSummary = {
@@ -233,6 +256,16 @@ export interface Store {
   /** an account's daily-reward record (across worlds); null when it never claimed one */
   loadDaily(key: string): Promise<DailyRecord | null>
   saveDaily(key: string, rec: DailyRecord): Promise<void>
+  /** an account's friend code and invites (the code is made on the first ask) */
+  friendInfo(key: string): Promise<FriendInfo>
+  /**
+   * An account enters a friend's code (once ever): both get `reward` jade owed; the friend who
+   * invited only for their first `maxFriends` friends. Not their own code, nor the code of the one
+   * they invited (two accounts paying each other).
+   */
+  friendUse(key: string, code: string, reward: number, maxFriends: number): Promise<FriendUse>
+  /** jade owed and not handed out yet, marked handed out now (0: none) */
+  friendClaim(key: string): Promise<number>
   /** players connected to multiplayer worlds right now (each room's own count, while its lease holds) */
   playersInWorlds(now: number): Promise<number>
   /** an account's single player worlds (no data; deleted ones too, marked), most recently played first */

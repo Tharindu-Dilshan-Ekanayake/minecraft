@@ -155,6 +155,15 @@ export const queueJoin = (worldId: string, invite?: string) => call<QueueStatus>
 /** stop waiting */
 export const queueLeave = (worldId: string) => call<{ ok: true }>('/api/queue/leave', { auth: true, body: { worldId } })
 
+/** Invite a friend (server/src/api/refer.ts): this account's friend code and what it brought */
+export type ReferInfo = { code: string; friends: number; earned: number; waiting: number; usedCode: boolean; reward: number; maxFriends: number }
+export type ReferResult = 'ok' | 'own' | 'mutual' | 'used' | 'unknown'
+export const referInfo = () => call<ReferInfo>('/api/me/refer', { auth: true })
+/** enter a friend's code (once per account) */
+export const referUse = (code: string) => call<{ result: ReferResult }>('/api/me/refer/use', { auth: true, body: { code } })
+/** the jade waiting, handed out now (single player puts it in its own inventory) */
+export const referClaim = () => call<{ jade: number }>('/api/me/refer/claim', { auth: true, body: {} })
+
 /**
  * What the player typed into Join by Code: a world id ("W05") or an invite code ("W05-7KQ").
  * null when it is neither.

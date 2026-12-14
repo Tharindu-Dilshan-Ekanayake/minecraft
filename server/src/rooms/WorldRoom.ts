@@ -20,6 +20,8 @@ import { StateView } from '@colyseus/schema'
 import type { ChestView } from '../sim/session.ts'
 import { isDaytime } from '../sim/time.ts'
 import { claimDaily, dailyState, dayOfStreak, rewardOf } from '../sim/daily.ts'
+import { FRIEND_ITEM } from '../sim/refer.ts'
+import { cleanSkyClock, skyGo, skyIsNight, skyPlain } from '../sim/skyclock.ts'
 import { hostname } from 'node:os'
 import { ACTIVE_MS, AFK_MS, MAX_ONLINE, isMember, mayTakeSeat } from './seats.ts'
 import { roomStats, statsEnabled, type RoomStats } from '../api/stats.ts'
@@ -41,6 +43,10 @@ const CHUNK_RATE = 300
 const CHUNK_BURST = 1200
 // Boxity emote catalogue ids are 24-char hex strings
 const EMOTE_ID_RE = /^[a-f0-9]{24}$/i
+/** Invite a friend: a browser asks for waiting jade this often at most */
+const REFER_GAP_MS = 3000
+/** Creative's sun / moon: the sky of a world moves this often at most (a glide takes 4-8 s) */
+const SKY_GAP_MS = 2500
 // simulation step (ms)
 const SIM_STEP = 100
 const envNumber = (name: string, fallback: number) => {
@@ -142,6 +148,9 @@ type PlayerData = {
   /** the daily reward: a guest's one claim this visit; an account's claim under way (one at a time) */
   dailyBusy?: boolean
   dailyDone?: boolean
+  /** Invite a friend: jade being handed out (one at a time), and when it was last asked for */
+  referBusy?: boolean
+  referAt?: number
   /** the head block of their bed (respawn point), null = world spawn */
   bed: { x: number; y: number; z: number } | null
   /** lying in a bed right now */
@@ -254,6 +263,8 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
 
   // persistence
   private store: Store | null = null
+  /** when the sky was last moved (Creative's sun / moon) */
+  private skyAt = 0
   private worldId = ''
   private owner = ''
   /** this room holds the world lease and may save it */
@@ -409,6 +420,39 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
   }
 
   /** record the message's sequence number; the inventory goes back to the player */
+  /**
+   * Jade from Invite a friend (sim/refer.ts) waiting for a signed-in player: into their inventory
+   * (what does not fit drops at their feet). Not in Creative, where everything is free anyway: it
+   * waits for a Survival or One Block world.
+   */
+  private giveFriendJade(client: Client, pd: PlayerData) {
+    const key = pd.key
+    const store = this.store
+    if (!key?.startsWith('legion_') || !store || this.creative || pd.referBusy) return
+    pd.referBusy = true
+    pd.referAt = Date.now()
+    void store
+      .friendClaim(key)
+      .then(jade => {
+        if (jade <= 0) return
+        const p = this.simPlayer(client)
+        if (!p || !this.players.has(client.sessionId)) {
+          console.warn('[world] friend jade of', key, 'lost: left while it was handed out', jade)
+          return
+        }
+        const left = pd.inv.add(FRIEND_ITEM, jade)
+        if (left > 0) this.session.spill(p, [{ id: FRIEND_ITEM, count: left }])
+        pd.invDirty = true
+        pd.saveDirty = true
+        this.flushInventory(client, pd)
+        client.send('refer_jade', { jade })
+      })
+      .catch(e => console.warn('[world] friend jade of', key, 'not handed out:', (e as Error).message))
+      .finally(() => {
+        pd.referBusy = false
+      })
+  }
+
   private ack(client: Client, pd: PlayerData, seq: unknown) {
     if (Number.isInteger(seq) && (seq as number) > pd.seq) pd.seq = seq as number
     pd.invDirty = true
@@ -668,6 +712,8 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
       client.send('roster', { names })
       // Boxity events: what the live events set (the browser applies the look and the player's rules)
       client.send('knobs', knobsMessage())
+      // the sky as Creative's sun / moon left it (nothing for the plain clock)
+      if (!skyPlain(this.session.sky)) client.send('sky', this.session.sky)
       pd.invDirty = true
       this.flushInventory(client, pd)
       // the daily reward of an account (kept across worlds and devices): what may be claimed today
@@ -678,6 +724,29 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
           .then(rec => client.send('daily', { ...dailyState(rec), rec }))
           .catch(e => console.warn('[world] daily reward of', key, 'not read:', (e as Error).message))
       }
+      // jade from Invite a friend waiting for this account
+      this.giveFriendJade(client, pd)
+    },
+
+    // Creative's sun / moon: the sky glides to the night (held there) or on to the morning, for everyone here
+    sky: (client: Client, msg: { night?: unknown }) => {
+      this.active(client)
+      if (!this.creative || !msg || typeof msg.night !== 'boolean' || !this.players.has(client.sessionId)) return
+      const now = Date.now()
+      if (now - this.skyAt < SKY_GAP_MS) return
+      const t = this.session.time
+      if (msg.night === skyIsNight(this.session.sky, t)) return
+      this.skyAt = now
+      skyGo(this.session.sky, t, msg.night)
+      // (who asked: the others are told)
+      this.broadcast('sky', { ...this.session.sky, by: this.state.players.get(client.sessionId)?.username ?? '', sid: client.sessionId, night: msg.night })
+    },
+
+    // a friend's code was just entered (or a friend entered this player's): hand out the jade now
+    refer_claim: (client: Client) => {
+      const pd = this.players.get(client.sessionId)
+      if (!pd || Date.now() - (pd.referAt ?? 0) < REFER_GAP_MS) return
+      this.giveFriendJade(client, pd)
     },
 
     // today's daily gift into the inventory (accounts: the store's record decides; guests: once a visit)
@@ -1096,6 +1165,7 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
     // new worlds get the newest generation; a saved world keeps the one it was made with
     let gen = GEN_LATEST
     let time: number | null = null
+    let savedSky: unknown = null
     let chunks: ChunkEdits[] = []
     let chests: ChestRecord[] = []
     let furnaces: [string, FurnaceData][] = []
@@ -1144,6 +1214,7 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
         seed = rec.seed
         gen = rec.gen ?? 1
         time = rec.time
+        savedSky = rec.sky ?? null
         furnaces = rec.furnaces
         signs = rec.signs ?? null
         savedMobs = rec.mobs ?? null
@@ -1291,6 +1362,7 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
       playerId => this.players.get(playerId)?.inv ?? null
     )
     if (time !== null) this.session.time = time
+    if (savedSky) this.session.sky = cleanSkyClock(savedSky)
     this.session.creative = this.creative
     // Peaceful: set before any mob is loaded, so saved monsters never come back
     this.session.peaceful = this.meta.difficulty === 'peaceful'
@@ -1385,6 +1457,7 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
           seed: this.state.seed,
           gen: this.state.gen || 1,
           time: this.session.time,
+          ...(skyPlain(this.session.sky) ? {} : { sky: this.session.sky }),
           furnaces: this.session.furnaces.toJSON(),
           signs: this.session.signs.toJSON(),
           mobs: this.session.sim.toJSON(),
@@ -1499,14 +1572,17 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
       this.sleepTimer = 0
       return
     }
-    const morning = isDaytime(this.session.time)
+    const morning = isDaytime(this.session.skyTime)
     if (n < this.clients.length && !morning) {
       this.sleepTimer = 0
       return
     }
     this.sleepTimer += dt
     if (this.sleepTimer < SLEEP_SECONDS && !morning) return
-    if (!morning) this.session.skipNight()
+    if (!morning) {
+      this.session.skipNight()
+      if (!skyPlain(this.session.sky)) this.broadcast('sky', this.session.sky)
+    }
     this.sleepTimer = 0
     for (const pd of this.players.values()) pd.sleeping = false
     this.broadcast('morning', {})

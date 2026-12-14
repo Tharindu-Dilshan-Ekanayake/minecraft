@@ -77,12 +77,17 @@ body.title-photo .menu.start::after {
 .online-count.hidden, .menu:not(.start) .online-count { display: none; }
 .online-count i { width: 10px; height: 10px; border-radius: 50%; background: #4be04b; box-shadow: 0 0 0 2px rgba(75, 224, 75, 0.3), 0 0 8px #4be04b; }
 @media (max-height: 520px) { .online-count { bottom: 28px; font-size: 12px; padding: 3px 9px 3px 8px; } }
-.title-logo { position: relative; margin: -9vh 0 3.5vh; }
+/*
+ * a screen under 720 px tall (a laptop with its browser bars, a small window): the logo starts higher and is
+ * smaller (it is sized by the height too), so the mode cards and Options / Guide / Achievements stay on it
+ * (at 1366 x 600 that row was below the bottom). 720 px and taller: as before.
+ */
+.title-logo { position: relative; margin: calc(-9vh - max(0px, (720px - 100vh) * 0.35)) 0 3.5vh; }
 .logo {
   position: relative;
   margin: 0;
   font-family: 'Pixelify Sans', Avenir, Helvetica, Arial, sans-serif;
-  font-size: clamp(44px, 9.5vw, 112px);
+  font-size: clamp(44px, min(9.5vw, 15.5vh), 112px);
   line-height: 1;
   letter-spacing: 0.06em;
   /* the letters' depth below, the stone face on top (::after) */
@@ -1299,10 +1304,15 @@ body.mobile .minimap-view {
   position: relative;
   flex: 1;
   min-width: 0;
+  min-height: 0;
   border: 2px solid #373737;
   background: #1b1b1b;
 }
+/* (laid over the map's box: the canvas's own pixel height never sizes the box. On an upright phone the box
+   kept the height of the last opening and pushed Close and the waypoints below a shorter screen) */
 .wm-map canvas {
+  position: absolute;
+  inset: 0;
   display: block;
   width: 100%;
   height: 100%;
@@ -1652,6 +1662,24 @@ body.mobile .toast {
 body.mobile.portrait .toast {
   top: max(28%, calc(160px + var(--safe-t, 0px) + 46px * var(--tc, 1)));
 }
+/* a phone held sideways: under the goal box (top left, it ends about 120 px down; 28 % of a 360 px screen lay
+   over its last line), still above the crosshair */
+body.mobile:not(.portrait) .toast {
+  top: max(28%, calc(124px + var(--safe-t, 0px)));
+}
+/* on the title: at the top on a dark pill (where the hotbar's messages go it covered the mode cards); on a
+   tall screen under the name badge (top right) */
+body > .menu.start ~ .toast {
+  top: calc(12px + var(--safe-t, 0px));
+  bottom: auto;
+  max-width: min(80vw, 520px);
+  padding: 6px 14px;
+  border-radius: 10px;
+  background: rgba(16, 20, 28, 0.75);
+  font-size: 0.95rem;
+  text-shadow: 1px 1px 0 #2a2a2a;
+}
+body.portrait > .menu.start ~ .toast { top: calc(62px + var(--safe-t, 0px)); }
 
 /* ---- sleeping: the screen fades out, Leave Bed ---- */
 .sleep-overlay {
@@ -2352,6 +2380,19 @@ body:has(> .worldmap-screen:not(.hidden), > .worlds-screen:not(.hidden), > .menu
 .touch-ui.inv-open #tc-inv {
   background: rgba(160, 40, 40, 0.75);
 }
+/* ...and only it: Swap hands and Chat wait for the game (the inventory has an Off hand slot). It goes to the
+   top right corner, over the map's place: the HUD's places for the buttons (the portrait two-column stack,
+   beside the map sideways) lay over chest slots, the creative tabs and the recipe book's own x. The open
+   screen keeps clear of it (ui/layout.ts). (#touch-ui: above every layout's .tc-top rule) */
+.touch-ui.inv-open #tc-swap,
+.touch-ui.inv-open #tc-chat {
+  display: none;
+}
+#touch-ui.inv-open > .tc-top {
+  display: flex;
+  top: calc(10px + var(--safe-t));
+  right: calc(10px + var(--safe-r));
+}
 .tc-btn {
   pointer-events: auto;
   display: grid;
@@ -2481,6 +2522,27 @@ body:has(> .worldmap-screen:not(.hidden), > .worlds-screen:not(.hidden), > .menu
 body.creative .tc-fly {
   display: grid;
 }
+/* creative: the sun / moon (top), a tap brings the night (the lights shine) or the morning */
+.tc-sky,
+.tc-sky .ic-sun,
+.tc-sky.night .ic-moon,
+.touch-ui.inv-open #tc-sky {
+  display: none;
+}
+body.creative .tc-sky {
+  display: grid;
+}
+.tc-sky.night .ic-sun {
+  display: block;
+}
+.tc-sky .ic-moon {
+  color: #ffe9a8;
+}
+.tc-sky.night {
+  background: rgba(30, 40, 92, 0.55);
+  border-color: rgba(255, 226, 150, 0.7);
+  color: #ffd76a;
+}
 .tc-fly svg {
   width: calc(22px * var(--tc));
   height: calc(22px * var(--tc));
@@ -2595,9 +2657,9 @@ body.mobile .minimap {
   right: calc(10px + var(--safe-r));
 }
 
-/* screens shrink to fit small screens (--fit, ui/layout.ts) */
+/* screens shrink to fit small screens (--fit, ui/layout.ts); on touch they keep clear of the close button (--fit-down) */
 .inv-screen {
-  transform: translate(-50%, -50%) scale(var(--fit, 1));
+  transform: translate(-50%, calc(-50% + var(--fit-down, 0px))) scale(var(--fit, 1));
 }
 .cursor-stack {
   width: calc(56px * var(--fit, 1));
@@ -2875,6 +2937,8 @@ body.mobile:not(.portrait) .tc-zone {
 }
 .opt-text {
   position: relative;
+  /* the words above the knob (it hid a letter or two: "GUI Scale: 1|00%") */
+  z-index: 1;
   max-width: calc(100% - 8px);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3012,6 +3076,8 @@ body.mobile .options .button.opt-done {
   color: #7fe07a;
 }
 .ps-screen .worlds-box { min-height: 90px; }
+/* taller than a phone's screen (the two cards, the list, Back): it scrolls (Back was below the bottom, out of reach) */
+.ps-screen { overflow-y: auto; }
 .ps-mine .mp-copy { margin-left: 6px; }
 .ps-new {
   display: flex;
@@ -3093,7 +3159,8 @@ body.mobile .options .button.opt-done {
 .chat {
   position: fixed;
   left: calc(8px + env(safe-area-inset-left));
-  bottom: 96px;
+  /* above the hearts and hunger (the HUD scales with --k): at 96 px its input lay over the first hearts */
+  bottom: calc(132px * var(--k, 1));
   z-index: 3;
   width: min(480px, calc(100vw - 16px));
   font-family: 'Pixelify Sans', Avenir, Helvetica, Arial, sans-serif;
@@ -3193,6 +3260,11 @@ body:has(> .chat.hidden) #tc-chat {
   }
   .chat.open .chat-row {
     margin: 0 0 4px;
+  }
+  /* the goal and the job are up left too: while the chat is open or a new line shows, they wait (text lay on text) */
+  body:has(> .chat.open) > .hud-notes,
+  body:has(> .chat:not(.hidden) .chat-line:not(.faded)) > .hud-notes {
+    visibility: hidden;
   }
 }
 
@@ -3709,14 +3781,52 @@ body.mobile:not(.portrait) .ob-rec { display: none; }
   .ob-banner.show.reward .ob-reward,
   .ob-banner.show.reward .ob-reward i { animation: none; }
 }
-/* the title's One Block card: gold, under the other two, the chest bobbing */
+/*
+ * the title's One Block and Sky War cards: side by side under Survival and Creative, each its icon and name
+ * with its button under them (the title is no taller than with One Block alone: Options, Guide and
+ * Achievements stay on a 720 px laptop screen). Their line about the mode shows on tall screens only.
+ */
 .mode-cards { flex-wrap: wrap; }
+.mode-card.survival,
+.mode-card.creative,
+.mode-card.oneblock,
+.mode-card.skywar { flex: 1 1 calc(50% - 7px); min-width: 0; }
+.mode-card.oneblock,
+.mode-card.skywar {
+  display: grid;
+  /* the icon and the name a pair in the middle, the line and the button under them across the card */
+  grid-template-columns: 1fr auto auto 1fr;
+  align-items: center;
+  gap: 4px 0;
+  padding: 6px 8px 7px;
+}
+.mode-card.oneblock .mode-text,
+.mode-card.skywar .mode-text { display: contents; }
+.mode-card.oneblock .mode-icon,
+.mode-card.skywar .mode-icon { grid-area: 1 / 2; width: 28px; height: 28px; margin: 0 8px 0 0; }
+.mode-card.oneblock .mode-name,
+.mode-card.skywar .mode-name { grid-area: 1 / 3; font-size: 1.15rem; white-space: nowrap; }
+.mode-card.oneblock .mode-sub,
+.mode-card.skywar .mode-sub { display: none; grid-area: 2 / 1 / 3 / -1; min-height: 0; text-align: center; }
+.mode-card.oneblock .mode-go,
+.mode-card.skywar .mode-go { grid-area: 3 / 1 / 4 / -1; justify-self: center; margin: 0; padding: 2px 14px; font-size: 0.8rem; line-height: 1.25; white-space: nowrap; }
+@media (min-height: 800px) {
+  .mode-card.oneblock .mode-sub,
+  .mode-card.skywar .mode-sub { display: block; }
+}
+/* short screens (a phone on its side): one line each, the icon and the name (the card is the button; New! / Soon on its corner) */
+@media (max-height: 520px) {
+  .mode-card.oneblock,
+  .mode-card.skywar { padding: 5px 8px; row-gap: 0; }
+  .mode-card.oneblock .mode-icon,
+  .mode-card.skywar .mode-icon { width: 26px; height: 26px; margin-right: 7px; }
+  .mode-card.oneblock .mode-name,
+  .mode-card.skywar .mode-name { font-size: 1.05rem; }
+  .mode-card.oneblock .mode-go,
+  .mode-card.skywar .mode-go { display: none; }
+}
+/* One Block: gold, the chest bobbing */
 .mode-card.oneblock {
-  flex: 1 0 100%;
-  flex-direction: row;
-  gap: 10px;
-  padding: 9px 12px;
-  text-align: left;
   background:
     repeating-conic-gradient(rgba(255, 255, 255, 0.05) 0 25%, transparent 0 50%) 0 0 / 6px 6px,
     linear-gradient(#d9a52c, #a06a12);
@@ -3724,10 +3834,8 @@ body.mobile:not(.portrait) .ob-rec { display: none; }
   box-shadow: 0 0 0 2px #111, 0 4px 0 2px rgba(0, 0, 0, 0.35), 0 0 20px rgba(255, 210, 90, 0.35);
   text-shadow: 2px 2px 0 #4a2e04;
 }
-.mode-card.oneblock .mode-icon { flex: none; width: 40px; height: 40px; margin: 0; animation: mode-bob 2.4s ease-in-out infinite; }
-.mode-card.oneblock .mode-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
-.mode-card.oneblock .mode-sub { min-height: 0; }
-.mode-card.oneblock .mode-go { margin: 0 0 0 auto; border-color: rgba(255, 236, 170, 0.85); white-space: nowrap; }
+.mode-card.oneblock .mode-icon { animation: mode-bob 2.4s ease-in-out infinite; }
+.mode-card.oneblock .mode-go { border-color: rgba(255, 236, 170, 0.85); }
 .mode-card.oneblock:hover { transform: translateY(-2px); filter: brightness(1.1); }
 .mode-card.oneblock:active { transform: translateY(1px); }
 .mode-back.oneblock { border-color: rgba(255, 216, 100, 0.7); }
@@ -3775,10 +3883,6 @@ body.mobile:not(.portrait) .ob-rec { display: none; }
 .menu.start.oneblock-mode #multiplayer,
 .menu.start.oneblock-mode #play,
 .menu.start.oneblock-mode #private-server { display: none; }
-@media (max-height: 520px) {
-  .mode-card.oneblock { padding: 5px 10px; }
-  .mode-card.oneblock .mode-icon { width: 26px; height: 26px; }
-}
 @media (prefers-reduced-motion: reduce) {
   .mode-card.oneblock .mode-icon { animation: none; }
 }
@@ -3793,6 +3897,18 @@ body.mobile:not(.portrait) .ob-rec { display: none; }
 @media (max-height: 560px) {
   .worlds-buttons.main { grid-template-columns: repeat(3, 1fr); }
   .worlds-buttons.main .button.wide { grid-column: span 3; }
+  /* Multiplayer: its four in one row */
+  .mp-screen .worlds-buttons.main { grid-template-columns: repeat(4, 1fr); }
+}
+/* Multiplayer on a phone held sideways: slimmer buttons and lines, so the list shows whole worlds (at 740 x 360
+   it had room for less than one row) */
+@media (max-height: 420px) {
+  .mp-screen { padding-top: 8px; }
+  .mp-screen .worlds-title { font-size: 1.15rem; }
+  .mp-screen .mp-sub { margin: 2px 0 6px; font-size: 0.72rem; }
+  .mp-screen .mp-top { margin-bottom: 6px; }
+  .mp-screen .worlds-buttons .button { padding: 6px; }
+  .mp-screen .mp-tab { padding: 5px 4px; }
 }
 /* My World lists one mode's worlds: the mode's name by the title (its card's colours), the other modes' a tap away */
 .worlds-tag {
@@ -3835,6 +3951,19 @@ body.mobile:not(.portrait) .ob-rec { display: none; }
 .mode-card.oneblock.soon:active { transform: none; }
 .mode-card.oneblock.soon .mode-icon { animation: none; }
 .mode-card.oneblock.soon .mode-go { border-style: dashed; }
+/* Sky War, a mode still to come: red, by One Block, always Soon (a tap only shakes it) */
+.mode-card.skywar {
+  background:
+    repeating-conic-gradient(rgba(255, 255, 255, 0.05) 0 25%, transparent 0 50%) 0 0 / 6px 6px,
+    linear-gradient(#c94a3c, #7e2230);
+  border-color: #ffa595 #3f0d15 #3f0d15 #ffa595;
+  box-shadow: 0 0 0 2px #111, 0 4px 0 2px rgba(0, 0, 0, 0.35);
+  text-shadow: 2px 2px 0 #3f0d15;
+  filter: grayscale(0.3) brightness(0.86);
+  cursor: default;
+}
+.mode-card.skywar:hover { filter: grayscale(0.15) brightness(0.94); }
+.mode-card.skywar .mode-go { border: 2px dashed rgba(255, 200, 190, 0.85); }
 .mode-card.nudge { animation: mode-nudge 0.4s ease; }
 @keyframes mode-nudge {
   20% { translate: -5px 0; }
@@ -4011,10 +4140,173 @@ body.mobile:not(.portrait) .ob-rec { display: none; }
 @media (max-width: 480px) {
   .daily-day em { display: none; }
   .daily-day.today { transform: none; }
+  /* a narrow phone: seven days still in one row (the 40 px icons spilt into the next day, "Day 2" broke in two) */
+  .daily-panel { padding: 16px 10px 14px; }
+  .daily-days { gap: 4px; }
+  .daily-day b { font-size: 0.64rem; white-space: nowrap; }
+  .daily-icon.item { width: 30px; height: 30px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .daily-panel { animation: none; }
   .daily-day.today .daily-icon.item { animation: none; }
+}
+
+/* ---- Invite a friend (ui/invite): the title's gift button, the pause menu's Invite, the card ---- */
+/* bottom right of the title, across from the playing-now count (the top left is Boxity's: its logos cover it) */
+.invite-pill {
+  position: absolute;
+  right: calc(12px + var(--safe-r, 0px));
+  bottom: calc(34px + var(--safe-b, 0px));
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(260px, 40vw);
+  box-sizing: border-box;
+  padding: 5px 10px 5px 6px;
+  font-family: 'Pixelify Sans', Avenir, Helvetica, Arial, sans-serif;
+  font-size: 1rem;
+  color: #fff;
+  white-space: nowrap;
+  text-shadow: 1px 1px 0 #000;
+  background: linear-gradient(180deg, rgba(22, 92, 64, 0.85), rgba(10, 52, 36, 0.85));
+  border: 2px solid #5fe0a4;
+  box-shadow: 0 0 0 2px #111, 0 0 10px rgba(95, 224, 164, 0.3);
+  cursor: pointer;
+}
+/* a slow glow: only its opacity changes (no repaint each frame) */
+.invite-pill::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  pointer-events: none;
+  box-shadow: 0 0 22px rgba(95, 224, 164, 0.6);
+  opacity: 0;
+  animation: invite-glow 2.6s ease-in-out infinite;
+}
+.invite-pill:hover { filter: brightness(1.15); }
+.invite-pill:active { transform: translateY(1px); }
+.invite-pill-icon { flex: none; width: 26px; height: 26px; background: center / contain no-repeat; image-rendering: pixelated; }
+.invite-pill-text { overflow: hidden; text-overflow: ellipsis; }
+.invite-pill b { flex: none; padding: 1px 6px; font-weight: normal; font-size: 0.85rem; color: #10331f; text-shadow: none; background: #8dffc6; border-radius: 3px; }
+@keyframes invite-glow { 50% { opacity: 1; } }
+/* only on the title (in game: the pause menu's Invite button, as the corner is the minimap's) */
+.menu:not(.start) .invite-pill,
+.menu.start #invite-btn { display: none; }
+/* the pause menu's Invite: jade green, so it is seen */
+#invite-btn { background-color: #2f8a5c; border-color: #7be8a8 #1a5a38 #1a5a38 #7be8a8; }
+#invite-btn:hover { background-color: #3aa56e; }
+/* the pause menu's row (Guide hidden): Options, Achievements, Invite in one line, each as wide as its words
+   need, as wide as the title's row of three (the older rule made each button the whole row) */
+.menu:not(.start) .menu-row:has(> .button.hidden) { width: min(360px, 88vw); justify-content: center; }
+.menu:not(.start) .menu-row:has(> .button.hidden) > .button:not(.hidden) { flex: 1 1 auto; width: auto; }
+@media (max-width: 391px) {
+  .menu:not(.start) .menu-row:has(> .button.hidden) { gap: 6px; }
+  .menu:not(.start) .menu-row:has(> .button.hidden) > .button:not(.hidden) { padding-inline: 6px; font-size: clamp(1rem, 4.9vw, 1.2rem); }
+}
+@media (max-width: 600px) {
+  .invite-pill { right: calc(8px + var(--safe-r, 0px)); padding: 3px 8px 3px 4px; gap: 6px; font-size: 0.85rem; }
+  .invite-pill-icon { width: 22px; height: 22px; }
+}
+/* narrow, or a short landscape phone (the mode step's row of three reaches near the corner): only "Invite" */
+@media (max-width: 420px), (max-height: 520px) and (orientation: landscape) {
+  .invite-pill-text { font-size: 0; }
+  .invite-pill-text::after { content: 'Invite'; font-size: 0.85rem; }
+}
+@media (max-height: 520px) and (orientation: landscape) {
+  .invite-pill { right: calc(8px + var(--safe-r, 0px)); bottom: calc(28px + var(--safe-b, 0px)); padding: 3px 8px 3px 4px; font-size: 0.8rem; }
+  .invite-pill-icon { width: 22px; height: 22px; }
+}
+.invite {
+  z-index: 8;
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  padding: max(10px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  font-family: 'Pixelify Sans', Avenir, Helvetica, Arial, sans-serif;
+  text-shadow: 2px 2px 0 #000;
+}
+.invite.hidden { display: none; }
+.invite-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  box-sizing: border-box;
+  width: min(440px, 96vw);
+  max-height: 100%;
+  overflow: auto;
+  padding: 18px 20px 18px;
+  background: linear-gradient(180deg, #144a36, #0a261b);
+  border: 3px solid #000;
+  box-shadow: inset 0 0 0 2px #2f8a64, 0 0 40px rgba(95, 224, 164, 0.22);
+  animation: daily-in 0.35s ease-out;
+}
+.invite-panel small { font-size: 0.78rem; letter-spacing: 4px; text-transform: uppercase; color: #8dffc6; }
+.invite-title { margin: 0; font-size: clamp(1.3rem, 5vw, 1.8rem); font-weight: normal; text-align: center; text-shadow: 3px 3px 0 #000, 0 0 16px #5fe0a4; }
+.invite-x { position: absolute; top: 8px; right: 8px; }
+.invite-gift { display: flex; align-items: center; gap: 10px; font-size: 1.3rem; }
+.invite-jade.item { position: relative; width: 40px; height: 40px; background: rgba(0, 0, 0, 0.35); border: 2px solid #5fe0a4; border-radius: 6px; image-rendering: pixelated; box-shadow: 0 0 12px rgba(95, 224, 164, 0.35); }
+.invite-how { margin: 0; font-size: 0.92rem; line-height: 1.3; text-align: center; opacity: 0.92; }
+.invite-loading { opacity: 0.75; }
+.invite-note { margin: 0; padding: 6px 10px; font-size: 0.88rem; line-height: 1.25; text-align: center; color: #d6ffe9; background: rgba(95, 224, 164, 0.14); border: 1px solid rgba(95, 224, 164, 0.45); }
+.invite-code-row { display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 0.8rem; opacity: 0.95; }
+.invite-code {
+  padding: 4px 16px;
+  font-family: inherit;
+  font-size: 1.9rem;
+  letter-spacing: 6px;
+  color: #fff;
+  text-shadow: 2px 2px 0 #000;
+  background: rgba(0, 0, 0, 0.45);
+  border: 2px dashed #8dffc6;
+  cursor: copy;
+  user-select: all;
+}
+.invite-code:hover { background: rgba(0, 0, 0, 0.6); }
+.invite-buttons { display: flex; gap: 8px; width: 100%; justify-content: center; }
+.invite-buttons .button { flex: 1 1 0; width: auto; max-width: 200px; margin: 0; padding: 8px 6px; font-size: 1.05rem; }
+.invite-share { background-color: #2f9a62; border-color: #7be8a8 #1a5a38 #1a5a38 #7be8a8; }
+.invite-stats { display: flex; gap: 18px; font-size: 0.9rem; }
+.invite-stats b { font-weight: normal; font-size: 1.15rem; color: #8dffc6; }
+.invite-enter { display: flex; flex-direction: column; align-items: center; gap: 4px; width: 100%; padding-top: 8px; border-top: 1px solid rgba(255, 255, 255, 0.15); font-size: 0.88rem; }
+.invite-enter-row { display: flex; gap: 6px; }
+.invite-input {
+  width: 9.5em;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  font-family: inherit;
+  font-size: 1.1rem;
+  letter-spacing: 3px;
+  text-transform: uppercase;
+  text-align: center;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.5);
+  border: 2px solid #4a7a64;
+  outline: none;
+  user-select: text;
+}
+.invite-input:focus { border-color: #8dffc6; }
+.invite-input::placeholder { color: rgba(255, 255, 255, 0.35); }
+.invite-use.button { width: auto; margin: 0; padding: 6px 16px; font-size: 1.05rem; }
+.invite-status { min-height: 1.2em; margin: 0; font-size: 0.88rem; text-align: center; color: #ffd0a8; }
+.invite-status:empty { display: none; }
+.invite-status.good { color: #8dffc6; }
+.invite-signin.button { min-width: 200px; margin: 4px 0 0; font-size: 1.15rem; background-color: #2f9a62; border-color: #7be8a8 #1a5a38 #1a5a38 #7be8a8; }
+.invite-retry.button { min-width: 160px; margin: 0; }
+@media (max-height: 480px) {
+  .invite-panel { gap: 5px; padding: 10px 16px 12px; }
+  .invite-gift { display: none; }
+  .invite-code { font-size: 1.5rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .invite-pill::after, .invite-panel { animation: none; }
 }
 
 /* ---- jobs from the townsfolk (jobs.ts): the card on the trade screen, the tracker top left ---- */
@@ -4027,7 +4319,8 @@ body.mobile:not(.portrait) .ob-rec { display: none; }
 .trade-screen .tr-job-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .trade-screen .tr-job-text b { font-size: 13px; }
 .trade-screen .tr-job-text em { font-style: normal; color: #5a4a20; }
-.trade-screen .tr-job-btn { flex: none; min-width: 110px; padding: 6px 10px; font-size: 13px; }
+/* (as wide as its words: the plain .button's 300 px filled the card and ran off a phone held upright) */
+.trade-screen .tr-job-btn { flex: none; width: auto; min-width: 110px; margin: 0; padding: 6px 10px; font-size: 13px; }
 .job-hud {
   position: static;
   display: flex;
@@ -4102,6 +4395,8 @@ body.mobile:not(.portrait) .ob-rec { display: none; }
 .goal-hud em { font-style: normal; font-size: 0.78rem; opacity: 0.85; }
 body.creative .goal-hud, body.oneblock .goal-hud { display: none; }
 body:has(> .fps:not(.hidden)) .hud-notes { top: 100px; }
+/* the pause menu is open: the goal and the job wait (above the menu they lay over Resume on a phone held sideways) */
+body:has(> .menu:not(.hidden)) > .hud-notes { display: none; }
 @media (max-width: 600px) {
   .hud-notes { top: 58px; max-width: 40vw; gap: 4px; }
   body:has(> .fps:not(.hidden)) .hud-notes { top: 94px; }

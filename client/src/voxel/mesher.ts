@@ -50,6 +50,7 @@ import { CHUNK, HEIGHT } from '../../../server/src/sim/constants.ts'
 import { climate } from '../../../server/src/sim/worldgen.ts'
 import { DIRS, shapeBoxes } from '../../../server/src/sim/shapes.ts'
 import { isWater, liquidTop } from '../../../server/src/sim/water.ts'
+import { GLOW_Y } from './glows'
 
 export const ATLAS_TILES = 32 // tiles per row (512 px atlas of 16 px tiles: up to 1024 textures)
 const TILE = 256 // one tile in packed uv units (16 texels * 16)
@@ -105,7 +106,8 @@ export const shapeOf = (a: MeshArrays) => {
   mix(a.cutBands)
   return (h1 >>> 0) * 2097152 + ((h2 >>> 0) & 0x1fffff)
 }
-export type ChunkMesh = { opaque: MeshArrays | null; water: MeshArrays | null; minY: number; maxY: number }
+/** glows: the chunk's lamps (halos.ts), 4 numbers each: x, y, z in the chunk and the block */
+export type ChunkMesh = { opaque: MeshArrays | null; water: MeshArrays | null; minY: number; maxY: number; glows?: Uint16Array }
 
 // ------------------------------------------------------------ face tables
 // face order: +x, -x, +y, -y, +z, -z ; corners BL, BR, TR, TL seen from outside
@@ -319,6 +321,10 @@ class Builder {
 const opaqueOut = new Builder(65536)
 opaqueOut.split = true
 const waterOut = new Builder(16384)
+/** the lamps found while meshing a chunk (near chunks only: far ones are past the halos' reach) */
+const GLOWS_MAX = 1024
+const glowOut = new Uint16Array(GLOWS_MAX * 4)
+let glowN = 0
 
 /**
  * far chunk (LOD): flat light (no smooth light or corner shading), so nearly every block face is the
@@ -489,6 +495,7 @@ export const meshChunk = (seed: number, cx: number, cz: number, neighbour: (dx: 
   // 5. faces
   opaqueOut.reset()
   waterOut.reset()
+  glowN = 0
   const top = Math.min(cMax, HEIGHT - 1)
   for (let y = cMin; y <= top; y++)
     for (let lz = 0; lz < CHUNK; lz++)
@@ -497,6 +504,12 @@ export const meshChunk = (seed: number, cx: number, cz: number, neighbour: (dx: 
         const id = region[ri]
         const render = RENDER[id]
         if (render === RENDER_NONE) continue
+        if (GLOW_Y[id] && !far && glowN < GLOWS_MAX * 4) {
+          glowOut[glowN++] = lx
+          glowOut[glowN++] = y
+          glowOut[glowN++] = lz
+          glowOut[glowN++] = id
+        }
         if (render === RENDER_CUBE) emitCube(id, ri, lx, y, lz, regionCells)
         else if (render === RENDER_LIQUID) emitLiquid(id, ri, lx, y, lz, regionCells)
         else if (render === RENDER_TORCH) emitTorch(id, ri, lx, y, lz)
@@ -515,7 +528,7 @@ export const meshChunk = (seed: number, cx: number, cz: number, neighbour: (dx: 
 
   const minY = Math.min(opaqueOut.minY, waterOut.minY) / 16
   const maxY = Math.max(opaqueOut.maxY, waterOut.maxY) / 16
-  return { opaque: opaqueOut.output(), water: waterOut.output(), minY: Math.floor(minY), maxY: Math.ceil(maxY) }
+  return { opaque: opaqueOut.output(), water: waterOut.output(), minY: Math.floor(minY), maxY: Math.ceil(maxY), ...(glowN ? { glows: glowOut.slice(0, glowN) } : {}) }
 }
 
 // ------------------------------------------------------------ emitters

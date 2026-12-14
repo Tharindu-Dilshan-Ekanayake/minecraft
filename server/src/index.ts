@@ -10,6 +10,7 @@ import { menuEndpoints } from './api/menu.ts'
 import { statsEndpoints } from './api/stats.ts'
 import { onlineEndpoints } from './api/online.ts'
 import { saveEndpoints } from './api/saves.ts'
+import { referEndpoints } from './api/refer.ts'
 import { knobEndpoints, startEvents } from './events.ts'
 import { checkContent, contentSummary } from './sim/checkContent.ts'
 import {
@@ -84,7 +85,8 @@ const server = defineServer({
   // GET /api/online (and POST /api/online/ping) is how many are playing now, for the title screen
   // /api/me/saves, /api/me/save...: single player worlds kept in the player's account (every device)
   // GET /api/knobs: what Boxity's events set now (single player follows it too)
-  routes: createRouter({ health, webhook, ...menuEndpoints, ...statsEndpoints, ...onlineEndpoints, ...saveEndpoints, ...knobEndpoints })
+  // /api/me/refer...: Invite a friend (the account's friend code, a friend's code entered, jade waiting)
+  routes: createRouter({ health, webhook, ...menuEndpoints, ...statsEndpoints, ...onlineEndpoints, ...saveEndpoints, ...knobEndpoints, ...referEndpoints })
 })
 
 listen(server, port).then(() => {

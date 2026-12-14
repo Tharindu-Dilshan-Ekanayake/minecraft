@@ -82,9 +82,10 @@ export default class TradeScreen {
     const have = j.kind === 'bring' ? Math.min(j.need, this.inventory.count(j.item ?? '')) : j.have
     renderSlot(this.jobEl.querySelector('.tr-job-icon') as HTMLElement, { id: j.kind === 'bring' ? (j.item ?? 'jade') : 'iron_sword', count: 1 })
     const title = j.state === 'offer' ? `${v.name} needs a hand` : j.state === 'other' ? `You are on a job for the ${j.by}` : j.state === 'ready' ? 'Job done!' : 'Your job'
-    this.jobEl.querySelector('b')!.textContent = title
-    this.jobEl.querySelector('span')!.textContent = `${jobText(j, name)} for ${j.reward} jade`
-    this.jobEl.querySelector('em')!.textContent = j.state === 'offer' || j.state === 'other' ? '' : `${have} / ${j.need}`
+    // (the card's own text: the icon has a span too, its count, which came first and got the job's words)
+    this.jobEl.querySelector('.tr-job-text b')!.textContent = title
+    this.jobEl.querySelector('.tr-job-text span')!.textContent = `${jobText(j, name)} for ${j.reward} jade`
+    this.jobEl.querySelector('.tr-job-text em')!.textContent = j.state === 'offer' || j.state === 'other' ? '' : `${have} / ${j.need}`
     this.jobBtn.classList.toggle('hidden', j.state === 'other')
     this.jobBtn.textContent = j.state === 'offer' ? 'Take the job' : j.state === 'ready' ? 'Hand in' : 'Give up'
     this.jobEl.classList.toggle('ready', j.state === 'ready')
