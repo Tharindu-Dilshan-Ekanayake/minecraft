@@ -258,6 +258,11 @@ export type Mob = {
   color?: number
   /** the highest point of the current fall (fall damage on landing) */
   fallFrom?: number
+  /**
+   * its land was not loaded (or it came from a save): set down on the ground under it once the land is
+   * there, no fall (tickMob)
+   */
+  settle?: boolean
   /** a wild wolf's quarry (a mob id) */
   prey?: number
   /** an idle animal watches a nearby player until then (sim time) */
@@ -1150,6 +1155,9 @@ export class MobSim {
       if (!def || ![d.x, d.y, d.z].every(v => typeof v === 'number' && Number.isFinite(v))) continue
       const m = this.spawnMob(d.t as MobTypeId, d.x!, d.y!, d.z!)
       m.keep = true
+      // (onto the ground once its land is there: saves from before the unloaded-land fix kept pets and
+      // townsfolk high in the sky)
+      m.settle = true
       m.ry = Number(d.ry) || 0
       m.owner = typeof d.o === 'string' && d.o ? d.o.slice(0, 64) : null
       m.sitting = !!d.s && !!m.owner
@@ -1470,6 +1478,25 @@ export class MobSim {
   }
 
   private tickMob(mob: Mob, dt: number, players: SimPlayer[]) {
+    // its land is not loaded (single player: the browser keeps only the chunks round the player): it
+    // waits just as it is until the land is back, then stands on the ground under it. Ticked there it
+    // climbed into the sky (unloaded land counts as solid) and fell to its death when the player came back:
+    // pets and townsfolk left at home were gone (players' report, 2026-12)
+    const fx = Math.floor(mob.x)
+    const fz = Math.floor(mob.z)
+    if (this.world.getBlock(fx, 0, fz) === B.unloaded) {
+      mob.settle = true
+      return
+    }
+    if (mob.settle) {
+      mob.settle = false
+      const ground = this.world.groundY(fx, fz, mob.y + 0.5)
+      // (the same ground the fall below would end on: the highest solid at or under it, the column's top
+      // from above it)
+      if (ground >= 0) mob.y = ground + 1
+      mob.vy = 0
+      mob.fallFrom = undefined
+    }
     const def = MOB_DEFS[mob.type]
     if (mob.attackCd > 0) mob.attackCd -= dt
     if (mob.fleeTimer > 0) mob.fleeTimer -= dt
