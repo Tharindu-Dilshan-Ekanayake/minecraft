@@ -26,6 +26,7 @@ import { roomStats, statsEnabled, type RoomStats } from '../api/stats.ts'
 import { ChatLimiter, cleanChat, type ChatLine } from '../sim/chat.ts'
 import { packSign } from '../sim/signs.ts'
 import { TEAM_MAX, islandView, type IslandView, type IsleList } from '../sim/oneblock.ts'
+import { knobValues, knobsMessage, onKnobsChange } from '../events.ts'
 
 /** tick times kept for load tests (GET /api/stats): the last TICK_RING ticks */
 const TICK_RING = 1200
@@ -354,6 +355,8 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
   /** chunks edited since the last save */
   private dirtyChunks = new Set<number>()
   private emptyTimer: { clear(): void } | null = null
+  /** Boxity events: stops following the knobs (onDispose) */
+  private stopKnobs: (() => void) | null = null
   /** joins let in (seat counted) that are still loading the player */
   private seatsPending = 0
 
@@ -663,6 +666,8 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
         if (id !== client.sessionId && op.username) names.push(op.username)
       })
       client.send('roster', { names })
+      // Boxity events: what the live events set (the browser applies the look and the player's rules)
+      client.send('knobs', knobsMessage())
       pd.invDirty = true
       this.flushInventory(client, pd)
       // the daily reward of an account (kept across worlds and devices): what may be claimed today
@@ -1291,6 +1296,12 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
     this.session.peaceful = this.meta.difficulty === 'peaceful'
     // the spawn guard: a player who just (re)spawned cannot be hurt by other players for a moment
     this.session.canBeHit = id => Date.now() >= (this.players.get(id)?.protectUntil ?? 0)
+    // Boxity events: the world's rules follow the knobs (rewards, spawns, crops, stars); everyone in it is told of a change
+    this.session.setKnobs(knobValues())
+    this.stopKnobs = onKnobsChange(() => {
+      this.session.setKnobs(knobValues())
+      this.broadcast('knobs', knobsMessage())
+    })
     if (chests.length) this.session.chests.load(chests.map(c => [c.key, c.slots]))
     this.session.resumeBrewing()
     // planted crops keep growing after a restart
@@ -2001,6 +2012,8 @@ export class WorldRoom extends Room<{ state: WorldState; auth: VerifiedPlayer }>
 
   async onDispose() {
     roomStats.delete(this.roomId)
+    this.stopKnobs?.()
+    this.stopKnobs = null
     await this.saveAll(true)
     if (this.persistent && this.store) {
       try {

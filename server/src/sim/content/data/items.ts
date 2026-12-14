@@ -16,6 +16,7 @@ import { ENCHANTING_ITEMS } from './enchanting.ts'
 import { CINDER_ITEMS } from './cinder.ts'
 import { CIRCUIT_ITEMS } from './circuits.ts'
 import { DRIFT_ITEMS, TRIMS } from './drift.ts'
+import { SKY_ITEMS } from './skylands.ts'
 import { potionItems } from '../potion-templates.ts'
 
 /** a backpack: 27 slots that travel inside the stack (inventory.ts) */
@@ -99,6 +100,7 @@ export const ITEMS: ItemData[] = [
   ...CINDER_ITEMS,
   ...CIRCUIT_ITEMS,
   ...DRIFT_ITEMS,
+  ...SKY_ITEMS,
   ...potionItems(),
   // content phase 6: what creatures give
   { id: 'feather', name: 'Feather', category: 'misc' },
@@ -130,7 +132,7 @@ export const TAGS: Record<string, string[]> = {
   logs: WOODS.flatMap(woodLogs),
   ...Object.fromEntries(WOODS.map(w => [`${w.id}_logs`, woodLogs(w)])),
   saplings: WOODS.map(w => `${w.id}_sapling`),
-  leaves: WOODS.map(w => `${w.id}_leaves`),
+  leaves: [...WOODS.map(w => `${w.id}_leaves`), 'red_oak_leaves', 'golden_birch_leaves'],
   flowers: FLOWERS.map(f => f.id),
   coals: ['coal', 'charcoal'],
   // content phase 12

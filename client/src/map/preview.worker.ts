@@ -12,6 +12,7 @@ import { B } from '../../../server/src/sim/blocks.ts'
 import { CHUNK, SEA_LEVEL } from '../../../server/src/sim/constants.ts'
 import { isCinder } from '../../../server/src/sim/cinder.ts'
 import { isDrift } from '../../../server/src/sim/drift.ts'
+import { isSky } from '../../../server/src/sim/skylands.ts'
 import { WOODS } from '../../../server/src/sim/content/index.ts'
 import { BIOME, biomeOf, chunkExtraTrees, chunkTrees, climate, refineBiome, terrainHeight } from '../../../server/src/sim/worldgen.ts'
 
@@ -28,6 +29,8 @@ const mixc = (a: number, b: number, t: number) =>
 const DIM = 0.84
 const CINDER = rgba(78, 34, 26)
 const DRIFT = rgba(126, 116, 178)
+/** the Skylands, unexplored: open sky (the islands show once seen) */
+const SKY = rgba(150, 192, 232)
 const WATER = rgba(63, 118, 228)
 
 let seed = 0
@@ -75,7 +78,7 @@ const ground = (x: number, z: number, h: number, b: number, rough = false) => {
 /** a wooded biome's crowns, and how much of the ground they cover seen from above (coarse tiles blend
  *  them in, about as much as the full tiles' tree dots darken it) */
 const canopyOf = (b: number): [number, number] =>
-  b === BIOME.forest ? [color(ids.oak_leaves, 0), 0.35] : b === BIOME.autumn_forest ? [color(ids.oak_leaves, 0), 0.3] : b === BIOME.redwood_grove ? [color(leavesOf('redwood'), 0), 0.4] : [0, 0]
+  b === BIOME.forest ? [color(ids.oak_leaves, 0), 0.35] : b === BIOME.autumn_forest ? [color(version >= 5 ? ids.red_oak_leaves : ids.oak_leaves, 0), 0.3] : b === BIOME.redwood_grove ? [color(leavesOf('redwood'), 0), 0.4] : [0, 0]
 
 const heights = new Int16Array(CHUNK * (CHUNK + 1))
 
@@ -89,8 +92,8 @@ const fineTile = (cx: number, cz: number, out: Uint32Array, at: number) => {
     for (let lx = 0; lx < CHUNK; lx++) {
       const x = ox + lx
       const z = oz + lz
-      if (isCinder(x) || isDrift(z)) {
-        out[at + lz * CHUNK + lx] = scale(isCinder(x) ? CINDER : DRIFT, DIM)
+      if (isCinder(x) || isDrift(z) || isSky(x)) {
+        out[at + lz * CHUNK + lx] = scale(isCinder(x) ? CINDER : isDrift(z) ? DRIFT : SKY, DIM)
         continue
       }
       const h = heights[(lz + 1) * CHUNK + lx]
@@ -102,13 +105,15 @@ const fineTile = (cx: number, cz: number, out: Uint32Array, at: number) => {
   // tree crowns, from the trees of this chunk and its neighbours (a crown reaches over the border)
   for (let dz = -1; dz <= 1; dz++)
     for (let dx = -1; dx <= 1; dx++) {
-      if (isCinder((cx + dx) * CHUNK) || isDrift((cz + dz) * CHUNK)) continue
+      if (isCinder((cx + dx) * CHUNK) || isDrift((cz + dz) * CHUNK) || isSky((cx + dx) * CHUNK)) continue
       for (const list of [chunkTrees(seed, cx + dx, cz + dz), chunkExtraTrees(seed, cx + dx, cz + dz)])
         for (const t of list) {
           if (t.ground < SEA_LEVEL) continue
           const cactus = t.kind === 3
           const wood = t.kind >= 10 ? WOODS[t.kind - 10]?.id : WOODS[t.kind]?.id
-          const leaf = cactus ? color(ids.cactus, rgba(80, 140, 60)) : color(leavesOf(wood), rgba(60, 110, 40))
+          // (generation 5: the autumn forest's oaks and birches wear red and gold)
+          const fall = version >= 5 && (wood === 'oak' || wood === 'birch') && biomeWith(t.x, t.z, t.ground) === BIOME.autumn_forest
+          const leaf = cactus ? color(ids.cactus, rgba(80, 140, 60)) : color(fall ? (wood === 'oak' ? ids.red_oak_leaves : ids.golden_birch_leaves) : leavesOf(wood), rgba(60, 110, 40))
           const r = cactus ? 0 : wood === 'redwood' ? 3 : 2
           for (let z = t.z - r; z <= t.z + r; z++)
             for (let x = t.x - r; x <= t.x + r; x++) {
@@ -129,8 +134,8 @@ const coarseTile = (cx: number, cz: number, out: Uint32Array, at: number) => {
     for (let sx = 0; sx < 4; sx++) {
       const x = cx * CHUNK + sx * 4 + 2
       const z = cz * CHUNK + sz * 4 + 2
-      if (isCinder(x) || isDrift(z)) {
-        out[at + sz * 4 + sx] = scale(isCinder(x) ? CINDER : DRIFT, DIM)
+      if (isCinder(x) || isDrift(z) || isSky(x)) {
+        out[at + sz * 4 + sx] = scale(isCinder(x) ? CINDER : isDrift(z) ? DRIFT : SKY, DIM)
         continue
       }
       const h = terrainHeight(seed, x, z)

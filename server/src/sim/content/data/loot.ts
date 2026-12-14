@@ -11,6 +11,8 @@ import { WOODS } from './woods.ts'
 import { CINDER_LOOT } from './cinder.ts'
 import { CIRCUIT_LOOT } from './circuits.ts'
 import { DRIFT_LOOT } from './drift.ts'
+import { AUTUMN_LOOT } from './autumn.ts'
+import { SKY_LOOT } from './skylands.ts'
 import { ONEBLOCK_LOOT } from './oneblock.ts'
 import { TOWNSFOLK_LOOT } from './townsfolk.ts'
 
@@ -21,6 +23,8 @@ export const LOOT: LootTable[] = [
   ...CINDER_LOOT,
   ...CIRCUIT_LOOT,
   ...DRIFT_LOOT,
+  ...AUTUMN_LOOT,
+  ...SKY_LOOT,
   ...ONEBLOCK_LOOT,
   ...TOWNSFOLK_LOOT,
   // blocks

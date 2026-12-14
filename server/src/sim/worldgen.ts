@@ -21,6 +21,7 @@ import { buildCactus, buildTree } from './trees.ts'
 import { colorId } from './content/building-templates.ts'
 import { cinderLootAt, cinderRegion, generateCinder, isCinder, isCinderChunk } from './cinder.ts'
 import { driftLootAt, generateDrift, isDrift, isDriftChunk } from './drift.ts'
+import { generateSkylands, isSky, isSkyChunk, skyLootAt } from './skylands.ts'
 import { buildStructure, STRUCTURES_IN, STRUCTURE_REACH, WOOD_IN, type Structure, type StructureKind } from './structures.ts'
 import { VILLAGE_CELL, VILLAGE_RADIUS, buildPart, nearVillagePart, onPath, partFoundation, planVillage, type Village } from './villages.ts'
 
@@ -56,9 +57,10 @@ export const BIOME_NAMES = ['ocean', 'beach', 'plains', 'forest', 'desert', 'sno
  * World generation versions: 1 = worlds made before content phase 7 (they stay exactly as they
  * were); 2 = the finer biomes (meadow, marsh, autumn forest, redwood grove, canyon, glacier) and
  * structures; 3 = villages (content phase 10); 4 = dig sites, disturbed sand and gravel (content
- * phase 12). New worlds get the latest; a world keeps its version for good.
+ * phase 12); 5 = autumn crowns (red oaks, golden birches) in the autumn forest (players' asks, 2026-12).
+ * New worlds get the latest; a world keeps its version for good.
  */
-export const GEN_LATEST = 4
+export const GEN_LATEST = 5
 /**
  * The One Block mode's empty world (oneblock.ts): no land at all, the realms neither, and nothing
  * under y = 0 (a fall goes into the void). Kept as a generation "version" so it travels with the
@@ -162,6 +164,8 @@ export const biomeAt = (seed: number, x: number, z: number, gen = 1) => {
   if (gen === GEN_VOID) return BIOME.plains as BiomeId
   if (isCinder(x)) return (BIOME.cinder_wastes + cinderRegion(seed, x, z)) as BiomeId
   if (isDrift(z)) return BIOME.drift as BiomeId
+  // the Skylands: meadow grass, weather and creatures (sim/skylands.ts)
+  if (isSky(x)) return BIOME.meadow as BiomeId
   const h = terrainHeight(seed, x, z)
   const { t, m } = climate(seed, x, z)
   const b = biomeOf(h, t, m)
@@ -343,8 +347,21 @@ export const chunkExtraTrees = (seed: number, cx: number, cz: number): Tree[] =>
 
 const index = (lx: number, y: number, lz: number) => (y << 8) | (lz << 4) | lx
 
-/** write a tree into the chunk where its blocks fall inside it */
-const placeTree = (out: Uint16Array, cx: number, cz: number, t: Tree, si: number) => {
+/** autumn crowns (generation 5): oaks and birches of the autumn forest */
+const AUTUMN_OAK = { ...WOODS[KIND_OAK], leaves: B.red_oak_leaves }
+const AUTUMN_BIRCH = { ...WOODS[KIND_BIRCH], leaves: B.golden_birch_leaves }
+/** does a tree stand in the autumn forest? (trees come from the caches: each is looked at once) */
+const autumnTrees = new WeakMap<Tree, boolean>()
+const inAutumn = (seed: number, t: Tree) => {
+  let v = autumnTrees.get(t)
+  if (v === undefined) autumnTrees.set(t, (v = biomeAt(seed, t.x, t.z, 2) === BIOME.autumn_forest))
+  return v
+}
+/**
+ * write a tree into the chunk where its blocks fall inside it; `fall` (generation 5: the seed) gives
+ * the oaks and birches standing in the autumn forest their autumn crowns
+ */
+const placeTree = (out: Uint16Array, cx: number, cz: number, t: Tree, si: number, fall?: number) => {
   const ox = cx * CHUNK
   const oz = cz * CHUNK
   const set = (x: number, y: number, z: number, id: number, overwrite: boolean) => {
@@ -356,10 +373,13 @@ const placeTree = (out: Uint16Array, cx: number, cz: number, t: Tree, si: number
   }
   const base = t.ground + 1
   if (t.kind === KIND_CACTUS) return buildCactus(t.x, base, t.z, t.height, set)
-  buildTree(WOODS[t.kind >= KIND_EXTRA ? t.kind - KIND_EXTRA : t.kind], t.x, base, t.z, t.height, si, set)
+  let wood = WOODS[t.kind >= KIND_EXTRA ? t.kind - KIND_EXTRA : t.kind]
+  if (fall !== undefined && (wood.id === 'oak' || wood.id === 'birch') && inAutumn(fall, t)) wood = wood.id === 'oak' ? AUTUMN_OAK : AUTUMN_BIRCH
+  buildTree(wood, t.x, base, t.z, t.height, si, set)
 }
 const LEAVES_ID = new Uint8Array(BLOCK_LIMIT)
 for (const w of WOODS) LEAVES_ID[w.leaves] = 1
+LEAVES_ID[B.red_oak_leaves] = LEAVES_ID[B.golden_birch_leaves] = 1
 
 // ------------------------------------------------------------ chunk generation
 
@@ -385,6 +405,8 @@ export const generateChunk = (seed: number, cx: number, cz: number, out: Uint16A
   if (isCinderChunk(cx)) return generateCinder(seed, cx, cz, out)
   // content phase 12: the far z band is the Drift (every generation version: never reachable on foot before)
   if (isDriftChunk(cz)) return generateDrift(seed, cx, cz, out)
+  // players' asks (2026-12): the far west band is the Skylands (every generation version: never reachable on foot before)
+  if (isSkyChunk(cx)) return generateSkylands(seed, cx, cz, out)
   const c = ctx(seed)
   const ores = opts.ores !== false
   const caves = opts.caves !== false
@@ -392,6 +414,7 @@ export const generateChunk = (seed: number, cx: number, cz: number, out: Uint16A
   const v2 = (opts.version ?? 1) >= 2
   const v3 = (opts.version ?? 1) >= 3
   const v4 = (opts.version ?? 1) >= 4
+  const fall = (opts.version ?? 1) >= 5 ? seed : undefined
   out.fill(B.air)
   const ox = cx * CHUNK
   const oz = cz * CHUNK
@@ -610,18 +633,18 @@ export const generateChunk = (seed: number, cx: number, cz: number, out: Uint16A
     for (let dz = -1; dz <= 1; dz++)
       for (let dx = -1; dx <= 1; dx++) {
         const list = chunkTrees(seed, cx + dx, cz + dz)
-        for (const t of v2 ? keptTrees(seed, cx + dx, cz + dz, 0, list, v3) : list) placeTree(out, cx, cz, t, c.si)
+        for (const t of v2 ? keptTrees(seed, cx + dx, cz + dz, 0, list, v3) : list) placeTree(out, cx, cz, t, c.si, fall)
       }
     // the new wood types, after all older trees
     for (let dz = -1; dz <= 1; dz++)
       for (let dx = -1; dx <= 1; dx++) {
         const list = chunkExtraTrees(seed, cx + dx, cz + dz)
-        for (const t of v2 ? keptTrees(seed, cx + dx, cz + dz, 1, list, v3) : list) placeTree(out, cx, cz, t, c.si)
+        for (const t of v2 ? keptTrees(seed, cx + dx, cz + dz, 1, list, v3) : list) placeTree(out, cx, cz, t, c.si, fall)
       }
     // (version 2) the finer biomes' own trees: maples, redwoods, willows, jacarandas
     if (v2)
       for (let dz = -1; dz <= 1; dz++)
-        for (let dx = -1; dx <= 1; dx++) for (const t of keptTrees(seed, cx + dx, cz + dz, 2, chunkBiomeTrees(seed, cx + dx, cz + dz), v3)) placeTree(out, cx, cz, t, c.si)
+        for (let dx = -1; dx <= 1; dx++) for (const t of keptTrees(seed, cx + dx, cz + dz, 2, chunkBiomeTrees(seed, cx + dx, cz + dz), v3)) placeTree(out, cx, cz, t, c.si, fall)
   }
 
   // 6. short grass on open grass (breaking it can give wheat seeds); its own random
@@ -920,6 +943,7 @@ export const structureLootAt = (seed: number, gen: number, x: number, y: number,
   if (gen === GEN_VOID) return null
   if (isCinder(x)) return cinderLootAt(seed, x, y, z)
   if (isDrift(z)) return driftLootAt(seed, x, y, z)
+  if (isSky(x)) return skyLootAt(seed, x, y, z)
   if (gen < 2) return null
   const cx = Math.floor(x / CHUNK)
   const cz = Math.floor(z / CHUNK)
@@ -1100,7 +1124,7 @@ export const villageInCell = (seed: number, gx: number, gz: number): Village | n
   if (hit !== undefined) return hit
   const c = ctx(seed)
   // never in the Cinderlands' band
-  const v = isCinder(gx * VILLAGE_CELL) || isCinder((gx + 1) * VILLAGE_CELL - 1) || isDrift((gz + 1) * VILLAGE_CELL - 1)
+  const v = isCinder(gx * VILLAGE_CELL) || isCinder((gx + 1) * VILLAGE_CELL - 1) || isDrift((gz + 1) * VILLAGE_CELL - 1) || isSky(gx * VILLAGE_CELL)
     ? null
     : planVillage(
         {

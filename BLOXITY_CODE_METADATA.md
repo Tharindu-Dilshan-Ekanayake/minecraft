@@ -83,6 +83,7 @@ the design changes.
 | Sky, sun, moon, stars, clouds, fog | `client/src/sky/index.ts` |
 | Server token verification, guest ids, equipped allowlist | `server/src/bloxity/*.ts`, `server/src/rooms/WorldRoom.ts` |
 | /health, Gems webhook | `server/src/index.ts` |
+| Game events (knobs): declare + follow Boxity's live values; Boxity draws every event screen | the 18 knobs `server/src/sim/knobs.ts` (keys permanent; `cleanKnobs`, `rewardAmount`); declare / poll / `knob`, `knobValues`, `liveEvents`, `onKnobsChange`, `reward`, `GET /api/knobs` `server/src/events.ts` (env only: `BLOXITY_API_URL`, `BLOXITY_GAME_ID`, `BLOXITY_REPORT_TOKEN`, `BLOXITY_GAME_SLUG`; off without them); worlds follow and send `knobs` (join + change) `server/src/rooms/WorldRoom.ts`; rules in `server/src/sim/session.ts` (`setKnobs`: spawn caps, crops, stars, XP orbs, job jade); browser `client/src/events/index.ts` (room message, single player asks `/api/knobs`), applied in `client/src/main.ts` (`applyKnobs`, `easeEventHour`): look `client/src/sky/index.ts` (`SkyEvent`), `client/src/weather/index.ts` (`event` flakes), player rules `Control.rules` in `client/src/control/index.ts` |
 | Legion deploy (Docker image to GHCR, JSON deploy, frontend zip) | `.github/workflows/deploy.yml`, `server/Dockerfile` |
 | Deploy drain (players told, worlds saved, clients rejoin the new pod) | `WorldRoom.onBeforeShutdown` / `onDispose`, `client/src/network/index.ts` `rejoinAfterDrop` |
 

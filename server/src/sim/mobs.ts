@@ -424,11 +424,13 @@ export type ShotExtra = { fire?: boolean; knock?: number }
 export type SimOptions = {
   maxHostile: number
   maxPassive: number
+  /** monsters in the whole world at most (Boxity events may raise it with maxHostile: GameSession.setKnobs) */
+  hostilePerWorld: number
   despawnDistance: number
   random?: () => number
 }
 
-const DEFAULTS: SimOptions = { maxHostile: BALANCE.creatures.maxHostile, maxPassive: BALANCE.creatures.maxPassive, despawnDistance: BALANCE.creatures.despawnDistance }
+const DEFAULTS: SimOptions = { maxHostile: BALANCE.creatures.maxHostile, maxPassive: BALANCE.creatures.maxPassive, hostilePerWorld: BALANCE.creatures.hostilePerWorld, despawnDistance: BALANCE.creatures.despawnDistance }
 
 const GRAVITY = 25
 /** path searches the whole sim may make per tick (each a fraction of a ms); a mob keeps its path for PATH_KEEP s */
@@ -1263,7 +1265,7 @@ export class MobSim {
         if (dist2(m, p) < 64 * 64) hostile++
       } else passive++
     }
-    if (hostileAll >= BALANCE.creatures.hostilePerWorld) hostile = this.options.maxHostile
+    if (hostileAll >= this.options.hostilePerWorld) hostile = this.options.maxHostile
     const angle = this.random() * Math.PI * 2
     const dist = 20 + this.random() * 20
     const x = Math.floor(p.x + Math.cos(angle) * dist)

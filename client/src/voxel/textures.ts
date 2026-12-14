@@ -2060,6 +2060,45 @@ Object.assign(P, {
   void_glass: (t: Tile) => t.each((x, y) => (x === 0 || y === 0 || x === 15 || y === 15 ? [90, 60, 130] : (x + y) % 9 === 0 ? [180, 150, 230] : null))
 })
 
+// ------------------------------------------------------------ players' asks (2026-12): autumn crowns, the Skylands
+/** leaves in their own autumn colour: a base, a deeper shade, and a few flecks of another hue */
+const autumnLeaves = (t: Tile, base: Rgb, deep: Rgb, fleck: Rgb, seed: number) =>
+  t.each((x, y) => {
+    if (hash(x, y, seed) > 0.8) return null
+    const n = fbm(x, y, seed + 1)
+    const edge = hash(x + 1, y + 1, seed) > 0.8 ? 0.82 : 1
+    if (hash(x, y, seed + 2) > 0.93) return shade(fleck, (0.9 + n * 0.2) * edge)
+    return shade(mix(deep, base, n), (0.84 + n * 0.28) * edge)
+  })
+const SKY: Rgb = [214, 226, 236]
+const skyAt = (x: number, y: number, seed = 1601) => shade(SKY, 0.86 + vnoise(x, y, 4, seed) * 0.14 + (hash(x, y, seed + 1) > 0.93 ? -0.1 : 0) + (hash(x, y, seed + 2) > 0.97 ? 0.08 : 0))
+
+Object.assign(P, {
+  red_oak_leaves: (t: Tile) => autumnLeaves(t, [204, 52, 36], [120, 22, 24], [236, 128, 40], 1590),
+  golden_birch_leaves: (t: Tile) => autumnLeaves(t, [246, 204, 64], [196, 136, 30], [236, 120, 36], 1594),
+  skystone: (t: Tile) => t.each((x, y) => skyAt(x, y)),
+  skystone_bricks: (t: Tile) => t.each((x, y) => brickAt(x, y, [222, 232, 242], [150, 170, 196], 8, 4, 1603)),
+  // the Sky Gate: a frame of pale stone round a swirl of sky blue and white
+  sky_gate: (t: Tile) =>
+    t.each((x, y) => {
+      if (x === 0 || y === 0 || x === 15 || y === 15) return shade([190, 204, 222], 0.9 + hash(x, y, 1605) * 0.1)
+      if (x === 1 || y === 1 || x === 14 || y === 14) return [255, 236, 150]
+      const swirl = Math.sin(Math.hypot(x - 7.5, y - 7.5) * 1.2 + Math.atan2(y - 7.5, x - 7.5) * 2)
+      return mix([90, 160, 240], [250, 252, 255], swirl * 0.5 + 0.5)
+    }),
+  // a cloud: soft white, faintly blue in its hollows
+  cloud_block: (t: Tile) => t.each((x, y) => shade(mix([226, 236, 248], [255, 255, 255], vnoise(x, y, 8, 1607) * 0.6 + vnoise(x, y, 4, 1608) * 0.4), 0.97 + hash(x, y, 1609) * 0.03)),
+  // a skybloom: a pale stem, a white-blue flower that glows a little
+  skybloom: (t: Tile) =>
+    t.each((x, y) => {
+      if (y >= 7 && (x === 7 || x === 8)) return shade([110, 170, 120], 0.85 + (y % 3) * 0.06)
+      if (y >= 10 && y % 3 === 1 && Math.abs(x - 7.5) > 1 && Math.abs(x - 7.5) < 4 - (y - 10) * 0.4) return [96, 160, 110]
+      const d = Math.hypot(x - 7.5, y - 4.5)
+      if (d < 3.6) return d < 1.3 ? [255, 246, 190] : mix([150, 206, 255], [240, 250, 255], hash(x, y, 1610) * 0.5)
+      return null
+    })
+})
+
 /** paint a texture by name into a tile; false when it is not painted here (atlas.ts draws the rest) */
 export const paintTexture = (name: string, tile: Tile) => {
   const p = P[name]

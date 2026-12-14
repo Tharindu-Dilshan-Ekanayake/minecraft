@@ -11,6 +11,7 @@ import { BLOCK_DEFS, FACE_TILES, PARTNER_ID, TEXTURE_NAMES, TINT, TINT_BIRCH, TI
 import { KIND_CODE, SHAPE_KIND, shapeBoxes } from '../../../server/src/sim/shapes.ts'
 import { ATLAS_TILES } from './mesher'
 import { COLOR_RGB, Tile, paintTexture } from './textures'
+import { atlasCacheOn, loadAtlasCache, saveAtlasCache } from './atlasCache'
 
 
 export const ATLAS_SIZE = ATLAS_TILES * 16
@@ -80,8 +81,13 @@ const ORE_SHADES: Record<string, Shades> = {
   copper_ore: { dark: [124, 46, 18], base: [230, 116, 52], light: [255, 182, 112], accent: [62, 176, 138], seed: 11, clusters: 6 },
   ruby_ore: { dark: [104, 10, 30], base: [204, 32, 62], light: [255, 128, 148], seed: 23, clusters: 4 },
   // content phase 9 (in cinderstone)
-  sunquartz_ore: { dark: [176, 132, 60], base: [244, 216, 150], light: [255, 250, 226], accent: [255, 255, 255], seed: 67, clusters: 5 }
+  sunquartz_ore: { dark: [176, 132, 60], base: [244, 216, 150], light: [255, 250, 226], accent: [255, 255, 255], seed: 67, clusters: 5 },
+  // players' asks (2026-12): cinderinum (black with an orange fire inside, in cinderstone), skymond (white-blue, in skystone)
+  cinderinum_ore: { dark: [10, 8, 8], base: [34, 24, 22], light: [255, 140, 36], accent: [255, 214, 120], seed: 71, clusters: 3 },
+  skymond_ore: { dark: [70, 120, 190], base: [170, 214, 255], light: [250, 254, 255], accent: [255, 255, 255], seed: 73, clusters: 4 }
 }
+/** ores that sit in another rock than stone */
+const ORE_HOST: Record<string, string> = { sunquartz_ore: 'cinderstone', cinderinum_ore: 'cinderstone', skymond_ore: 'skystone' }
 const BLOCK_SHADES: Record<string, Shades> = {
   iron_block: { dark: [128, 128, 134], base: [204, 204, 210], light: [240, 240, 246], accent: [255, 255, 255], seed: 7, clusters: 0 },
   gold_block: { dark: [168, 120, 18], base: [236, 194, 52], light: [255, 236, 140], accent: [255, 250, 210], seed: 13, clusters: 0 },
@@ -94,7 +100,9 @@ const BLOCK_SHADES: Record<string, Shades> = {
   jade_block: { dark: [30, 104, 62], base: [60, 170, 104], light: [150, 230, 180], accent: [214, 255, 230], seed: 29, clusters: 0 },
   sulfur_block: { dark: [168, 140, 22], base: [226, 200, 50], light: [252, 236, 140], accent: [255, 250, 210], seed: 31, clusters: 0 },
   ruby_block: { dark: [112, 12, 34], base: [196, 30, 60], light: [255, 110, 132], accent: [255, 196, 206], seed: 9, clusters: 0 },
-  sunquartz_block: { dark: [196, 160, 96], base: [240, 216, 160], light: [255, 244, 214], accent: [255, 255, 240], seed: 33, clusters: 0 }
+  sunquartz_block: { dark: [196, 160, 96], base: [240, 216, 160], light: [255, 244, 214], accent: [255, 255, 240], seed: 33, clusters: 0 },
+  cinderinum_block: { dark: [12, 8, 8], base: [44, 28, 24], light: [255, 132, 34], accent: [255, 210, 110], seed: 37, clusters: 0 },
+  skymond_block: { dark: [96, 150, 214], base: [176, 218, 255], light: [244, 252, 255], accent: [255, 255, 255], seed: 41, clusters: 0 }
 }
 
 const setPx = (d: Uint8ClampedArray, x: number, y: number, c: Rgb) => {
@@ -132,7 +140,7 @@ const drawOre = (ox: number, oy: number, o: Shades, host = 'stone') => {
 }
 
 /** storage block: metals = bevelled plate with rivets, gems = faceted, coal = rough lumps */
-const GEM_BLOCKS = new Set(['ruby_block', 'diamond_block'])
+const GEM_BLOCKS = new Set(['ruby_block', 'diamond_block', 'cinderinum_block', 'skymond_block'])
 const drawStorage = (ox: number, oy: number, name: string, o: Shades) => {
   const img = ctx.createImageData(16, 16)
   const d = img.data
@@ -301,7 +309,7 @@ let atlasDone = false
 const stepDone = new Uint8Array(ATLAS_STEPS)
 /** an ore's specks and the tile they are painted over (null: not an ore) */
 const oreOf = (name: string): [Shades, string] | null =>
-  name === 'sunquartz_ore' ? [ORE_SHADES[name], 'cinderstone'] : ORE_SHADES[name] ? [ORE_SHADES[name], 'stone'] : name.startsWith('basalt_') && ORE_SHADES[name.slice(7)] ? [ORE_SHADES[name.slice(7)], 'basalt'] : null
+  ORE_SHADES[name] ? [ORE_SHADES[name], ORE_HOST[name] ?? 'stone'] : name.startsWith('basalt_') && ORE_SHADES[name.slice(7)] ? [ORE_SHADES[name.slice(7)], 'basalt'] : null
 const paintStep = (s: number) => {
   if (stepDone[s]) return
   stepDone[s] = 1
@@ -321,12 +329,14 @@ const paintStep = (s: number) => {
   else if (CHEST_TEX.has(name)) drawChest(x, y, name)
   else if (isBedTile(name)) drawBedTex(x, y, name)
 }
-const atlasFinished = () => {
+const atlasFinished = (fromCache = false) => {
   atlasDone = true
   // (boot timeline: when the last block picture was painted)
   performance.mark('mb:atlas')
   atlasTexture.needsUpdate = true
   resolveAtlas()
+  // painted (not loaded): kept on the device for the next launch, a little later, off the busy moments
+  if (!fromCache && atlasCacheOn) setTimeout(() => void saveAtlasCache(ATLAS_TILES, ctx.getImageData(0, 0, ATLAS_SIZE, ATLAS_SIZE).data), 4000)
 }
 
 /** every tile, now (nothing to do once painted): call before reading the atlas's pixels */
@@ -354,6 +364,18 @@ const paintTile = (i: number) => {
  * waited for the rest at once).
  */
 export const paintAtlasIdle = () => {
+  // a returning player: the pixels kept from last time are put in at once (nothing is painted); a first launch,
+  // a new version, or a browser that keeps nothing paints as before
+  void loadAtlasCache(ATLAS_TILES, ATLAS_SIZE * ATLAS_SIZE * 4).then(kept => {
+    if (atlasDone) return
+    if (!kept) return paintSlices()
+    ctx.putImageData(new ImageData(kept, ATLAS_SIZE, ATLAS_SIZE), 0, 0)
+    stepDone.fill(1)
+    atlasStep = ATLAS_STEPS
+    atlasFinished(true)
+  })
+}
+const paintSlices = () => {
   const step = () => {
     if (atlasDone) return
     ctx.imageSmoothingEnabled = false

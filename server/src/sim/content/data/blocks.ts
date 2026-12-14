@@ -28,6 +28,8 @@ import { CINDER_BLOCKS } from './cinder.ts'
 import { CIRCUIT_BLOCKS } from './circuits.ts'
 import { DRIFT_BLOCKS } from './drift.ts'
 import { DECOR_BLOCKS, MODERN_BLOCKS } from './decor.ts'
+import { AUTUMN_BLOCKS } from './autumn.ts'
+import { SKY_BLOCKS } from './skylands.ts'
 
 const grassSides = ['grass_block_side', 'grass_block_side', 'grass_block_top', 'dirt', 'grass_block_side', 'grass_block_side']
 const snowySides = ['grass_block_snow', 'grass_block_snow', 'snow', 'dirt', 'grass_block_snow', 'grass_block_snow']
@@ -178,5 +180,8 @@ export const BLOCKS: BlockData[] = [
   // content phase 12: the Drift, beacons, tide hearts, archaeology (data/drift.ts)
   ...DRIFT_BLOCKS,
   ...DECOR_BLOCKS,
-  ...MODERN_BLOCKS
+  ...MODERN_BLOCKS,
+  // players' asks (2026-12): autumn crowns, the Skylands (data/autumn.ts, data/skylands.ts)
+  ...AUTUMN_BLOCKS,
+  ...SKY_BLOCKS
 ]

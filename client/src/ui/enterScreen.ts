@@ -38,7 +38,11 @@ const TIPS = [
   "Tip: beware the banner on a marauder's back",
   'Tip: a gilded apple and a splash of Frailty can cure a hollow townsperson',
   'Tip: Thirsty Moss drinks up water you poured, but never the sea',
-  'Tip: come back each day: the daily gift grows with your streak'
+  'Tip: come back each day: the daily gift grows with your streak',
+  'Tip: a Sky Gate (obsidian, feathers, a diamond) leads to the Skylands',
+  'Tip: a full set of skymond armour lets you glide and fall softly',
+  'Tip: a full set of cinderinum armour shrugs off fire and lava',
+  'Tip: bare dirt in the sun turns green, faster beside grass'
 ]
 
 export default class EnterScreen {

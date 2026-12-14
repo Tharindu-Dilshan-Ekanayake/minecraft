@@ -9,7 +9,9 @@ import VoxelTerrain from './voxel'
 import { blockIcon, paintAtlas, paintAtlasIdle } from './voxel/atlas'
 import { setWaterView, warmTerrain } from './voxel/material'
 import { addHeldLight, beginHeldLights, endHeldLights, heldGlow } from './voxel/heldLight'
-import Sky from './sky'
+import Sky, { NO_SKY_EVENT, setSkyColor, type SkyEvent } from './sky'
+import { eventKnobs } from './events'
+import { knobNumber, knobString, knobTurned, type EventWeather, type KnobValues } from '../../server/src/sim/knobs.ts'
 import Weather from './weather'
 import UI from './ui'
 import Audio from './audio'
@@ -23,9 +25,10 @@ import GhostEdge from './ghostEdge'
 import type { EffectName } from './audio/effects'
 import { isCinder } from '../../server/src/sim/cinder.ts'
 import { isDrift } from '../../server/src/sim/drift.ts'
+import { isSky } from '../../server/src/sim/skylands.ts'
 import { OPAQUE } from '../../server/src/sim/blocks.ts'
-import { ACT_BOW, ACT_EAT, ACT_GUARD, ACT_HURT, ACT_MINE, ACT_SIT, ACT_SNEAK, ACT_SPRINT, HEIGHT, SEA_LEVEL } from '../../server/src/sim/constants.ts'
-import { daylight, isDaytime } from '../../server/src/sim/time.ts'
+import { ACT_BOW, ACT_EAT, ACT_GUARD, ACT_HURT, ACT_MINE, ACT_SIT, ACT_SNEAK, ACT_SPRINT, DAY_LENGTH, HEIGHT, SEA_LEVEL } from '../../server/src/sim/constants.ts'
+import { MIDNIGHT, SUN_SETS, daylight, isDaytime, timeOfDay } from '../../server/src/sim/time.ts'
 import GameWorld from './world'
 import { setBlockIconPainter, warmIcons } from './items'
 import { quality } from './bloxity/quality'
@@ -467,6 +470,8 @@ world.onSpell = (kind, x, y, z) => {
 }
 /** what the realm and the player's eyes do to the sky (no allocation per frame) */
 const skyMood = { cinder: false, vision: false, dark: false, drift: false, cave: 0, tint: new Color(1, 1, 1), tintK: 0 }
+/** in the Skylands now (the body's realm-sky class) */
+let inSkylands = false
 /**
  * One Block: the phase of the island the player plays gives it its own feel near it (within ISLE_MOOD
  * blocks): the sky and fog drawn towards the phase's colour, its flakes drifting down (snow in the
@@ -661,6 +666,58 @@ boxity.onChat.on(m => {
   if (!m.isLocalPlayer && options.get().bubbles) network.remotePlayers.showChat(m)
 })
 
+// ------------------------------------------------------------ Boxity events (knobs)
+/**
+ * What a live Boxity event sets (events/index.ts, server/src/sim/knobs.ts): the look (sky, haze, light,
+ * what falls, the hour the sky shows), the player's rules, and in single player the session's rules (in
+ * multiplayer the world's server follows those itself). Applied when the values change; per frame only
+ * the shown hour eases (no allocation: the colours are set, not made). Boxity draws the events' screens.
+ */
+const skyEvent: SkyEvent = { ...NO_SKY_EVENT, zenith: new Color(), horizon: new Color() }
+const eventSkyColor = new Color()
+const eventFogColor = new Color()
+const eventTint = new Color()
+/** where an event holds the sky (time of day, s): the sun on the horizon at dusk, midnight */
+const EVENT_HOURS: Record<string, number> = { sunset: SUN_SETS, night: MIDNIGHT }
+let eventHour: number | null = null
+const applyKnobs = (v: KnobValues) => {
+  setSkyColor(skyEvent, knobTurned(v, 'skyColor') ? eventSkyColor.set(knobString(v, 'skyColor')) : null)
+  skyEvent.fog = knobTurned(v, 'fogColor') ? eventFogColor.set(knobString(v, 'fogColor')) : null
+  skyEvent.tint = knobTurned(v, 'lightTint') ? eventTint.set(knobString(v, 'lightTint')) : null
+  skyEvent.fogDensity = knobNumber(v, 'fogDensity')
+  skyEvent.light = knobNumber(v, 'lightIntensity')
+  eventHour = EVENT_HOURS[knobString(v, 'timeOfDay')] ?? null
+  weather.event = knobString(v, 'weather') as EventWeather
+  const r = control.rules
+  r.moveSpeed = knobNumber(v, 'moveSpeed')
+  r.jumpPower = knobNumber(v, 'jumpPower')
+  r.gravity = knobNumber(v, 'gravity')
+  r.miningSpeed = knobNumber(v, 'miningSpeed')
+  r.fallDamage = knobNumber(v, 'fallDamage')
+  world.setKnobs(v)
+}
+eventKnobs.onChange(applyKnobs)
+network.onKnobs = m => eventKnobs.fromRoom(m)
+/**
+ * The hour the sky shows: the world's clock, or the event's hour. A change mid-game sweeps the sky
+ * there over a few seconds (fast at first, settling gently); entering a world it is there at once.
+ */
+let shownHour: number | null = null
+const easeEventHour = (realTime: number, delta: number, snap: boolean) => {
+  const real = timeOfDay(realTime)
+  if (shownHour === null) {
+    if (eventHour === null) return (skyEvent.tod = null)
+    shownHour = snap ? eventHour : real
+  }
+  const target = eventHour ?? real
+  let diff = (((target - shownHour) % DAY_LENGTH) + DAY_LENGTH) % DAY_LENGTH
+  if (diff > DAY_LENGTH / 2) diff -= DAY_LENGTH
+  const step = Math.max(30 * delta, Math.abs(diff) * Math.min(1, delta * 0.9))
+  if (snap || Math.abs(diff) <= step) shownHour = eventHour === null ? null : target
+  else shownHour = (shownHour + Math.sign(diff) * step + DAY_LENGTH) % DAY_LENGTH
+  return (skyEvent.tod = shownHour)
+}
+
 // the options the world draws (the rest: ui/index.ts)
 const applyWorldOptions = () => {
   const o = options.get()
@@ -677,7 +734,7 @@ boxity.onUser.on(() => void network.onUserChanged())
 
 // dev-only handle for local tooling (perf readouts, headless tests); stripped from production builds
 if (import.meta.env.DEV) {
-  ;(window as unknown as { __game: unknown }).__game = { renderer, scene, camera, terrain, control, network, ui, world, sky, weather, quality, hand, titleWorld, boxity, options }
+  ;(window as unknown as { __game: unknown }).__game = { renderer, scene, camera, terrain, control, network, ui, world, sky, weather, quality, hand, titleWorld, boxity, options, eventKnobs }
 }
 
 let loadingEnded = false
@@ -737,20 +794,27 @@ let lastTick = 0
   const drift = !cinder && isDrift(camera.position.z)
   if (drift !== skyMood.drift) document.body.classList.toggle('realm-drift', drift)
   skyMood.drift = drift
+  // players' asks (2026-12): the Skylands: the open sky of the world, never rain nor cave gloom up there
+  const skylands = !cinder && !drift && isSky(camera.position.x)
+  if (skylands !== inSkylands) document.body.classList.toggle('realm-sky', skylands)
+  inSkylands = skylands
   skyMood.vision = world.effects.level('night_vision') > 0
   skyMood.dark = world.effects.level('darkness') > 0
   const eye = control.eyeInWater ? 'water' : control.eyeInLava ? 'lava' : 'air'
   if ((caveTimer -= delta) <= 0) {
     caveTimer = 0.25
     const p = camera.position
-    caveTarget = ui.playing && !titleWorld?.active && !cinder && !drift && terrain.isReady(p.x, p.z) ? caveDepth(p.x, p.y, p.z) : 0
+    caveTarget = ui.playing && !titleWorld?.active && !cinder && !drift && !skylands && terrain.isReady(p.x, p.z) ? caveDepth(p.x, p.y, p.z) : 0
   }
   skyMood.cave += (caveTarget - skyMood.cave) * Math.min(1, delta * 1.5)
   if (skyMood.cave < 0.001) skyMood.cave = 0
   isleMood(delta)
+  // Boxity events: the world's server's values in multiplayer, the game server's in single player
+  eventKnobs.use(!ui.playing ? 'none' : world.online ? 'room' : 'local')
+  easeEventHour(world.time, delta, !ui.playing)
   weather.light = 0.3 + 0.7 * sky.daylight
-  weather.update(delta, now, world.time, terrain.world, ui.playing && terrain.active && !titleWorld?.active && !cinder && !drift, eye === 'air')
-  sky.update(titleWorld?.active ? titleWorld.view.time : world.time, terrain.radius, eye, skyMood, weather.sky)
+  weather.update(delta, now, world.time, terrain.world, ui.playing && terrain.active && !titleWorld?.active && !cinder && !drift && !skylands, eye === 'air')
+  sky.update(titleWorld?.active ? titleWorld.view.time : world.time, terrain.radius, eye, skyMood, weather.sky, titleWorld?.active ? NO_SKY_EVENT : skyEvent)
   world.renderer.entityLight = Math.max(0.2, sky.ambient.intensity + sky.sunLight.intensity)
   setWaterView(control.eyeInWater)
   ui.setBurning(world.effects.burning)

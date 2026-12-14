@@ -88,11 +88,12 @@ import {
 import { MobSim, MobType, weaponDamage, type Mob, type MobTypeId, type SimPlayer, type SimWorld } from './mobs.ts'
 import { CIRCUIT_KIND, Circuits, type Stack1 } from './circuits.ts'
 import { driftArrival, exitGate, isDrift } from './drift.ts'
+import { isSky, skyArrival } from './skylands.ts'
 import { BEACON_BASE, BEACON_EFFECTS, BEACON_NEEDS } from './content/data/drift.ts'
 import { isRail, shapeRail } from './rails.ts'
 import { findRecipe } from './crafting.ts'
 import { EYE_HEIGHT } from './constants.ts'
-import { GEN_VOID, findSpawn, findWorldSpawn, structureLootAt, villageAt } from './worldgen.ts'
+import { BIOME, GEN_VOID, biomeAt, findSpawn, findWorldSpawn, structureLootAt, villageAt } from './worldgen.ts'
 import { VILLAGE_RADIUS } from './villages.ts'
 import { PROFESSIONS, nextLevelXp, offersOf, tradeDone, tradeList, tradePrice, type Offer } from './townsfolk.ts'
 import { LEVEL_XP } from './content/data/townsfolk.ts'
@@ -106,13 +107,15 @@ import {
   longshotFactor,
   meleeBonus,
   protectionFactor,
-  countShelves
+  countShelves,
+  fireproofSet
 } from './enchant.ts'
 import { XP_ORB, deathDrop, splitOrbs } from './xp.ts'
 import { addEffect, applyEffects, effectLevel, instantAmount, meleeEffectBonus, pruneEffects, resistanceFactor } from './effects.ts'
 import type { HurtKind } from './mobs.ts'
 import { MIDNIGHT, START_TIME, WAKE_TIME, isDaytime, timeOfDay } from './time.ts'
 import { cleanJob, jobOffer, type Job, type JobView } from './jobs.ts'
+import { KNOB_DEFAULTS, cleanKnobs, knobNumber, rewardAmount, type KnobValues } from './knobs.ts'
 import { weatherAt, type Weather } from './weather.ts'
 import { chunkOf, editKey, parseEditKey } from './voxel.ts'
 import { WaterFlow, isWater, waterWants } from './water.ts'
@@ -156,6 +159,19 @@ const LIGHT_REACH = 4
 const LEAF_REACH = 4
 /** a broken log makes the leaves this close check whether they still have a log */
 const DECAY_AREA = 5
+/**
+ * grass spreading over bare dirt (players' asks, 2026-12): columns looked at round each player each
+ * second, how far out; a column's top is looked at about every 100 s (49 x 49 / 24). Dirt with grass
+ * beside it greens then; on its own, in a grassy biome, one look in GRASS_SELF_ODDS
+ */
+const GRASS_TRIES = 24
+/** Star Fall: stars may fall from a little before midnight to the end of the day's count (time of day, s) */
+const STAR_OPEN = MIDNIGHT - 40
+const STAR_CLOSE = Math.min(MIDNIGHT + 100, DAY_LENGTH)
+const GRASS_REACH = 24
+const GRASS_SELF_ODDS = 6
+/** biomes where bare dirt greens on its own (the Skylands count as meadow) */
+const GRASSY = new Set<number>([BIOME.plains, BIOME.forest, BIOME.mountains, BIOME.meadow, BIOME.marsh, BIOME.autumn_forest, BIOME.redwood_grove])
 
 export type SessionEvents = {
   /** a block changed (multiplayer: broadcast it) */
@@ -275,7 +291,8 @@ export class GameSession {
         const inv = this.inventories(p)
         if (!inv) return 0
         if (item === XP_ORB) {
-          inv.xp += this.mend(inv, n)
+          // (a Boxity event may multiply it: knobs xpMultiplier)
+          inv.xp += this.mend(inv, rewardAmount(this.knobs, 'xp', n))
           inv.changed()
           events.onPickup(p, item, n)
           return n
@@ -367,6 +384,23 @@ export class GameSession {
     this.sim.peaceful = on
   }
   /**
+   * Boxity events (knobs.ts): the values this world follows now. The game server sets them for its
+   * worlds (events.ts), single player sets what the game server told it; all at their defaults otherwise.
+   */
+  knobs: KnobValues = { ...KNOB_DEFAULTS }
+  setKnobs(values: KnobValues) {
+    this.knobs = cleanKnobs(values)
+    const c = BALANCE.creatures
+    const monsters = knobNumber(this.knobs, 'monsterSpawns')
+    const hostile = Math.round(c.maxHostile * monsters)
+    const passive = Math.round(c.maxPassive * knobNumber(this.knobs, 'animalSpawns'))
+    this.sim.options.maxHostile = hostile
+    this.sim.options.maxPassive = passive
+    // the world's monsters together grow with each player's share, but never past the per-model instance
+    // budget with the animals (64: balance.ts checks the defaults the same way)
+    this.sim.options.hostilePerWorld = Math.max(hostile, Math.min(Math.round(c.hostilePerWorld * monsters), 64 - passive))
+  }
+  /**
    * may this player be hurt by another player (or their pet) now? Never in a Peaceful world, nor in
    * One Block (an island each: players visit and look round, nobody fights; the user, 2026-12-08)
    */
@@ -442,6 +476,7 @@ export class GameSession {
       this.tickStar()
       this.landStar()
       this.growCrops(this.cropTimer)
+      this.spreadGrass()
       this.cropTimer = 0
       this.pruneAllEffects()
       this.brewAll()
@@ -583,6 +618,8 @@ export class GameSession {
    */
   private growCrops(dt: number) {
     const pass = this.cropPass++ % 20
+    // a Boxity event may speed every plant up (knobs cropGrowth)
+    const speed = knobNumber(this.knobs, 'cropGrowth')
     let i = 0
     for (const key of this.crops) {
       const [x, y, z] = parseEditKey(key)
@@ -607,8 +644,48 @@ export class GameSession {
         wet = below === B.farmland_wet
       }
       const seconds = rule.seconds * (rule.kind === 'stage' && rule.farmland && !wet ? DRY_SLOWDOWN : 1)
-      if (this.random() >= dt / seconds) continue
+      if (this.random() >= (dt * speed) / seconds) continue
       this.growOnce(x, y, z, id)
+    }
+  }
+
+  /**
+   * Bare dirt under the open sky turns to grass (players' asks, 2026-12): from grass beside it (within
+   * a block, a block up or down), or slowly on its own in grassy biomes. Random columns round each
+   * player are looked at (their top from the heightmap), so it costs the same however much dirt there
+   * is. Not in the Cinderlands or the Drift (no sun there); nothing under water or a block.
+   */
+  private spreadGrass() {
+    const seed = this.world.seed
+    for (const p of this.players) {
+      if (p.dead) continue
+      const px = Math.floor(p.x)
+      const pz = Math.floor(p.z)
+      if (isCinder(px) || isDrift(pz)) continue
+      for (let k = 0; k < GRASS_TRIES; k++) {
+        const x = px + Math.floor(this.random() * (GRASS_REACH * 2 + 1)) - GRASS_REACH
+        const z = pz + Math.floor(this.random() * (GRASS_REACH * 2 + 1)) - GRASS_REACH
+        if (!this.world.isLoaded(x, z)) continue
+        const y = this.world.topY(x, z)
+        if (y < 0 || y >= HEIGHT - 1 || this.world.getBlock(x, y, z) !== B.dirt || this.oneBlock?.atCell(x, y, z)) continue
+        // what is over it: open air or a plant, never water, lava or a solid block
+        const over = this.world.getBlock(x, y + 1, z)
+        if (over !== B.air && (OPAQUE[over] || BLOCK_DEFS[over]?.liquid || isWater(over))) continue
+        let near = false
+        for (let dy = -1; dy <= 1 && !near; dy++)
+          for (let dz = -1; dz <= 1 && !near; dz++)
+            for (let dx = -1; dx <= 1; dx++) {
+              if ((dx || dz) && this.world.getBlock(x + dx, y + dy, z + dz) === B.grass_block) {
+                near = true
+                break
+              }
+            }
+        if (!near) {
+          if (this.random() * GRASS_SELF_ODDS >= 1 || seed === undefined) continue
+          if (!GRASSY.has(biomeAt(seed, x, z, this.world.genVersion ?? 1))) continue
+        }
+        this.setBlock(x, y, z, B.grass_block)
+      }
     }
   }
 
@@ -921,25 +998,27 @@ export class GameSession {
   useGate(p: SimPlayer, x: number, y: number, z: number, gen = 1) {
     if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(z) || !this.inReach(p, x, y, z)) return null
     const gate = this.world.getBlock(x, y, z)
-    if (gate !== B.ember_gate && gate !== B.drift_gate) return null
+    if (gate !== B.ember_gate && gate !== B.drift_gate && gate !== B.sky_gate) return null
     // One Block: the realms are as empty as the rest of the void, the gates stay quiet
     if (gen === GEN_VOID) return null
     const get = (bx: number, by: number, bz: number) => (this.world.probe ? this.world.probe(bx, by, bz) : this.world.getBlock(bx, by, bz))
     let dest: { x: number; y: number; z: number } | null
-    // content phase 12: a Drift Gate goes to the Drift's main island, and from the Drift back to the world's spawn
-    if (gate === B.drift_gate) {
-      if (isDrift(z)) {
+    // content phase 12: a Drift Gate goes to the Drift's main island, and from the Drift back to the world's
+    // spawn; a Sky Gate (players' asks, 2026-12) the same with the Skylands' first island
+    if (gate === B.drift_gate || gate === B.sky_gate) {
+      const sky = gate === B.sky_gate
+      if (sky ? isSky(x) : isDrift(z)) {
         const s = this.world.seed !== undefined ? findWorldSpawn(this.world.seed, gen) : null
         dest = s ? { x: Math.floor(s.x), y: Math.floor(s.y), z: Math.floor(s.z) } : null
         if (dest) while (dest.y < HEIGHT - 3 && (SOLID[get(dest.x, dest.y, dest.z)] || SOLID[get(dest.x, dest.y + 1, dest.z)])) dest.y++
-      } else dest = driftArrival(get, id => SOLID[id] === 1)
+      } else dest = (sky ? skyArrival : driftArrival)(get, id => SOLID[id] === 1)
       if (!dest) return null
       let back = false
-      for (let dx = -6; dx <= 6 && !back; dx++) for (let dz = -6; dz <= 6 && !back; dz++) for (let dy = -3; dy <= 3; dy++) if (get(dest.x + dx, dest.y + dy, dest.z + dz) === B.drift_gate) back = true
+      for (let dx = -6; dx <= 6 && !back; dx++) for (let dz = -6; dz <= 6 && !back; dz++) for (let dy = -3; dy <= 3; dy++) if (get(dest.x + dx, dest.y + dy, dest.z + dz) === gate) back = true
       if (!back) {
         const gx = dest.x + 2
-        this.setBlock(gx, dest.y, dest.z, B.drift_gate)
-        if (SOLID[get(gx, dest.y - 1, dest.z)] !== 1) this.setBlock(gx, dest.y - 1, dest.z, isDrift(dest.z) ? B.driftstone_bricks : B.cobblestone)
+        this.setBlock(gx, dest.y, dest.z, gate)
+        if (SOLID[get(gx, dest.y - 1, dest.z)] !== 1) this.setBlock(gx, dest.y - 1, dest.z, isDrift(dest.z) ? B.driftstone_bricks : isSky(gx) ? B.skystone_bricks : B.cobblestone)
         if (SOLID[get(gx, dest.y + 1, dest.z)] === 1) this.setBlock(gx, dest.y + 1, dest.z, B.air)
       }
       this.events.onTravel?.(p.id, dest.x + 0.5, dest.y, dest.z + 0.5)
@@ -1867,6 +1946,8 @@ export class GameSession {
     if (amount <= 0) return
     const inv = this.inventories(playerId)
     const p = this.players.find(q => q.id === playerId)
+    // a full cinderinum set: fire neither hurts nor lights its wearer (and the armour does not wear for it)
+    if (kind === 'fire' && inv && fireproofSet(inv.equip)) return
     if (inv && p) {
       const up = this.guards.get(playerId)
       if (up !== undefined && this.time - up >= GUARD_DELAY && shieldIn(inv.held, inv.offhand) && shieldStops(p.x, p.z, p.ry ?? 0, x, z)) {
@@ -2078,7 +2159,7 @@ export class GameSession {
       this.defend(q.id, s.damage, s.fromX, s.fromZ, 'arrow')
       if (s.fire) {
         const inv = this.inventories(q.id)
-        if (inv && !effectLevel(inv.effects, 'fire_resistance', this.time)) addEffect(inv.effects, 'burning', 0, 5, this.time)
+        if (inv && !effectLevel(inv.effects, 'fire_resistance', this.time) && !fireproofSet(inv.equip)) addEffect(inv.effects, 'burning', 0, 5, this.time)
       }
       const by = this.players.find(o => o.id === s.by)
       if (by) this.petsJoin(by, q)
@@ -2595,6 +2676,8 @@ export class GameSession {
   /** the shard on the ground tonight (a Star Beacon block, its beam seen from afar), and which night it fell */
   private star: { x: number; y: number; z: number } | null = null
   private starNight = -1
+  /** stars fallen so far tonight (more than one only in an event) */
+  private starsTonight = 0
   /** the loot of a fallen star */
   static readonly STAR_LOOT: ItemStack[] = [
     { id: 'jade', count: 6 },
@@ -2623,8 +2706,14 @@ export class GameSession {
     }
     const tod = timeOfDay(this.time)
     const night = Math.floor(this.time / DAY_LENGTH)
-    if (night === this.starNight || tod < MIDNIGHT - 40 || tod > MIDNIGHT + 100 || isDaytime(this.time)) return
-    this.starNight = night
+    if (tod < STAR_OPEN || tod > STAR_CLOSE || isDaytime(this.time)) return
+    if (night !== this.starNight) {
+      this.starNight = night
+      this.starsTonight = 0
+    }
+    // one a night; a Boxity event may send more (knobs starFalls), spread over the night: the next once its turn comes
+    const want = Math.max(1, Math.round(knobNumber(this.knobs, 'starFalls')))
+    if (this.starsTonight >= want || tod < STAR_OPEN + this.starsTonight * ((STAR_CLOSE - STAR_OPEN) / want)) return
     // a spot 40 - 90 blocks from a player, on open ground
     const p = this.players[Math.floor(this.random() * this.players.length)]
     for (let tries = 0; tries < 12; tries++) {
@@ -2637,6 +2726,8 @@ export class GameSession {
       const y = top + 1
       if (this.world.getBlock(x, y, z) !== B.air || !this.world.skyExposed(x, y, z)) continue
       this.star = { x, y, z }
+      // (counted only once it falls: with no open ground round the player this time, it tries again next second)
+      this.starsTonight++
       // it lands after the fall (3 s): the block then; the sky shows it coming meanwhile
       this.events.onStar?.('fall', x, y, z, null)
       this.starLanding = this.time + 3
@@ -2733,7 +2824,8 @@ export class GameSession {
     } else {
       if (!mine || mine.prof !== t.prof || !this.jobReady(mine, p.id)) return null
       if (mine.kind === 'bring' && mine.item) inv.remove(mine.item, mine.need)
-      const left = inv.add('jade', mine.reward)
+      // (a Boxity event may multiply it: knobs jadeMultiplier; trades never are)
+      const left = inv.add('jade', rewardAmount(this.knobs, 'jade', mine.reward))
       if (left > 0) this.sim.spawnItems(p.x, p.y - 1.2, p.z, [{ id: 'jade', count: left }], 0)
       this.jobs.delete(p.id)
       // the townsperson is glad of it: experience like a good trade, maybe a level

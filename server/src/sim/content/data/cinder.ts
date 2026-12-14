@@ -6,7 +6,7 @@
  * sim/cinder.ts; brewing: sim/brewing.ts; potions: data/effects.ts.
  */
 import { B, RENDER_CROP, RENDER_CROSS, RENDER_SHAPE } from '../ids.ts'
-import { column, cube } from '../templates.ts'
+import { column, cube, storageRecipes } from '../templates.ts'
 import type { BlockData, ItemData, LootTable, RecipeData } from '../types.ts'
 
 const plant = { render: RENDER_CROSS, opaque: false, solid: false, lightOpacity: 0, hardness: 0 }
@@ -42,6 +42,9 @@ export const CINDER_BLOCKS: BlockData[] = [
   })),
   { id: B.cinder_bricks, name: 'cinder_bricks', faces: cube('cinder_bricks'), hardness: 2, tool: 'pickaxe', requires: 'wood', sound: 'stone' },
   { id: B.sunquartz_block, name: 'sunquartz_block', faces: cube('sunquartz_block'), hardness: 0.8, tool: 'pickaxe', requires: 'wood', sound: 'stone' },
+  // players' asks (2026-12): cinderinum, a black-orange gem deep in the rock (a diamond pickaxe or better)
+  { id: B.cinderinum_ore, name: 'cinderinum_ore', faces: cube('cinderinum_ore'), hardness: 5, tool: 'pickaxe', requires: 'diamond', light: 4, loot: 'drop/cinderinum', sound: 'stone' },
+  { id: B.cinderinum_block, name: 'cinderinum_block', faces: cube('cinderinum_block'), hardness: 6, tool: 'pickaxe', requires: 'diamond', light: 6, sound: 'stone' },
   // the Ember Gate: right-click to cross between the world and the Cinderlands (8 : 1)
   { id: B.ember_gate, name: 'ember_gate', faces: column('ember_gate', 'ember_gate_top', 'ember_gate_top'), hardness: 25, tool: 'pickaxe', requires: 'diamond', light: 11, sound: 'stone', category: 'misc' },
   // the alembic (brewing stand): idle, then bubbling while it brews
@@ -71,6 +74,7 @@ export const CINDER_ITEMS: ItemData[] = [
   { id: 'ember_gel', name: 'Ember Gel', category: 'misc' },
   { id: 'glowcap_dust', name: 'Glowcap Dust', category: 'misc' },
   { id: 'sunquartz', name: 'Sunquartz', category: 'misc' },
+  { id: 'cinderinum', name: 'Cinderinum', category: 'misc' },
   { id: 'firethorn', name: 'Firethorn', category: 'misc', places: B.firethorn_0 },
   { id: 'cinder_brick', name: 'Cinder Brick', category: 'misc' },
   { id: 'glass_bottle', name: 'Glass Bottle', category: 'misc', stack: 16 },
@@ -97,6 +101,7 @@ export const CINDER_RECIPES: RecipeData[] = [
   { id: 'cinder_bricks', type: 'shaped', pattern: ['BB', 'BB'], key: { B: 'cinder_brick' }, result: { item: 'cinder_bricks' } },
   { id: 'charstalk_planks', type: 'shapeless', ingredients: ['charstalk_stem'], result: { item: 'charstalk_planks', count: 4 } },
   { id: 'sunquartz_block', type: 'shaped', pattern: ['QQ', 'QQ'], key: { Q: 'sunquartz' }, result: { item: 'sunquartz_block' } },
+  ...storageRecipes('cinderinum', 'cinderinum_block'),
   { id: 'ember_gate', type: 'shaped', pattern: ['OGO', 'GRG', 'OGO'], key: { O: 'obsidian', G: 'glimmer_dust', R: 'ruby' }, result: { item: 'ember_gate' }, category: 'misc' },
   { id: 'cinder_brick_from_smelting', type: 'smelting', input: 'cinderstone', result: { item: 'cinder_brick' }, xp: 0.1 },
   { id: 'sunquartz_from_smelting', type: 'smelting', input: 'sunquartz_ore', result: { item: 'sunquartz' }, xp: 0.2 }
@@ -105,6 +110,7 @@ export const CINDER_RECIPES: RecipeData[] = [
 export const CINDER_LOOT: LootTable[] = [
   { id: 'blocks/glowcap', entries: [{ item: 'glowcap_dust', min: 2, max: 4 }] },
   { id: 'drop/sunquartz', entries: [{ item: 'sunquartz' }] },
+  { id: 'drop/cinderinum', entries: [{ item: 'cinderinum' }] },
   { id: 'drop/cinderstone', entries: [{ item: 'cinderstone' }] },
   { id: 'drop/firethorn', entries: [{ item: 'firethorn' }] },
   { id: 'blocks/firethorn_ripe', entries: [{ item: 'firethorn', min: 2, max: 4 }] },
@@ -125,6 +131,7 @@ export const CINDER_LOOT: LootTable[] = [
       { item: 'glass_bottle', min: 2, max: 4, chance: 0.4 },
       { item: 'gilded_apple', chance: 0.15 },
       { item: 'diamond', chance: 0.15 },
+      { item: 'cinderinum', chance: 0.08 },
       { item: 'book', chance: 0.25, enchant: 26 },
       { item: 'potion_luck', chance: 0.1 }
     ]

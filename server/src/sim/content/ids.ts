@@ -387,6 +387,20 @@ export const B = {
   /** Thirsty Moss drinks the poured water about it (sim/soak.ts) and becomes Soaked Moss (a furnace dries it again) */
   thirsty_moss: 2448,
   soaked_moss: 2449,
+  /** players' asks (2026-12): autumn crowns in the autumn forest (generation 5): red oak, golden birch */
+  red_oak_leaves: 2450,
+  golden_birch_leaves: 2451,
+  /** cinderinum: a black-orange gem deep in Cinderlands rock (data/cinder.ts) */
+  cinderinum_ore: 2452,
+  cinderinum_block: 2453,
+  /** the Skylands (sim/skylands.ts, data/skylands.ts): sky islands over the clouds, skymond in their rock */
+  skystone: 2454,
+  skymond_ore: 2455,
+  skymond_block: 2456,
+  sky_gate: 2457,
+  cloud_block: 2458,
+  skystone_bricks: 2459,
+  skybloom: 2460,
   /** client only: chunk not loaded yet (solid, invisible, unbreakable) */
   unloaded: 255
 } as const
